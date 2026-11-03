@@ -181,11 +181,17 @@ namespace LiteMonitor
 
             // 顶部内侧一条微高光，加强卡片"受光"的方向感
             int sideInset = System.Math.Max(t.Layout.GroupRadius, 2);
-            using var highlight = new Pen(Color.FromArgb(16, Color.White));
-            g.DrawLine(highlight,
+            // 高光颜色是常量（16, White），静态共享一个 Pen：每组每帧新建
+            // Pen 会带来稳定的 GDI+ 句柄 churn。渐变画刷不能这样缓存——
+            // LinearGradientBrush 锚定创建时的矩形，跨组复用会错位。
+            g.DrawLine(s_groupHighlightPen,
                 gr.Bounds.Left + sideInset, gr.Bounds.Top + 1,
                 gr.Bounds.Right - sideInset, gr.Bounds.Top + 1);
         }
+
+        /// <summary>组块顶部高光笔（颜色常量，进程内共享；不 Dispose）。</summary>
+        private static readonly Pen s_groupHighlightPen =
+            new(Color.FromArgb(16, Color.White));
 
         /// <summary>
         /// 绘制组标题 (CPU, GPU...)。

@@ -57,14 +57,16 @@ namespace LiteMonitor
                     // ★ 这里**不外扩**：横屏旧入口画的就是 (0,0,panelWidth,panelHeight)，
                     //   抗锯齿下两者的边缘半透明带必须一致，否则"旧主题新旧入口逐像素一致"会失败。
                     //   （竖屏旧入口本来就是溢出填充，新入口才需要外扩来等价。）
-                    using (var bg = new SolidBrush(ThemeManager.ParseColor(t.Color.Background)))
-                        g.FillRectangle(bg, options!.ClientBounds);
+                    // ★ 底板画刷走 UIUtils 共享缓存（与竖屏 UIRenderer 同源）：
+                    //   每帧 new SolidBrush + ParseColor 是纯重复分配，且颜色在
+                    //   换肤前恒定。共享实例不得 Dispose。
+                    g.FillRectangle(UIUtils.GetBrush(t.Color.Background), options!.ClientBounds);
                 }
                 else
                 {
                     // ★ 旧入口：保持原样（无 options，拿不到完整客户区）。
-                    using (var bg = new SolidBrush(ThemeManager.ParseColor(t.Color.Background)))
-                        g.FillRectangle(bg, new Rectangle(0, 0, panelWidth, panelHeight));
+                    g.FillRectangle(UIUtils.GetBrush(t.Color.Background),
+                        new Rectangle(0, 0, panelWidth, panelHeight));
                 }
             }
 

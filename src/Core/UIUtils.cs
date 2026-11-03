@@ -73,6 +73,14 @@ namespace LiteMonitor.src.Core
             }
         }
 
+        /// <summary>
+        /// 按 ARGB 值缓存的状态色画刷：进度条前景色是有限集合（Safe/Warn/Crit），
+        /// 用 int 作键避免每帧为颜色拼字符串。与 <see cref="GetBrush(string)"/> 一样是
+        /// **共享实例**，调用方不得 Dispose、不得存长生命周期字段（生命周期由
+        /// <see cref="ClearBrushCache"/> 统一管理）。
+        /// </summary>
+        private static readonly Dictionary<int, SolidBrush> _stateBrushCache = new();
+
         public static SolidBrush GetBrush(string color)
         {
             if (string.IsNullOrEmpty(color)) return (SolidBrush)Brushes.Transparent;
@@ -99,6 +107,21 @@ namespace LiteMonitor.src.Core
                     _brushCache[color] = br;
                 }
                 return br;
+            }
+        }
+
+        /// <summary>取按 ARGB 值缓存的状态色画刷（共享实例，不得 Dispose）。</summary>
+        public static SolidBrush GetStateBrush(Color color)
+        {
+            lock (_brushLock)
+            {
+                int key = color.ToArgb();
+                if (!_stateBrushCache.TryGetValue(key, out var brush))
+                {
+                    brush = new SolidBrush(color);
+                    _stateBrushCache[key] = brush;
+                }
+                return brush;
             }
         }
 
@@ -155,6 +178,9 @@ namespace LiteMonitor.src.Core
             {
                 foreach (var b in _brushCache.Values) b.Dispose();
                 _brushCache.Clear();
+
+                foreach (var b in _stateBrushCache.Values) b.Dispose();
+                _stateBrushCache.Clear();
 
                 foreach (var p in _penCache.Values) p.Dispose();
                 _penCache.Clear();
@@ -236,9 +262,10 @@ namespace LiteMonitor.src.Core
                 if (bar.Width > 0 && bar.Height > 0)
                 {
                     using (var fgPath = RoundRect(bar, bar.Height / 2))
-                    using (var brush = new SolidBrush(barColor))
                     {
-                        g.FillPath(brush, fgPath);
+                        // 状态色画刷走共享缓存：每项每帧 new SolidBrush 是稳定的
+                        // GDI+ 句柄 churn 来源（颜色只有 Safe/Warn/Crit 三种）。
+                        g.FillPath(GetStateBrush(barColor), fgPath);
                     }
                 }
             }
