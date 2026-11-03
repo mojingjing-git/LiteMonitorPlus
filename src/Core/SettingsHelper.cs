@@ -46,6 +46,39 @@ namespace LiteMonitor
         private static string TempPath => Path.Combine(
             ResolveRoot, $"settings.json.{Environment.ProcessId}.tmp");
 
+        // ★ 序列化选项必须是**共享静态实例**：System.Text.Json 的类型元数据缓存挂在
+        //   options 实例上，每次 new 都会为 Settings（百余属性）重建反射元数据——
+        //   保存链一次要跑序列化 + 回读校验 + 备份脱敏，新实例会把这些成本成倍放大。
+        //   两份不能合并：写盘需要缩进，读取需要属性名不区分大小写（手工编辑过的文件）。
+        internal static readonly JsonSerializerOptions SettingsWriteOptions = CreateWriteOptions();
+        internal static readonly JsonSerializerOptions SettingsReadOptions = CreateReadOptions();
+
+        private static JsonSerializerOptions CreateWriteOptions()
+        {
+            var options = new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                // MakeReadOnly 要求显式解析器（.NET 8 起默认解析器不再可隐式冻结）；
+                // DefaultJsonTypeInfoResolver 就是原本的反射解析行为。
+                TypeInfoResolver =
+                    new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver()
+            };
+            options.MakeReadOnly();
+            return options;
+        }
+
+        private static JsonSerializerOptions CreateReadOptions()
+        {
+            var options = new JsonSerializerOptions
+            {
+                PropertyNameCaseInsensitive = true,
+                TypeInfoResolver =
+                    new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver()
+            };
+            options.MakeReadOnly();
+            return options;
+        }
+
         private static readonly object _ioLock = new object();
         public static string FilePath => CachedPath;
 
@@ -325,7 +358,7 @@ namespace LiteMonitor
             try
             {
                 BeforeSettingsSerializeForTests?.Invoke();
-                var json = JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true });
+                var json = JsonSerializer.Serialize(settings, SettingsWriteOptions);
 
                 // 【C-1】瞬时外部锁（杀软/索引器对刚落盘文件的短时持有）会让
                 // AtomicWrite 里的 WriteAllText/Move 偶发 IOException/UnauthorizedAccessException
@@ -488,8 +521,7 @@ namespace LiteMonitor
                         return false;
                     }
 
-                    var persisted = JsonSerializer.Deserialize<Settings>(json,
-                        new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                    var persisted = JsonSerializer.Deserialize<Settings>(json, SettingsReadOptions);
                     if (persisted == null) return false;
                     record = accessor.Get(persisted)?.FirstOrDefault(item => SameMarketId(item, id));
                     if (record != null) record = CopyMarketRecord(record);
@@ -610,10 +642,7 @@ namespace LiteMonitor
                 }
 
                 var json = File.ReadAllText(path);
-                var loaded = JsonSerializer.Deserialize<Settings>(json, new JsonSerializerOptions
-                {
-                    PropertyNameCaseInsensitive = true
-                });
+                var loaded = JsonSerializer.Deserialize<Settings>(json, SettingsReadOptions);
 
                 if (loaded == null)
                 {
@@ -672,10 +701,7 @@ namespace LiteMonitor
             // 2. 回读校验：落盘内容必须还能解析回配置对象。
             //    校验放在「刷新备份」之前，这样半截内容既不会顶替主文件，也不会污染备份。
             string verifyJson = File.ReadAllText(TempPath);
-            if (JsonSerializer.Deserialize<Settings>(verifyJson, new JsonSerializerOptions
-                {
-                    PropertyNameCaseInsensitive = true
-                }) == null)
+            if (JsonSerializer.Deserialize<Settings>(verifyJson, SettingsReadOptions) == null)
             {
                 throw new InvalidOperationException("临时配置文件回读校验失败，已放弃本次保存");
             }

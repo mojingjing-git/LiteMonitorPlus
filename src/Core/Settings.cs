@@ -764,7 +764,7 @@ namespace LiteMonitor
                 if (root is JsonObject obj)
                 {
                     if (obj.ContainsKey("WebServerPassword")) obj.Remove("WebServerPassword");
-                    File.WriteAllText(path, obj.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+                    File.WriteAllText(path, obj.ToJsonString(SettingsHelper.SettingsWriteOptions));
                 }
                 else
                 {
@@ -841,7 +841,7 @@ namespace LiteMonitor
                 }
             }
 
-            return obj.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+            return obj.ToJsonString(SettingsHelper.SettingsWriteOptions);
         }
 
         /// <summary>

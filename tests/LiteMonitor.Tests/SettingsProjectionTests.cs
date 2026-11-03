@@ -116,5 +116,20 @@ namespace LiteMonitor.Tests
             Assert.Throws<System.ArgumentNullException>(() => SettingsProjection.ToWebConfig(null!));
             Assert.Throws<System.ArgumentNullException>(() => SettingsProjection.ToPluginConfig(null!));
         }
+
+        [Fact]
+        public void 设置序列化选项_共享且已冻结()
+        {
+            // System.Text.Json 的类型元数据缓存挂在 options 实例上：保存链每次
+            // 新建 options 都会为 Settings（百余属性）重建反射元数据。
+            // 两份必须共享静态实例且已冻结——冻结同时防止后续被就地改写。
+            Assert.True(SettingsHelper.SettingsWriteOptions.IsReadOnly);
+            Assert.True(SettingsHelper.SettingsReadOptions.IsReadOnly);
+            Assert.True(SettingsHelper.SettingsWriteOptions.WriteIndented);
+            Assert.True(SettingsHelper.SettingsReadOptions.PropertyNameCaseInsensitive);
+            Assert.Same(
+                SettingsHelper.SettingsWriteOptions,
+                SettingsHelper.SettingsWriteOptions);
+        }
     }
 }
