@@ -393,19 +393,19 @@ public sealed class FlagshipGpuThemeTests : IDisposable
     [Fact]
     public void 命名预设间切换_字段集合不变时不重建行控件()
     {
-        // 增量刷新回归：CrtPhosphor ↔ NixieBrass 的可编辑字段集合完全一致
-        // （命名预设都没有玻璃样式行），结构刷新必须只刷新行值——
-        // 否则每次切预设所有选项控件一起销毁重建（闪烁 + 重建成本）。
+        // 增量刷新回归：cyber_punk 材质的两个命名预设（NixieBrass ↔ CrtPhosphor）
+        // 可编辑字段集合完全一致，结构刷新必须只刷新行值——否则每次切预设
+        // 所有选项控件一起销毁重建（闪烁 + 重建成本）。
         RunSta(() =>
         {
-            const string themeName = "EditableGpuTheme";
+            const string themeName = "EditableCyberPunkTheme";
             string themeDir = Path.Combine(_tempDir, "studio-themes-incremental");
             string recoveryDir = Path.Combine(_tempDir, "studio-recovery-incremental");
             Directory.CreateDirectory(themeDir);
             Directory.CreateDirectory(recoveryDir);
             File.WriteAllText(
                 Path.Combine(themeDir, themeName + ".json"),
-                EditableGpuThemeJson,
+                EditableCyberPunkThemeJson,
                 new UTF8Encoding(false));
 
             ThemeDocumentStore.SetThemeDirForTests(themeDir);
@@ -420,34 +420,31 @@ public sealed class FlagshipGpuThemeTests : IDisposable
                 PropertyInspector inspector = form.InspectorForTesting;
                 ComboBox presetCombo = Assert.IsType<ComboBox>(
                     inspector.EditorForTesting("rendering.parameters.visualPreset"));
-                Assert.Equal(4, presetCombo.Items.Count); // default + 三个命名预设
+                Assert.Equal(
+                    ThemeRenderingConfig.NixieBrassVisualPreset,
+                    presetCombo.SelectedItem);
 
-                // 1) 切到 CrtPhosphor：glassStyle 行消失 ⇒ 序列变化 ⇒ 允许整体重建。
-                presetCombo.SelectedIndex = 3;
+                int crtIndex = presetCombo.Items.IndexOf(
+                    ThemeRenderingConfig.CrtPhosphorVisualPreset);
+                Assert.True(crtIndex >= 0, "预设下拉必须包含 CrtPhosphor");
+                Control fontEditor = Assert.IsAssignableFrom<Control>(
+                    inspector.EditorForTesting("font.family"));
+
+                // NixieBrass → CrtPhosphor：命名预设之间字段集合完全一致
+                // ⇒ 增量刷新，所有行控件实例保持不变。
+                presetCombo.SelectedIndex = crtIndex;
                 Application.DoEvents();
                 Application.DoEvents();
+
                 ComboBox crtCombo = Assert.IsType<ComboBox>(
                     inspector.EditorForTesting("rendering.parameters.visualPreset"));
-                Control fontEditor = Assert.IsType<Control>(
-                    inspector.EditorForTesting("font.family")!);
-                Assert.Null(inspector.EditorForTesting("rendering.parameters.glassStyle"));
-
-                // 2) CrtPhosphor → NixieBrass：字段集合完全一致 ⇒ 增量刷新，
-                //    所有行控件实例保持不变（其他选项不再跟着重建）。
-                crtCombo.SelectedIndex = 2;
-                Application.DoEvents();
-                Application.DoEvents();
-
-                ComboBox nixieCombo = Assert.IsType<ComboBox>(
-                    inspector.EditorForTesting("rendering.parameters.visualPreset"));
-                Assert.Same(crtCombo, nixieCombo);
+                Assert.Same(presetCombo, crtCombo);
                 Assert.Equal(
-                    ThemeRenderingConfig.NixieBrassVisualPreset,
-                    nixieCombo.SelectedItem);
+                    ThemeRenderingConfig.CrtPhosphorVisualPreset,
+                    crtCombo.SelectedItem);
                 Assert.Same(fontEditor, inspector.EditorForTesting("font.family"));
-                Assert.Null(inspector.EditorForTesting("rendering.parameters.glassStyle"));
                 Assert.Equal(
-                    ThemeRenderingConfig.NixieBrassVisualPreset,
+                    ThemeRenderingConfig.CrtPhosphorVisualPreset,
                     form.SessionForTesting!.Draft.Rendering!.Parameters["visualPreset"].GetString());
             }
             finally
@@ -645,6 +642,30 @@ public sealed class FlagshipGpuThemeTests : IDisposable
         System.Linq.Enumerable.Single(
             ThemePropertyCatalog.ClassicProperties,
             p => p.JsonPath == path);
+
+    /// <summary>
+    /// 最小 cyber_punk 主题（用于结构刷新增量回归）：cyber_punk 的可编辑字段
+    /// 集合不随命名预设变化，因此 NixieBrass ↔ CrtPhosphor 切换属于"同序列"。
+    /// </summary>
+    private const string EditableCyberPunkThemeJson = """
+    {
+      "version": 5,
+      "name": "EditableCyberPunkTheme",
+      "rendering": {
+        "version": 1,
+        "backend": "gpu",
+        "material": "cyber_punk",
+        "parameters": {
+          "visualPreset": "NixieBrass",
+          "liveBackground": false
+        },
+        "fallback": {
+          "backend": "legacy",
+          "material": "legacy"
+        }
+      }
+    }
+    """;
 
     private const string EditableGpuThemeJson = """
     {

@@ -272,11 +272,12 @@ namespace LiteMonitor.ThemeEditor
 
         private bool IsGpuRouteUsable()
         {
-            // 工作室预览不走生产 opt-in：预览控件有独立启动守卫（不读写生产崩溃标记）、
-            // 固定输入（不抓屏）、不消耗生产保守状态——编辑 GPU 主题时必须能看到
-            // GPU 效果，否则预览显示的是兼容派生外观，与主题真实效果完全不同。
-            // 生产主面板的 opt-in 语义在 GpuPresentationHostController 侧保持不变。
-            return _rawTheme?.Rendering?.IsGpuRequested == true && !Program.SafeMode;
+            // 预览跟随生产路线（所见即所得）：生产的 GPU opt-in 关闭时，主面板实际
+            // 显示兼容派生外观，预览也必须显示同一份外观，否则用户会以为主面板长那样。
+            // 工作室路线状态行会明示"主面板已关闭 GPU 效果，实际显示兼容外观"。
+            return _rawTheme?.Rendering?.IsGpuRequested == true
+                && !Program.SafeMode
+                && Settings.Load().GpuThemeEffectsEnabled;
         }
 
         private void UseGdiFallbackTheme()
@@ -331,8 +332,10 @@ namespace LiteMonitor.ThemeEditor
 
             if (_target == ThemeEditTarget.GpuMain && _rawTheme.Rendering?.IsGpuRequested == true)
             {
-                if (Program.SafeMode)
+                if (!Settings.Load().GpuThemeEffectsEnabled || Program.SafeMode)
                 {
+                    // GPU 路线不可用：与生产同一份兼容派生外观（也把 GDI 绘制路径
+                    // 建起来，否则回退后画布会保留上一个主题的内容）。
                     BuildGdiPreview();
                     if (_gpuPreview != null)
                     {
