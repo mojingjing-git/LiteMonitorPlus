@@ -467,6 +467,85 @@ public sealed class FlagshipGpuThemeTests : IDisposable
     }
 
     [Fact]
+    public void 文本输入防抖_值等价不提交_撤销后不复活()
+    {
+        // 防抖提交的三个不可退让点：
+        // 1) 值等价不提交——否则"打开主题、点一下输入框再离开"就会把文档标脏；
+        // 2) 失焦/保存路径可立即落地（FlushPendingEdits）；
+        // 3) 撤销后已排队的输入不得复活——复活会新建事务并清空重做栈。
+        RunSta(() =>
+        {
+            const string themeName = "EditableCyberPunkTheme";
+            string themeDir = Path.Combine(_tempDir, "studio-themes-debounce");
+            string recoveryDir = Path.Combine(_tempDir, "studio-recovery-debounce");
+            Directory.CreateDirectory(themeDir);
+            Directory.CreateDirectory(recoveryDir);
+            File.WriteAllText(
+                Path.Combine(themeDir, themeName + ".json"),
+                EditableCyberPunkThemeJson,
+                new UTF8Encoding(false));
+
+            ThemeDocumentStore.SetThemeDirForTests(themeDir);
+            ThemeDocumentStore.SetRecoveryDirForTests(recoveryDir);
+            try
+            {
+                using var form = new ThemeStudioForm();
+                form.Show();
+                form.OpenThemeForTesting(themeName);
+                form.SelectTargetForTesting(ThemeEditTarget.GpuMain);
+
+                PropertyInspector inspector = form.InspectorForTesting;
+                ThemeDocumentSession session = form.SessionForTesting!;
+                TextBox fontBox = Assert.IsType<TextBox>(
+                    inspector.EditorForTesting("font.family"));
+
+                // 1) 值等价：写入与当前值相同的文本，防抖到期后不得产生事务。
+                long revision = session.Revision;
+                fontBox.Text = session.Draft.Font.Family;
+                WaitTextDebounce();
+                Assert.False(session.IsDirty);
+                Assert.Equal(revision, session.Revision);
+
+                // 2) 真实修改：防抖到期后落地成一次可撤销编辑。
+                fontBox.Text = "Consolas";
+                WaitTextDebounce();
+                Assert.True(session.IsDirty);
+                Assert.Equal("Consolas", session.Draft.Font.Family);
+
+                // 3) Flush 立即落地（失焦 / Enter / 保存 / 关窗确认走同一入口）。
+                fontBox.Text = "Tahoma";
+                inspector.FlushPendingEdits();
+                Assert.Equal("Tahoma", session.Draft.Font.Family);
+
+                // 4) 撤销后排队输入不复活：撤销会把 Draft 回滚，若 250ms 后旧输入
+                //    再提交一次，就会新建事务并清空重做栈。
+                fontBox.Text = "Microsoft YaHei";
+                form.UndoForTesting();
+                WaitTextDebounce();
+                Assert.NotEqual("Microsoft YaHei", session.Draft.Font.Family);
+                form.RedoForTesting();
+                Assert.Equal("Tahoma", session.Draft.Font.Family);
+            }
+            finally
+            {
+                ThemeDocumentStore.SetThemeDirForTests(null);
+                ThemeDocumentStore.ResetRecoveryDir();
+            }
+        });
+    }
+
+    /// <summary>等到文本输入防抖窗口（250ms）过去并多留余量，期间泵消息让 Timer 点火。</summary>
+    private static void WaitTextDebounce()
+    {
+        DateTime deadline = DateTime.UtcNow.AddMilliseconds(650);
+        while (DateTime.UtcNow < deadline)
+        {
+            Application.DoEvents();
+            Thread.Sleep(20);
+        }
+    }
+
+    [Fact]
     public void ThemeStudioVisualPresetChoiceRebuildsPropertiesAcrossResetUndoAndRedo()
     {
         RunSta(() =>

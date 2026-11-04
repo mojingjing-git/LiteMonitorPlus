@@ -767,6 +767,10 @@ namespace LiteMonitor.ThemeEditor
 
         private bool ConfirmCloseCurrentDocument()
         {
+            // ★ 先提交待处理的文本输入：IsDirty 只反映已提交的编辑，
+            //   防抖窗口内刚敲进去的值若不先落地，这里会误判"没有改动"而直接放行。
+            _inspector.FlushPendingEdits();
+
             if (_session is null || !_session.IsDirty) return true;
 
             DialogResult choice = MessageBox.Show(
@@ -907,6 +911,9 @@ namespace LiteMonitor.ThemeEditor
         {
             if (_session is null) return new ThemeSaveResult { Success = false, Error = "未打开主题。" };
 
+            // 所有保存路径（保存按钮 / Ctrl+S / 保存并应用 / 关窗确认）都先落地待提交输入。
+            _inspector.FlushPendingEdits();
+
             ThemeSaveResult result = _session.Save();
             if (suppressDialogs)
             {
@@ -950,6 +957,9 @@ namespace LiteMonitor.ThemeEditor
         private void ApplySession(bool suppressSaveDialogs = false)
         {
             if (_session is null) return;
+
+            // 保存/应用前提交待处理的文本输入，否则防抖窗口内的最后一次编辑不会写盘。
+            _inspector.FlushPendingEdits();
 
             // 有修改时走"保存并应用"顺序；保存失败不进入应用。
             if (_session.IsDirty)
@@ -1552,6 +1562,9 @@ namespace LiteMonitor.ThemeEditor
         private void ApplyEditTarget(ThemeEditTarget target, bool syncSelector)
         {
             if (_session is null) return;
+
+            // 切换文档视图前提交待处理的文本输入：否则输入会丢在即将被重建的旧行上。
+            _inspector.FlushPendingEdits();
 
             // 只切换文档视图：不修改 rendering.backend，不触发换肤。
             _inspector.Bind(_session, target);

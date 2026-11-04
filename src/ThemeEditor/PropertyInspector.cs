@@ -25,6 +25,17 @@ namespace LiteMonitor.ThemeEditor
         private readonly Dictionary<string, List<Control>> _rowsByPath = new(StringComparer.Ordinal);
         private readonly ToolTip _toolTip = new();
 
+        /// <summary>
+        /// 文本/数字编辑的提交防抖：逐键提交会让每次按键都跑完整事务链
+        /// （生效值深拷贝、覆盖层双拷贝、事务记录）。
+        /// 一个检查器共用一个定时器 + 一个待提交列表：每行各起一个 Timer 会在
+        /// 结构重建时泄漏并继续点火（Timer 是 Component，不随行控件一起释放）。
+        /// </summary>
+        private readonly System.Windows.Forms.Timer _textDebounce = new() { Interval = 250 };
+
+        /// <summary>待提交的文本编辑（同一行只保留最后一次输入）。</summary>
+        private readonly List<(RowState State, string Text)> _pendingTextEdits = new();
+
         /// <summary>★ C-2（R8）：检查器配色来源（既有明暗引擎的当前配色）。</summary>
         private SettingsThemePalette _palette = SettingsThemePalette.Light;
 
@@ -64,6 +75,7 @@ namespace LiteMonitor.ThemeEditor
             AutoScroll = true;
             BackColor = Color.White;
             Padding = new Padding(12, 8, 12, 8);
+            _textDebounce.Tick += (_, _) => FlushPendingEdits();
         }
 
         /// <summary>
@@ -127,6 +139,12 @@ namespace LiteMonitor.ThemeEditor
         /// <summary>全部行控件恢复描述符当前值（撤销／重做后调用）。</summary>
         public void RefreshValues()
         {
+            // ★ 撤销/重做/整体重建之后必须先丢弃待提交的文本输入：
+            //   定时器起跑后 _refreshing 只能抑制 TextChanged、抑制不了已经排队的回调，
+            //   让旧输入复活会新建事务——而新建事务会清空重做栈（用户按完 Ctrl+Z，
+            //   250ms 后"重做"变灰）。
+            DiscardPendingEdits();
+
             if (_session is null) return;
 
             foreach (ThemePropertyDescriptor p in _properties)
@@ -144,9 +162,54 @@ namespace LiteMonitor.ThemeEditor
             RefreshOverrideBadges();
         }
 
-        internal Control? EditorForTesting(string jsonPath)
+        /// <summary>登记一次文本输入，等防抖到期后统一提交（同一行只保留最后一次）。</summary>
+        private void QueueTextEdit(RowState state, string text)
         {
-            if (!_rowsByPath.TryGetValue(jsonPath, out List<Control>? rows))
+            for (int i = 0; i < _pendingTextEdits.Count; i++)
+            {
+                if (ReferenceEquals(_pendingTextEdits[i].State, state))
+                {
+                    _pendingTextEdits[i] = (state, text);
+                    _textDebounce.Stop();
+                    _textDebounce.Start();
+                    return;
+                }
+            }
+
+            _pendingTextEdits.Add((state, text));
+            _textDebounce.Stop();
+            _textDebounce.Start();
+        }
+
+        /// <summary>
+        /// 立即提交待处理的文本输入。失焦、Enter、保存、切目标、关窗之前都必须调用
+        /// （否则用户刚敲的内容会被防抖窗口吞掉）。
+        /// </summary>
+        public void FlushPendingEdits()
+        {
+            _textDebounce.Stop();
+            if (_pendingTextEdits.Count == 0) return;
+
+            var pending = _pendingTextEdits.ToArray();
+            _pendingTextEdits.Clear();
+            foreach ((RowState state, string text) in pending)
+            {
+                state.CommitPendingText(text);
+            }
+        }
+
+        /// <summary>
+        /// 丢弃待处理的文本输入（撤销/重做/结构重建后调用）：
+        /// 已排队的回调不能在新状态上复活，否则会新建事务并清空重做栈。
+        /// </summary>
+        public void DiscardPendingEdits()
+        {
+            _textDebounce.Stop();
+            _pendingTextEdits.Clear();
+        }
+
+        internal Control? EditorForTesting(string jsonPath)
+        {            if (!_rowsByPath.TryGetValue(jsonPath, out List<Control>? rows))
             {
                 return null;
             }
@@ -229,6 +292,9 @@ namespace LiteMonitor.ThemeEditor
         {
             if (disposing)
             {
+                _textDebounce.Stop();
+                _textDebounce.Dispose();
+                _pendingTextEdits.Clear();
                 _toolTip.Dispose();
                 while (Controls.Count > 0)
                 {
@@ -425,18 +491,34 @@ namespace LiteMonitor.ThemeEditor
                     {
                         Font = s_monoFont,
                     };
-                    var state = new RowState(p, box, _session, OnRowCommitted);
+                    var state = new RowState(p, box, _session, OnRowCommitted, QueueTextEdit);
                     box.Tag = state;
                     box.TextChanged += (_, _) => state.CommitText();
+                    // 失焦立即提交：防抖窗口内离开该行不该丢输入。
+                    box.Leave += (_, _) => FlushPendingEdits();
+                    box.KeyDown += (_, e) =>
+                    {
+                        if (e.KeyCode != Keys.Enter) return;
+                        FlushPendingEdits();
+                        e.SuppressKeyPress = true;
+                    };
                     return box;
                 }
                 case ThemePropertyEditorKind.Number:
                 {
                     var box = new TextBox { Font = s_monoFont };
-                    var state = new RowState(p, box, _session, OnRowCommitted);
+                    var state = new RowState(p, box, _session, OnRowCommitted, QueueTextEdit);
                     if (p.Minimum is double min) _toolTip.SetToolTip(box, $"范围 [{min}, {p.Maximum}]");
                     box.Tag = state;
                     box.TextChanged += (_, _) => state.CommitText();
+                    // 失焦立即提交：防抖窗口内离开该行不该丢输入。
+                    box.Leave += (_, _) => FlushPendingEdits();
+                    box.KeyDown += (_, e) =>
+                    {
+                        if (e.KeyCode != Keys.Enter) return;
+                        FlushPendingEdits();
+                        e.SuppressKeyPress = true;
+                    };
                     return box;
                 }
                 case ThemePropertyEditorKind.Boolean:
@@ -463,9 +545,17 @@ namespace LiteMonitor.ThemeEditor
                 default:
                 {
                     var box = new TextBox();
-                    var state = new RowState(p, box, _session, OnRowCommitted);
+                    var state = new RowState(p, box, _session, OnRowCommitted, QueueTextEdit);
                     box.Tag = state;
                     box.TextChanged += (_, _) => state.CommitText();
+                    // 失焦立即提交：防抖窗口内离开该行不该丢输入。
+                    box.Leave += (_, _) => FlushPendingEdits();
+                    box.KeyDown += (_, e) =>
+                    {
+                        if (e.KeyCode != Keys.Enter) return;
+                        FlushPendingEdits();
+                        e.SuppressKeyPress = true;
+                    };
                     return box;
                 }
             }
@@ -545,6 +635,7 @@ namespace LiteMonitor.ThemeEditor
             private readonly ThemePropertyDescriptor _p;
             private readonly ThemeDocumentSession? _session;
             private readonly Action<ThemePropertyDescriptor> _onCommitted;
+            private readonly Action<RowState, string>? _onTextEdited;
             private readonly Control _editor;
             private readonly TextBox? _textBox;
             private readonly CheckBox? _checkBox;
@@ -555,12 +646,14 @@ namespace LiteMonitor.ThemeEditor
                 ThemePropertyDescriptor p,
                 Control editor,
                 ThemeDocumentSession? session,
-                Action<ThemePropertyDescriptor> onCommitted)
+                Action<ThemePropertyDescriptor> onCommitted,
+                Action<RowState, string>? onTextEdited = null)
             {
                 _p = p;
                 _session = session;
                 _editor = editor;
                 _onCommitted = onCommitted;
+                _onTextEdited = onTextEdited;
                 _textBox = editor as TextBox;
                 _checkBox = editor as CheckBox;
                 _combo = editor as ComboBox;
@@ -601,12 +694,11 @@ namespace LiteMonitor.ThemeEditor
             private Theme SessionDraft => _session?.Draft
                 ?? throw new InvalidOperationException("Inspector session not bound.");
 
+            /// <summary>把当前文本交给防抖队列（真正的提交在 <see cref="CommitPendingText"/>）。</summary>
             public void CommitText()
             {
                 if (_refreshing || _textBox is null) return;
-                string text = _textBox.Text;
-                object? parsed = ParseNumberOrText(text);
-                Submit(parsed);
+                _onTextEdited?.Invoke(this, _textBox.Text);
             }
 
             public void CommitCheck()
@@ -631,18 +723,98 @@ namespace LiteMonitor.ThemeEditor
                 Submit(value);
             }
 
+            /// <summary>
+            /// 提交防抖到期（或失焦/Enter 强制刷新）的文本输入。
+            /// 校验按描述符当前值的**运行时类型**做：数值属性只接受合法数值，
+            /// 非法输入（空串、字母、小数进整数槽）不提交——绝不能因为一次
+            /// 非法输入把 JSON 键删掉（ToJson 对无法转换的值返回 null）。
+            /// </summary>
+            public void CommitPendingText(string text)
+            {
+                if (_textBox is null) return;
+                if (!TryConvertInput(text, out object? parsed)) return;
+                Submit(parsed);
+            }
+
+            private bool TryConvertInput(string text, out object? value)
+            {
+                value = null;
+                string trimmed = text.Trim();
+                if (trimmed.Length == 0) return false;
+
+                object? current = _p.Getter(SessionDraft);
+                switch (current)
+                {
+                    case int:
+                        if (!int.TryParse(
+                                trimmed,
+                                System.Globalization.NumberStyles.Integer,
+                                System.Globalization.CultureInfo.InvariantCulture,
+                                out int intValue))
+                        {
+                            return false;
+                        }
+                        value = intValue;
+                        return true;
+
+                    case double:
+                        if (!double.TryParse(
+                                trimmed,
+                                System.Globalization.NumberStyles.Float,
+                                System.Globalization.CultureInfo.InvariantCulture,
+                                out double doubleValue))
+                        {
+                            return false;
+                        }
+                        value = doubleValue;
+                        return true;
+
+                    case float:
+                        if (!float.TryParse(
+                                trimmed,
+                                System.Globalization.NumberStyles.Float,
+                                System.Globalization.CultureInfo.InvariantCulture,
+                                out float floatValue))
+                        {
+                            return false;
+                        }
+                        value = floatValue;
+                        return true;
+
+                    default:
+                        // 颜色/文本：合法性由描述符的 ToJson 判定（见 Submit 的 null 拦截）。
+                        value = text;
+                        return true;
+                }
+            }
+
             private void Submit(object? value)
             {
                 ThemeDocumentSession? session = _session;
                 if (session is null) return;
+
+                System.Text.Json.Nodes.JsonNode? next = _p.ToJson(value);
+                if (next is null)
+                {
+                    // 无法转成合法 JSON 值（非法颜色、小数进整数槽等）⇒ 不提交，
+                    // 否则覆盖层会写入"删除该键"的语义。
+                    return;
+                }
+
+                // 值等价不提交：草稿里已经是这个值时不产生事务，
+                // 避免"打开即脏"和无意义的撤销点（Revision 每次都会自增）。
+                if (System.Text.Json.Nodes.JsonNode.DeepEquals(
+                        next,
+                        session.GetEffectiveValue(_p.JsonPath)))
+                {
+                    return;
+                }
 
                 // 主编辑与描述符声明的副作用编辑（如预设联动 liveBackground/glassStyle）
                 // 由会话统一提交进同一撤销事务。
                 session.ApplyPropertyEdit(_p, value);
                 _onCommitted(_p);
             }
-
-            private static object? ParseNumberOrText(string text) => text;
 
             private static int FindChoiceIndex(ComboBox combo, string text)
             {
