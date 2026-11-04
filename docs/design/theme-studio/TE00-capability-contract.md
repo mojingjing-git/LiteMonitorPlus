@@ -10,11 +10,12 @@
 
 | 状态 | 归属方式 |
 |---|---|
-| 主题类型 | 由 `rendering.backend` 决定：值为 `gpu` 时必须搭配 GPU 材质，值为 `legacy` 时必须搭配 legacy 材质。没有第三种类型。 |
-| 编辑目标 | 当前编辑器不存在「编辑目标」概念，只有 `IsGpuTheme` / `IsToolbarTheme` 两个布尔标记与只读提示。GPU 主题的「主效果 / 兼容外观」不是独立的编辑目标，而是同一份主题内的两个渲染面。 |
-| 实际预览路线 | 主竖向面板：GPU 激活时走 `GpuPresentationHostController`，否则走 `HorizontalRenderer` 一类的常规绘制。横向面板：GPU 激活时走 GPU 场景快照（`UiSceneSnapshotAdapter.BuildHorizontal`），与竖向共用同一布局构造入口。任务栏：**始终常规绘制**，场景适配器没有任务栏构建器。 |
+| 主题类型 | 由 `ThemeKindClassifier` 唯一判定：`rendering` 块存在且 `backend == "gpu"` ⇒ GPU 主题，其余 ⇒ 经典主题。`rendering` 块存在 ⇒ `backend` 必须为 `gpu`；经典主题携带的存量 `legacy`/`legacy` 块按经典容错加载并在保存时剥离，其它非法形态拒绝打开。类型之间没有第三种，也没有转换命令。 |
+| 编辑目标 | `ThemeEditTarget` 只有 `Classic` 与 `GpuMain` 两个取值，且**按文档类型在打开时锁定**：打开经典主题锁定 `Classic`，打开 GPU 主题锁定 `GpuMain`。目标下拉只呈现一项且不可交互，两条入口不互通。 |
+| 作用域 | `ThemePropertyScope` 只有 `None` / `Classic` / `GpuMain` / `Shared`。 |
+| 实际预览路线 | 主竖向面板：GPU 主题走 `GpuThemePreviewControl`，本机不可用时预览区显示中性占位；经典主题走 GDI+ 自绘。横向面板：GPU 主题走 `UiSceneSnapshotAdapter.BuildHorizontal`，不可用时画布显示占位；经典主题走 `HorizontalPreviewControl`。任务栏：**始终常规绘制**，不进入 GPU 管线，场景适配器没有任务栏构建器。 |
 
-生产消费点：`UIController.CurrentRenderTheme` 返回 `_legacyFallbackTheme ?? ThemeManager.Current`。
+预览路线与生产路线的输入不同：工作室预览不采纳生产的「GPU 材质渲染」开关，但尊重安全模式与本机 GPU 能力判定（见 [architecture.md](architecture.md) 5.6）。生产面板的路由由 `RenderingRoutePolicy.Decide` 给出三态——经典渲染、GPU 呈现、GPU 主题不可用占位；生产绘制层读取的主题恒为当前生效主题本体，不可用时改用固定中性占位配色，不派生第二套主题对象。
 
 ---
 
@@ -57,9 +58,9 @@
 | `stateTransitionMs` | 0-5000 | 180 | 140 | 两者 |
 | `scannerPeriodMs` | 0-60000 | 0 | 2800 | 两者 |
 
-### 2.3 工具条样式消费的主题字段
+### 2.3 主题前景消费（命名预设与工具条样式）
 
-`glassStyle` 为 `floatingToolbar` 时，前景由 `ThemeForegroundStyleFactory.Create` 从主题派生；其余样式使用固定前景。
+`glassStyle` 为 `floatingToolbar`，或主题声明了命名视觉预设（`nebulaAurora` / `nixieBrass` / `crtPhosphor`）时，前景由 `ThemeForegroundStyleFactory.Create` 从主题 `font.*` 与 `color.*` 派生；其余样式使用固定前景。
 
 **字体（6 项映射）**：`Font.Family` → UI 字体族与说明文字字体族；`Font.ValueFamily` → 数值字体族与展示字号字体族；`Font.Value` → 展示字号与正文字号；`Font.Group` → 标题字号；`Font.Item` → 说明字号；`Font.Bold` → 粗体开关。
 
@@ -67,26 +68,17 @@
 
 **限制**：`standard` 样式与 `cyber_punk` 使用固定前景，不消费主题的字体与颜色字段。检查器在这两种情况下不得显示主题字体与颜色控件。
 
-### 2.4 兼容外观配色
+### 2.4 GPU 主题不可用时的呈现
 
-`rendering.fallbackStyle` 提供六个槽位：`background`、`panelBackground`、`border`、`text`、`mutedText`、`accent`。槽位值为 `null` 时不写出。
+GPU 主题在本机不可用（安全模式、特效开关关闭、设备创建失败、渲染配置非法）时，面板与预览都显示**固定中性占位**，不呈现主题的任何配色，也不派生第二套经典外观：
 
-- 默认值：`#1E2228` / `#282D35` / `#3C444F` / `#F2F4F7` / `#B4BBC4` / `#8FB4D9`。正文对比度不低于 4.5，由测试锁定。
-- 非法值不致命：产生诊断 `gpu_fallback_style_invalid: rendering.fallbackStyle.<field>`，该字段回落默认值，不影响整份主题的可用性。
-- 非字符串值或整块非对象：解析期忽略并记入 `InvalidFields`，加载不失败。
-- 块内未知键进 `ExtensionData` 原样保留。
+- 占位配色是常量：`#1E2228` / `#282D35` / `#3C444F` / `#F2F4F7` / `#B4BBC4` / `#8FB4D9`（背景 / 面板 / 描边 / 正文 / 次要文字 / 强调）。正文对比度不低于 4.5、次要文字不低于 3.0，由测试锁定。
+- 占位必须给出原因码。工作室预览区与生产面板都遵循同一口径；「正在重试」是设置的渲染路线状态行给出的独立状态（`Menu.RouteStatus.Retrying`），不是占位画面的文案。
+- **渲染不可用不影响编辑可用性**：检查器编辑、保存、另存为与 JSON 导出在该状态下照常工作。
 
-### 2.5 回退派生主题
+### 2.5 经典主题字段
 
-`LegacyFallbackStyleBridge.BuildDerivedTheme` 把兼容外观的六槽写入六个色槽：`Background` / `GroupBackground` / `Border` / `TextPrimary` / `TextSecondary`，以及 `Accent` → `TextTitle`。检查器把 `fallbackStyle.accent` 标为「标题强调色」，不冒充进度条色。
-
-布局、阈值、背景与渲染配置按引用共享源主题；运行期字体字段共享同一 `Font` 实例，派生主题不重建字体、不缩放、不释放。
-
-兼容外观**没有独立的字体、布局、圆角与阈值字段**——它只有六槽配色。
-
-### 2.6 经典主题字段
-
-经典渲染读取既有 `Theme` 属性（配色、字体、布局、阈值、背景）。现有的外观编辑面板是**硬编码行**的实现，不是元数据驱动的字段目录；`AppearanceFields.cs` 中的 `AppearanceColorText`（解析与 alpha 冻结语义）、`AppearanceThemeConfig`（`CloneConfig` / `RestoreConfig` / `CloneRendering` / `CloneFallbackStyle`）、键名常量与缺省恢复模式可作为字段目录的实现参考。
+经典渲染读取既有 `Theme` 属性（配色、字体、布局、阈值、背景）。现有的外观编辑面板是**硬编码行**的实现，不是元数据驱动的字段目录；`AppearanceFields.cs` 中的 `AppearanceColorText`（解析与 alpha 冻结语义）、`AppearanceThemeConfig`（`CloneConfig` / `RestoreConfig` / `CloneRendering`）、键名常量与缺省恢复模式可作为字段目录的实现参考。
 
 ---
 
@@ -94,14 +86,13 @@
 
 | 视图 | 经典路线 | GPU 路线 | 预览覆盖 |
 |---|---|---|---|
-| 主竖向面板 | `UILayout` + `UIRenderer.Render` | `GpuPresentationHostController` + `GpuSceneRenderer` | 两者均有预览 |
-| 横向面板 | `HorizontalRenderer.Render`（GPU 未激活时） | GPU 场景路线：`HorizontalLayout` + `UiSceneSnapshotAdapter.BuildHorizontal` | 无预览 |
-| 任务栏 | `TaskbarRenderer` | 同左（始终常规绘制） | 无预览 |
-| 回退显示 | 源主题本身 | `LegacyFallbackStyleBridge.BuildDerivedTheme` | 无同源预览 |
+| 主竖向面板 | `UILayout` + `UIRenderer.Render` | `GpuPresentationHostController` + `GpuSceneRenderer` | 两者均有预览；GPU 不可用时预览区显示中性占位 |
+| 横向面板 | `HorizontalRenderer.Render` | GPU 场景路线：`HorizontalLayout` + `UiSceneSnapshotAdapter.BuildHorizontal` | 有预览（`HorizontalPreviewControl` 或 GPU 横向场景）；不可用时同样占位 |
+| 任务栏 | `TaskbarRenderer` | 同左（始终常规绘制） | 有预览（`TaskbarPreviewControl`）；颜色由设置驱动 |
 
 经典预览使用固定模拟输入（CPU 23% / 65°、GPU 90% / 65° / 41%、内存 68%、磁盘、网络），背景是固定样例图，**不抓屏**——预览相关源码不含任何抓屏调用。两个预览控件均无命中测试：点选定位若要实现，应复用 `UILayout` 的布局结果或场景节点标识，不建第二套坐标系统。
 
-GPU 预览目前每次换主题都会释放并重建会话。
+GPU 预览在材质不变时走配置热更新并复用既有设备与 SwapChain；材质变化或主题非法才重建会话。
 
 ---
 
@@ -109,14 +100,14 @@ GPU 预览目前每次换主题都会释放并重建会话。
 
 | 项 | 现状 |
 |---|---|
-| 撤销 | 最多 32 个配置快照，无重做；比较整份 JSON 字符串签名 |
-| 原子写入 | 临时文件（`.litemonitor-tmp` 后缀）→ `File.Replace`（目标不存在则 `File.Move`）→ 失败删除临时文件 |
+| 撤销 / 重做 | 会话是事务化的：同一路径在 800 ms 合并窗口内的连续编辑并入一个事务，上限 100 个事务或 8 MiB 快照总量，支持重做。（不在菜单入口上的 `ThemeEditorForm` 另有一套 32 个配置快照、无重做的历史。） |
+| 原子写入 | 全部写盘共用 `ThemeFileService` 的 SafeWrite 核心：同目录 `.litemonitor-tmp` 临时文件 → 落盘刷新 → `File.Replace`（目标不存在则移动）→ 失败删除临时文件；绝不先删目标 |
 | 故障注入 | `TempFileWriter` / `TargetReplacer` 为 internal 委托，配 `ResetTestHooks` |
-| 外部修改冲突 | **无** mtime 或哈希检测 |
-| 另存为 | `File.Move(overwrite: false)`，不覆盖同名文件并校验保留名 |
-| 默认值物化 | 保存时全量序列化 `Theme` 对象，靠属性级 `WhenWritingDefault` / `WhenWritingNull` 控制省略；草稿必须保留「源字段是否存在」的信息，不能靠全量序列化还原 |
-| 保存后应用 | 保存成功后询问是否立即应用；应用路径通过**反射**取主窗体的控制器与设置对象，再 `settings.Save()` + `ApplyTheme` |
-| 同名重载 | `UIController.ApplyTheme` → `ThemeManager.Load` → 缩放 → 主题变更通知 → 任务栏样式重载 → 新建 `UILayout` → 刷新回退主题 → 释放旧字体 |
+| 外部修改冲突 | 会话记录源文件 SHA-256，保存前比对磁盘摘要 ⇒ 标记 `ExternalConflict` 并给出覆盖 / 另存副本 / 取消三路选择；恢复副本必须先另存为新主题 |
+| 另存为 | 同名主题已存在时失败，不覆盖既有文件；新路径写入成功后才切换文档身份 |
+| 默认值物化 | 保存与导出都在源 JSON 上打路径补丁：未触碰的字段（含未知扩展键）原样保留，模型缺省值不物化进文件；`thresholds` 的覆盖不落盘 |
+| 保存后应用 | 工作室经 `IThemeApplyGateway`（实现是 `AppActionsThemeApplyGateway`）按「文件预检 → Settings 持久化 → 运行时应用」三阶段编排，不反射主窗体私有状态；保存失败不进入应用 |
+| 同名重载 | `UIController.ApplyTheme` → `ThemeManager.Load` → 缩放 → 主题变更通知 → 任务栏样式重载 → 新建 `UILayout` → 释放旧字体；运行态只持有主题本体这一份外观，GPU 主题不可用时由绘制层改用固定中性占位配色 |
 
 ---
 
@@ -127,9 +118,9 @@ GPU 预览目前每次换主题都会释放并重建会话。
 - pending 标记在**首次**尝试开始时写入，最后一个尝试终结且集合清空时删除。
 - 启动时发现 pending 即进入保守模式，此后**拒绝一切新尝试**。
 - `AbandonAttemptPreservingPending` 只注销尝试、**故意保留 pending**，使下一次进程启动进入保守模式。
-- 生产宿主 `GpuPresentationHostController` 与编辑器预览 `GpuThemePreviewControl` **共用同一个 `Shared`**。
-
-由此得到一条约束：**预览不得写 pending，不得消费或清除生产崩溃标记**。当前预览在生产共享状态上调用 `MarkFirstSuccessfulFrame()`，这会让预览异常退出把主窗体下一次启动打入保守模式，主窗体一旦进入保守模式又会连坐拒绝预览的 GPU 尝试。预览必须建立独立的保护归属。
+- 生产宿主 `GpuPresentationHostController` 使用 `Shared`；编辑器预览使用独立的 `GpuThemePreviewControl.PreviewGuard`（状态目录 `%LocalAppData%\LiteMonitor++\gpu-startup-preview`）；导出链与市场卡片快照各用一次性临时目录守卫，用完即删。
+- 由此得到的约束：**预览不写生产的 pending，也不消费或清除生产崩溃标记** ⇒ 预览异常只会让预览自身进入保守模式，不连坐主窗体的下一次启动；反之主窗体进入保守模式也不拒绝预览。
+- 保守状态同时约束能力预探测：`GpuCapabilityProbe` 在守卫处于保守态时**不探测**，返回 `Unknown`，把 GPU 能力判定交还宿主启动事实。
 
 ---
 

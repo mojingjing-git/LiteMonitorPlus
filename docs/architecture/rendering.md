@@ -13,8 +13,8 @@
 | 目录 | 职责 | 代表类型 |
 | --- | --- | --- |
 | `src/Rendering/Contracts/` | 渲染层的跨模块共享合同：版本号、枚举、场景快照、背景帧租约、输出描述 | `RenderContracts.cs` 中的 `RenderingContractVersion`、`SceneBackgroundMode`、`SceneSnapshot`、`IBackgroundFrameSource`、`IBackgroundFrameLease`、`FixedBackgroundInput` |
-| `src/Rendering/Configuration/` | 主题渲染配置、路线判定、材质运行参数、句柄代次、启动守卫 | `ThemeRenderingConfig`、`RenderingRoutePolicy`、`MaterialRuntimeSettings`、`WindowHandleGeneration`、`GpuStartupGuard` |
-| `src/Rendering/Gpu/Device/` | D3D11 设备生命周期、适配器选择、资源账本 | `D3D11DeviceService`、`GpuAdapterSelector`、`GpuResourceLedger`、`GpuDeviceLifecycle` |
+| `src/Rendering/Configuration/` | 主题渲染配置、主题类型判定、路线判定、材质运行参数、句柄代次、启动守卫 | `ThemeRenderingConfig`、`ThemeKindClassifier`、`RenderingRoutePolicy`、`MaterialRuntimeSettings`、`WindowHandleGeneration`、`GpuStartupGuard` |
+| `src/Rendering/Gpu/Device/` | D3D11 设备生命周期、GPU 能力预探测、适配器选择、资源账本 | `D3D11DeviceService`、`GpuCapabilityProbe`、`GpuAdapterSelector`、`GpuResourceLedger`、`GpuDeviceLifecycle` |
 | `src/Rendering/Gpu/Foreground/` | 前景绘制命令与 Direct2D 文本/图形绘制 | `ForegroundDrawList`、`Direct2DForegroundPainter` |
 | `src/Rendering/Gpu/Geometry/` | 面板几何与颜色换算 | `PanelGeometry` |
 | `src/Rendering/Gpu/Effects/` | 帧调度、最新帧邮箱、动效时间线 | `FrameScheduler`、`LatestFrameMailbox<T>`、`MaterialMotionTimeline` |
@@ -23,7 +23,7 @@
 | `src/Rendering/Capture/` | GPU 路线的桌面捕获帧源 | `DesktopDuplicationFrameSource` |
 | `src/Rendering/Presentation/` | 呈现宿主、呈现会话、渲染器、降级与清理策略 | `GpuPresentationHostController`、`PresentationSession`、`GpuPresentationSessionOwner`、`GpuSceneRenderer`、`GpuFailureFallbackScheduler`、`CapturePolicyCleanupPolicy` |
 | `src/Rendering/Power/` | 显示节奏与采样节奏的纯策略 | `PowerPolicy`、`PowerDisplayScheduler` |
-| `src/Rendering/LegacyFallbackStyleResolver.cs` | 回退到 GDI+ 时的样式解析与校验 | `LegacyFallbackStyleResolver` |
+| `src/Rendering/LegacyFallbackStyleResolver.cs` | GPU 主题不可用占位呈现的中性配色常量（占位面板、窗口底色与 Web 快照共用） | `LegacyFallbackStyleResolver` |
 | `src/System/Backdrop/` | GDI+ 路线的背景捕获与背景绘制 | `ScreenCaptureFrameSource`、`BackdropCaptureService`、`BackdropModeResolver`、`BackdropRenderer` |
 
 ### 1.2 依赖方向
@@ -38,15 +38,18 @@
 
 ## 2. 渲染路线模型
 
-### 2.1 三条路线的语义
+### 2.1 路线语义的三态模型
+
+路线判定输出三种语义状态：**经典渲染**（`RenderingRoute.Legacy`）、**GPU 呈现**（`GpuFixedInput` / `GpuLiveBackground`）与**GPU 主题不可用占位**（`GpuUnavailable`，携带原因码）。
 
 | 路线 | 枚举值 | 后端 | 材质 | 背景来源 | 语义 |
 | --- | --- | --- | --- | --- | --- |
-| GDI+ 路线 | `RenderingRoute.Legacy` | `RenderBackendKind.LegacyGdiPlus` | `MaterialKind.Legacy` | 主题自身的背景路径 | 面板由 GDI+ 自绘，主题外观与指标呈现完全由 UI 层决定。任何环境都可用，是兜底路线 |
+| GDI+ 路线 | `RenderingRoute.Legacy` | `RenderBackendKind.LegacyGdiPlus` | `MaterialKind.Legacy` | 主题自身的背景路径 | 面板由 GDI+ 自绘，主题外观与指标呈现完全由 UI 层决定。经典主题专属路线 |
 | GPU 固定输入路线 | `RenderingRoute.GpuFixedInput` | `RenderBackendKind.Gpu` | `MaterialKind.LiquidGlass` 或 `MaterialKind.CyberPunk` | 程序化背景，或主题声明的固定纹理 | 面板材质由 D3D11 像素着色器合成，玻璃背后是程序化生成的背景（渐变、极光、网格、噪声），不涉及桌面捕获 |
 | GPU 实时桌面背景路线 | `RenderingRoute.GpuLiveBackground` | `RenderBackendKind.Gpu` | `MaterialKind.LiquidGlass` | DXGI Desktop Duplication 捕获的实时桌面 | 玻璃背后是实时桌面画面，窗口整体从受支持的屏幕捕获中排除 |
+| GPU 主题不可用占位 | `RenderingRoute.GpuUnavailable` | `RenderBackendKind.Gpu` | 不消费主题配色 | 无（不渲染指标与背景） | GPU 主题在本机不可用（安全模式、特效开关关闭、设备创建失败或配置非法）时面板显示固定中性占位与原因码；用户选择不被改写，不派生经典外观 |
 
-三条路线共享同一套指标语义与场景构建结果，差异只在"背景从哪里来"和"面板如何合成"。
+三种语义状态共享同一套指标语义与场景构建结果，差异只在"背景从哪里来"、"面板如何合成"以及"是否呈现"。`GpuUnavailable` 与 `Legacy` 同属非 GPU 呈现，但前者显示占位而非经典渲染——宿主启动、出帧、发布场景与自动重试类判定以 `RenderingRouteDecision.GpuPresentationRequested`（仅两个 GPU 路线为真）为准，不得用 `route != Legacy` 推断。
 
 ### 2.2 判定输入
 
@@ -68,45 +71,75 @@
 | 顺序 | 条件 | 结果路线 | 有效后端 | 有效材质 | 请求捕获 | 原因码 |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | 主题没有 `rendering` 段（`Configuration == null`） | `Legacy` | `LegacyGdiPlus` | `Legacy` | 否 | `rendering_configuration_absent` |
-| 2 | `rendering` 段校验失败（`ThemeRenderingConfig.Validate()` 返回非空错误） | `Legacy` | `LegacyGdiPlus` | `Legacy` | 否 | `rendering_configuration_invalid` |
-| 3 | `rendering.backend == "legacy"` | `Legacy` | `LegacyGdiPlus` | `Legacy` | 否 | 无 |
-| 4 | `SafeMode == true` | `Legacy` | `LegacyGdiPlus` | `Legacy` | 否 | `safe_mode` |
-| 5 | 「GPU 材质渲染」关闭 | `Legacy` | `LegacyGdiPlus` | `Legacy` | 否 | `gpu_effects_opt_in_required` |
-| 6 | `rendering.material == "cyber_punk"` | `GpuFixedInput` | `Gpu` | `CyberPunk` | 否 | 无 |
-| 7 | `rendering.material == "liquid_glass"` 且「实时桌面背景」关闭 | `GpuFixedInput` | `Gpu` | `LiquidGlass` | 否 | 无 |
-| 8 | 「实时桌面背景」开启但 WDA 捕获政策未获用户接受 | `GpuFixedInput` | `Gpu` | `LiquidGlass` | 否 | `wda_capture_policy_not_accepted` |
-| 9 | 以上均不命中 | `GpuLiveBackground` | `Gpu` | `LiquidGlass` | 是 | 无 |
+| 2 | `rendering` 段校验失败且 `backend` 声明为 `"gpu"` | `GpuUnavailable` | `Gpu` | `Legacy`（占位不消费主题配色） | 否 | `rendering_configuration_invalid` |
+| 3 | `rendering` 段校验失败且 `backend` 声明为 `"legacy"` | `Legacy` | `LegacyGdiPlus` | `Legacy` | 否 | `rendering_configuration_invalid` |
+| 4 | `rendering.backend == "legacy"`（通过校验的存量声明） | `Legacy` | `LegacyGdiPlus` | `Legacy` | 否 | 无 |
+| 5 | `SafeMode == true` | `GpuUnavailable` | `Gpu` | 按主题材质声明 | 否 | `safe_mode` |
+| 6 | 「GPU 材质渲染」关闭 | `GpuUnavailable` | `Gpu` | 按主题材质声明 | 否 | `gpu_effects_opt_in_required` |
+| 7 | `rendering.material == "cyber_punk"` 或 `parameters.visualPreset` 为命名视觉预设（`nebulaAurora` / `nixieBrass` / `crtPhosphor`） | `GpuFixedInput` | `Gpu` | `CyberPunk` 或 `LiquidGlass` | 否 | 无 |
+| 8 | `rendering.material == "liquid_glass"` 且「实时桌面背景」关闭 | `GpuFixedInput` | `Gpu` | `LiquidGlass` | 否 | 无 |
+| 9 | 「实时桌面背景」开启但 WDA 捕获政策未获用户接受 | `GpuFixedInput` | `Gpu` | `LiquidGlass` | 否 | `wda_capture_policy_not_accepted` |
+| 10 | 以上均不命中 | `GpuLiveBackground` | `Gpu` | `LiquidGlass` | 是 | 无 |
 
-判定顺序的三条硬约束：
+判定顺序的硬约束：
 
-- **原因 3 早于原因 4。** 主题本身声明 `backend = "legacy"` 时，无论是否处于安全模式，结果都是 `Legacy` 且原因码为空——安全模式不会给非 GPU 主题附加无意义的原因码。
-- **原因 5 早于原因 6。** 用户开关是路线的前置闸，材质只决定 GPU 路线内部的形态。开关关闭时，`cyber_punk` 主题同样停在 `Legacy`。
-- **原因 8 不改变材质。** WDA 政策未接受时降级的是"背景来源"，材质仍是 `LiquidGlass`，因此面板呈现的是固定/程序化背景上的玻璃，而不是把玻璃替换成赛博朋克或 GDI+。
+- **校验失败按类型分流。** `rendering` 段非法时，GPU 主题落 `GpuUnavailable` 占位（原因码 `rendering_configuration_invalid`），经典声明落 `Legacy` 并携带诊断——类型错误的 GPU 主题不得被当作经典主题渲染。
+- **`backend == "legacy"` 判定早于安全模式。** 主题声明 legacy（含容错剥离前的存量形态）时，无论是否处于安全模式，结果都是 `Legacy` 且无原因码——安全模式不给非 GPU 主题附加原因码。
+- **开关闸早于材质判定。** 安全模式与「GPU 材质渲染」开关命中时，任何 GPU 主题都停在 `GpuUnavailable`，材质只影响占位判定携带的材质声明，不改变占位本身。
+- **顺序 9 不改变材质。** WDA 政策未接受时降级的是"背景来源"，材质仍是 `LiquidGlass`，因此面板呈现的是固定/程序化背景上的玻璃，而不是把玻璃替换成赛博朋克或 GDI+。
 
 ### 2.4 主题声明与用户开关的双条件
 
 进入 GPU 路线的充要条件是**两个独立条件同时成立**：
 
 1. **主题声明**：主题 JSON 的 `rendering.backend == "gpu"`，且 `rendering` 段整体通过校验。
-2. **用户开关**：设置中的「GPU 材质渲染」处于开启状态。
+2. **用户开关与环境**：设置中的「GPU 材质渲染」处于开启状态，且进程不在安全模式。
 
-两个条件的关系是「与」而非「或」，缺失任一条件都保持 GDI+ 路线：
+两个条件的关系是「与」而非「或」，缺失任一条件 GPU 主题都落 `GpuUnavailable` 占位：
 
-- 主题声明了 GPU 但用户开关关闭 ⇒ 原因码 `gpu_effects_opt_in_required`，面板按 GDI+ 外观呈现。
-- 用户开关开启但主题未声明 GPU ⇒ 原因码 `legacy_theme_ignores_gpu_switch`，该主题按 GDI+ 外观呈现。
+- 主题声明了 GPU 但用户开关关闭 ⇒ 原因码 `gpu_effects_opt_in_required`，面板显示不可用占位。
+- 进程处于安全模式 ⇒ 原因码 `safe_mode`，面板显示不可用占位（见 §2.8）。
+- 用户开关开启但主题未声明 GPU ⇒ 该主题不进入 GPU 判定，按经典路线正常渲染；状态行以原因码 `legacy_theme_ignores_gpu_switch` 说明开关对该主题无效。
 
 「实时桌面背景」是第三层开关，只在已经进入 GPU 路线后才参与判定：它决定背景是否来自实时桌面捕获，不决定是否使用 GPU 材质。
 
-设置页与托盘菜单的主题条目按主题声明的路线加注标注，设置面板另有独立的「渲染路线」页给出完整状态行（含真实原因码）。状态行只陈述事实与原因码，不允许出现没有原因的"已回退"表述。
+设置页与托盘菜单的主题条目按主题声明的路线加注标注；预探测判定本机不可用时，GPU 主题条目追加「本机不可用」后缀（`Menu.RouteSuffixGpuUnavailable`）。设置面板另有独立的「渲染路线」页给出完整状态行（含真实原因码），其中 GPU 主题"不可用"与"重试中"是两种独立状态（`GpuThemeUnavailable` / `GpuThemeRetrying`，文案键 `Menu.RouteStatus.GpuUnavailable` / `Menu.RouteStatus.Retrying`）。状态行只陈述事实与原因码，不允许出现没有原因的"已回退"表述。
 
-### 2.5 安全模式参数的作用
+### 2.5 主题类型判定与互斥校验
+
+主题类型的唯一判定入口是 `ThemeKindClassifier`：JSON 含 `rendering` 块且 `backend == "gpu"`（trim 后大小写不敏感匹配）为 GPU 主题，否则为经典主题。菜单后缀、工作室编辑入口、导出判据与市场快照判据共用这一个判定；JSON 原文分类与反序列化后分类必须一致（一致性由测试锁定）。
+
+`ThemeDocumentSession` 在打开、恢复与保存时执行类型互斥校验：
+
+- `rendering` 块存在 ⇒ `backend` 必须显式为 `"gpu"`，两条路径（GPU 编辑入口与经典编辑入口）与文档类型一一绑定。
+- `backend` 显式为 `"legacy"` 且 `material` 为 legacy 的存量形态按经典主题容错加载，附诊断码 `rendering_block_for_classic_theme`，保存时剥离该 `rendering` 段（段内未知键随之一并删除）。
+- 其余非法形态（`backend` 未知值、拼写错误、块内字段非法）产生校验错误并保留原始数据，不静默改写类型；`rendering: null` 视为无块。
+
+### 2.6 GPU 能力预探测
+
+`GpuCapabilityProbe` 在启动期对本机 GPU 渲染能力做轻量预探测（DXGI 枚举非软件适配器 + 一次 `D3D11DeviceService.TryCreate` 设备创建冒烟），结论进程级缓存：
+
+- **前置门**：安全模式之下不探测（直接判不可用）；GPU 启动守卫处于保守状态时不探测（返回 `Unknown`，沿用守卫事实，不绕过崩溃循环防护）。
+- **结论分级**：`Available`（存在非软件适配器且设备创建成功）、`Unavailable`（设备创建失败，整机级结论）与 `Unknown`（未探测或被前置门跳过）。呈现/捕获失败属显示器/会话级，不在探测范围内。
+- **缓存规则**：仅缓存确定性结论（`Unknown` 不缓存，条件变化后可重试）；负缓存由用户显式重试或宿主成功启动后清除，进程重启自然失效。
+- **用途边界**：探测结果只供主题列表「本机不可用」标注与占位预判，路由决策仍以宿主启动事实为准。
+
+### 2.7 GPU 主题不可用占位
+
+GPU 主题在本机不可用时，面板进入固定占位呈现，由 `UIController` 的 legacy 绘制层承担：
+
+- **形态**：中性底色全量占位（配色取 `LegacyFallbackStyleResolver` 的中性常量，无主题色相），居中显示"该主题需要 GPU 渲染"标题、原因码行与指引行（可在设置→主面板开启 GPU 材质渲染，或选择经典主题）。占位期间不绘制指标、不发布 GPU 场景；窗口底色同步为占位底色，Web 主题色快照发布同一套中性配色。
+- **重试**：瞬态失败按既有延迟重试与恢复预算重试；占位画面本身不区分阶段，"正在重试"与"不可使用（预算耗尽）"由「渲染路线」状态行分别以 `GpuThemeRetrying` / `GpuThemeUnavailable` 呈现。显式重试同时清除预探测负缓存。
+- **运行中故障**：GPU 呈现运行中失败时落同一占位终点；受控 HWND 重建判据、资源账本移交与停宿主流程保持不变，避免 flip model 残留冻结帧。
+
+### 2.8 安全模式参数的作用
 
 进程启动参数 `--safe`、`--safe-mode`、`--disable-gpu` 三个写法等价，共同把 `Program.SafeMode` 置为真。
 
-- 安全模式的唯一作用是**在路线判定层强制选择 `Legacy` 路线**，原因码 `safe_mode`。
+- 安全模式的作用是**在路线判定层把 GPU 主题强制为 `GpuUnavailable` 占位**，原因码 `safe_mode`；工作室预览与能力预探测同样尊重安全模式。
 - 安全模式**不修改任何用户设置**，也不写入配置文件；下一次不带该参数启动时，用户开关与主题声明照常生效。
-- 安全模式**不阻止 GDI+ 路线自身的背景能力**（主题的 `backdrop.mode` 仍然按主题声明生效）。
-- 安全模式**在判定顺序中位于 `backend == "legacy"` 之后**，因此对非 GPU 主题不产生原因码。
+- 安全模式**不阻止经典路线自身的背景能力**（主题的 `backdrop.mode` 仍然按主题声明生效）。
+- 安全模式**在判定顺序中位于 `backend == "legacy"` 判定之后**，因此对经典主题不产生原因码。
 
 ---
 
@@ -256,17 +289,16 @@
 
 | 取值 | 语义 | 差异 |
 | --- | --- | --- |
-| `standard` | 面板式玻璃 | 整块面板是一层玻璃材质；根矩形内缩 1 物理像素；每个分组绘制一条分隔线与轻微标题色；圆角、折射、模糊、厚度按原始参数值使用 |
+| `standard` | 面板式玻璃 | 整块面板是一层玻璃材质；根矩形内缩 1 物理像素；组标题画在卡片上方，分组内只在顶边保留一条按圆角内缩的细高光；圆角、折射、模糊、厚度按原始参数值使用 |
 | `floatingtoolbar` | 悬浮工具栏式玻璃 | 根矩形铺满窗口（无内缩）；圆角按 `logicalRadius × dpi / 96 × 用户缩放` 换算并夹紧到 `min(宽,高) / 2`；折射、模糊、厚度、阴影半径统一乘以 `dpi/96 × 用户缩放`；**不绘制分组框**；前景样式改由主题派生 |
 
 ### 4.4 非法值的回退规则
 
 参数读取集中在 `MaterialRuntimeSettings.Create`，其回退规则与主题级校验是**两层独立的机制**：
 
-- **主题级校验（`ThemeRenderingConfig.Validate`）**：越界的数值、类型不符的字段、非法枚举一律判为**致命错误**。整份主题因此不可用，路线判定落到原因 2（`rendering_configuration_invalid`），面板按 GDI+ 路线呈现。校验涵盖 `version`、`backend`、`material` 的取值域与组合约束（`backend = "legacy"` 必须配 `material = "legacy"`；`backend = "gpu"` 不得配 `material = "legacy"`）、`liquid_glass` 必须声明布尔 `parameters.liveBackground`、`cyber_punk` 不得声明 `liveBackground = true`、`rendering.fallback` 必须选择 `legacy / legacy`，以及 §4.2 列出的全部数值范围。
+- **主题级校验（`ThemeRenderingConfig.Validate`）**：越界的数值、类型不符的字段、非法枚举一律判为**致命错误**。整份主题因此不可用，路线判定落到原因 2 / 原因 3（`rendering_configuration_invalid`）：GPU 主题落 `GpuUnavailable` 占位，legacy 声明落 `Legacy` 路线。校验涵盖 `version`、`backend`、`material` 的取值域与组合约束（`backend = "legacy"` 必须配 `material = "legacy"`；`backend = "gpu"` 必须配 GPU 材质）、`liquid_glass` 必须声明布尔 `parameters.liveBackground`、`cyber_punk` 不得声明 `liveBackground = true`、`parameters.visualPreset` 的取值域与各预设的背景约束，以及 §4.2 列出的全部数值范围。
 - **运行时读取层**：字段缺失、类型不是数值、不是有限数、或不是对应整数类型时，返回该参数的默认值；数值越界时用 `Math.Clamp` 夹紧到声明区间。这一层是 GPU 路径的安全网。
-- **未知扩展字段不被认领。** `rendering.parameters`、`rendering.motion` 与主题的扩展字段以 `JsonElement` 字典保留在 `ThemeRenderingConfig` 中，运行时参数对象不声明对它们的任何语义。
-- **`rendering.fallbackStyle` 的非法值属于非致命问题。** 它只产生诊断码 `gpu_fallback_style_invalid`，不影响整份主题是否可用——一条样式笔误不得让 GPU 路由整体失效。
+- **未知扩展字段不被认领。** `rendering.parameters`、`rendering.motion` 与主题的扩展字段以 `JsonElement` 字典保留在 `ThemeRenderingConfig` 中，运行时参数对象不声明对它们的任何语义。主题 JSON 中的未知顶层键在往返读写中原样保留（§2.5 所述经典主题容错剥离 `rendering` 段是唯一显式例外）。
 
 ---
 
@@ -416,9 +448,9 @@ GPU 路线的耗时必须分段归因，不能只报一个总帧时间。`GpuSce
 | --- | --- | --- |
 | 操作系统 | Windows 10 / 11 | 不支持 |
 | 运行时 | .NET 8 桌面运行时（发布包为框架依赖） | 无法启动 |
-| 显卡 | 提供 DXGI 硬件适配器且支持 DirectX 11 | 回退 `Legacy`（GDI+）路线，面板正常显示 |
-| 主题 | 主题 JSON 的 `rendering.backend = "gpu"` | 该主题保持 GDI+ 外观 |
-| 用户开关 | 设置 → 主面板 →「GPU 材质渲染」 | 不进入 GPU 路线，原因码 `gpu_effects_opt_in_required` |
+| 显卡 | 提供 DXGI 硬件适配器且支持 DirectX 11 | GPU 主题显示不可用占位（原因码与指引见 §2.7），经典主题正常渲染 |
+| 主题 | 主题 JSON 的 `rendering.backend = "gpu"` 且 `rendering` 段校验通过 | 未声明 GPU 的主题走经典路线；声明 GPU 但校验失败显示不可用占位，原因码 `rendering_configuration_invalid` |
+| 用户开关 | 设置 → 主面板 →「GPU 材质渲染」 | GPU 主题显示不可用占位，原因码 `gpu_effects_opt_in_required` |
 | 实时桌面背景 | 设置 → 主面板 →「实时桌面背景」且 WDA 捕获政策获用户接受 | 停留在 `GpuFixedInput`，原因码 `wda_capture_policy_not_accepted` |
 | 捕获后端 | DXGI Desktop Duplication | 停留在 `GpuFixedInput`，呈现固定或程序化背景 |
 | 多屏 / 混合 DPI | 支持，窗口可拖到副屏（含负坐标原点） | — |
@@ -441,7 +473,7 @@ GPU 路线的耗时必须分段归因，不能只报一个总帧时间。`GpuSce
 | 捕获降采样 | 默认 0.25 | 无（目标显示器全尺寸 BGRA8） |
 | 自身排除 | 抓屏期间**瞬时**施加 `WDA_EXCLUDEFROMCAPTURE`，抓完立即还原，避免自反馈 | 窗口级**持续**排除，由 `PresentationSession` 持有，停止时恢复 |
 | 排除失败的处理 | 取消或失败路径必须恢复显示亲和性 | 两次内联恢复失败后移交清理账本（6 次预算 + 250/500/1000/2000 ms 退避） |
-| 降级模型 | `BackdropModeResolver`：glass → gradient → solid，每一级降级都带原因码 | `RenderingRoutePolicy`：`GpuLiveBackground` → `GpuFixedInput` → `Legacy` |
+| 降级模型 | `BackdropModeResolver`：glass → gradient → solid，每一级降级都带原因码 | `RenderingRoutePolicy` 三态判定（经典渲染 / GPU 呈现 / GPU 主题不可用占位）；GPU 路线内部 `GpuLiveBackground` → `GpuFixedInput`，宿主级故障落占位 |
 | 消费者 | `src/UI/LiveGlassController` → `src/UI/AppearanceRuntime` | `src/Rendering/Presentation/GpuSceneRenderer` |
 
 两条链的差异是**架构决策而非重复实现**：链 A 服务于 GDI+ 路线的位图背景，链 B 服务于 GPU 路线的纹理背景，二者的帧载荷类型与所有权模型不可互换。

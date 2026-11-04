@@ -2,12 +2,12 @@
 
 ## 1. 适用范围
 
-本文描述 LiteMonitor++ **主题工作室**（Theme Studio）的当前架构：主题的可视化编辑、属性检查、多路线预览、保存、应用与导出。
+本文描述 LiteMonitor++ **主题工作室**（Theme Studio）的当前架构：主题的可视化编辑、属性检查、按主题类型单路径的预览、保存、应用与导出。
 
 适用范围：
 
 - 程序集 `src/ThemeEditor`：工作室窗体、属性目录、检查器、预览控件、编辑会话、导出服务；
-- 它与 `src/Core`（主题模型、`Settings`、`AppActions`）、`src/Rendering`（渲染配置、材质、legacy 回退样式解析）、`src/UI`（工作区明暗配色、主窗体装配）的交界。
+- 它与 `src/Core`（主题模型、`Settings`、`AppActions`）、`src/Rendering`（渲染配置、材质、主题类型判定、GPU 能力预探测、GPU 主题不可用占位的中性配色常量）、`src/UI`（工作区明暗配色、主窗体装配）的交界。
 
 不在本文范围：主题 JSON 的字段 schema 规范、插件市场条目的发布契约、GPU 渲染器内部实现、主监控面板的运行时布局与采集链路。
 
@@ -25,11 +25,11 @@
 | `ThemeStudioLauncher` | 入口装配与生产应用网关实现。`Open` 构造网关并打开工作室；`AppActionsThemeApplyGateway` 实现运行态生效 | 不含编辑逻辑 |
 | `ThemePropertyCatalog` | 属性目录。持有全部字段描述符，按「草稿 + 编辑目标」计算可见字段集；同时提供点选定位的路径解析 | 不含 UI 控件、不读写文件 |
 | `PropertyInspector` | 检查器。按描述符分组渲染编辑行，把用户编辑提交给会话；维护「恢复默认」入口与共享标注 | 不直接读写 `Theme`、不碰文件 |
-| `ThemePreviewControl` | 经典预览宿主。持有 `AppearanceRuntime`，按目标解析实际绘制主题，驱动经典竖向渲染，并托管 GPU 子控件 | 不写草稿、不释放源主题字体 |
+| `ThemePreviewControl` | 竖向预览宿主。持有 `AppearanceRuntime`，绘制草稿主题本体（经典主题），托管 GPU 子控件（GPU 主题），并在 GPU 主题本机不可用时绘制中性占位 | 不写草稿、不释放源主题字体、不派生第二套外观 |
 | `GpuThemePreviewControl` | GPU 预览。建立 D3D 设备与 SwapChain，生成场景并出帧；支持参数热更新 | 不构造采集源、不访问桌面 |
 | `ThemePreviewViews` | `ThemePreviewScene`（固定模拟场景）、`HorizontalPreviewControl`（GDI 横排）、`TaskbarPreviewControl`（任务栏） | 不建采集源、不读实时硬件、不写盘 |
 | `PreviewFrameSource` | 固定样例图的帧来源实现，`IsPreview` 恒为 true，使预览帧在诊断中报 `PreviewFrame` | 不含任何抓屏调用 |
-| `ThemeDocumentSession` | 编辑会话。源字节 + 覆盖层 + 草稿 + 撤销/重做 + 脏标记 + 保存 / 另存为 / 恢复 | 不触碰运行态主题与设置 |
+| `ThemeDocumentSession` | 编辑会话。源字节 + 覆盖层 + 草稿 + 撤销/重做 + 脏标记 + 保存 / 另存为 / 恢复；打开与恢复时执行主题类型互斥闸 | 不触碰运行态主题与设置 |
 | `ThemeDocumentHistory` | 事务化撤销 / 重做，容量与合并窗口有界 | 不持久化 |
 | `ThemeDocumentStore` | 主题文档读写入口与恢复草稿目录管理，封装摘要与原子写调用 | 不做业务校验 |
 | `ThemeExportService` | 导出服务。主题 JSON、效果图、投稿资料三条出口 | 只读会话，不写会话 |
@@ -56,20 +56,19 @@
 
 ## 3. 编辑目标与视图状态
 
-编辑目标 `ThemeEditTarget` 决定「用户想编辑哪条路线」，与「实际渲染路线」是两个独立概念。
+编辑目标 `ThemeEditTarget` 决定「用户编辑哪条路线的字段」，与「实际渲染路线」是两个独立概念。目标只有两个取值，并且**在打开文档时按主题类型锁定**：
 
 | 取值 | 含义 | 适用文档 |
 |---|---|---|
 | `Classic` | 经典外观：配色、文字、布局 | 经典主题（唯一目标） |
-| `GpuMain` | GPU 主效果：材质参数、动效，加上共享字段 | GPU 主题 |
-| `GpuFallback` | GPU 兼容外观：`rendering.fallbackStyle` 六槽 | GPU 主题 |
+| `GpuMain` | GPU 主效果：材质参数、动效，加上共享字段 | GPU 主题（唯一目标） |
 
 不变量：
 
-- 切换编辑目标**只改变视图**：绝不修改 `rendering.backend`、绝不写文件、绝不制造脏状态。
-- 目标集合由草稿的 `rendering.IsGpuRequested` 决定；经典主题不提供 GPU 目标，GPU 主题默认目标是 `GpuMain`。
-- `ThemePropertyScope.Shared` 描述符在 GPU 目标下依然可见，并在检查器中标注为共享项。布局项始终共享；字体与颜色项在命名预设（`nebulaAurora`、`nixieBrass`、`crtPhosphor`）或 `glassStyle == floatingtoolbar` 时由命名预设预览消费；其余默认材质路径使用固定前景。
-- 预览形态 `PreviewShape`（`Vertical` / `Horizontal` / `Taskbar`）与编辑目标一样是纯视图状态。
+- 目标由 `ThemeKindClassifier` 对草稿类型的判定唯一给出：经典主题锁定 `Classic`，GPU 主题锁定 `GpuMain`。画布工具栏的目标下拉框只有一项且不可交互，不存在跨类型的第二个编辑入口。
+- 锁定不改变文档内容：目标的确立绝不修改 `rendering.backend`、绝不写文件、绝不制造脏状态。
+- `ThemePropertyScope.Shared` 描述符在 GPU 目标下依然可见，并在检查器中标注为共享项。布局项始终共享；字体与颜色项在命名预设（`nebulaAurora`、`nixieBrass`、`crtPhosphor`）或 `glassStyle == floatingtoolbar` 时由 GPU 预览消费；其余默认材质路径使用固定前景。
+- 预览形态 `PreviewShape`（`Vertical` / `Horizontal` / `Taskbar`）与编辑目标一样是纯视图状态。任务栏形态恒由 GDI 任务栏渲染器绘制，颜色由设置驱动、布局随主题，不存在 GPU 路线的任务栏呈现。
 
 ---
 
@@ -84,7 +83,7 @@
 | `DisplayName` | 检查器显示名 |
 | `JsonPath` | 主题 JSON 路径，点分规范名（如 `color.background`、`rendering.parameters.glow`） |
 | `Group` | 分组标题 |
-| `Scope` | 作用域 `ThemePropertyScope`：`None` / `Classic` / `GpuMain` / `GpuFallback` / `Shared` |
+| `Scope` | 作用域 `ThemePropertyScope`：`None` / `Classic` / `GpuMain` / `Shared` |
 | `EditorKind` | 控件形态 `ThemePropertyEditorKind`：`Text` / `Color` / `Number` / `Boolean` / `Choice` |
 | `Invalidation` | 预览失效级别 `ThemePropertyInvalidation`：`Color` / `Layout` / `Font` / `Rendering` |
 | `Minimum` / `Maximum` | 数值取值域（`Number` 形态） |
@@ -109,7 +108,6 @@
 
 - 经典目标：`配色`、`文字`、`布局`。
 - GPU 主效果：`GPU 材质`、`视觉预设`、`动效`，加上共享的布局项；字体与 `color.*` 项在命名预设下出现，字体项在 floatingtoolbar 样式下出现。
-- GPU 兼容外观：`兼容外观配色`（六槽）。
 
 GPU 材质组按材质分列：液态玻璃材质暴露圆角半径、玻璃厚度、折射强度、模糊半径、中心透明比、表面不透明度、高光强度、逆光高光、阴影强度、雾化强度、染色强度、阴影半径与玻璃样式；赛博朋克材质暴露主切角、次切角、描边宽度、辉光强度、环境光比、面板不透明度与阴影强度。动效组包含启用动效、目标帧率、状态过渡与扫描周期。
 
@@ -143,13 +141,13 @@ GPU 材质组按材质分列：液态玻璃材质暴露圆角半径、玻璃厚�
 | `Horizontal` | `HorizontalLayout` + `HorizontalRenderer.Render` | `UiSceneSnapshotAdapter.BuildHorizontal` + `GpuSceneRenderer` |
 | `Taskbar` | `HorizontalLayout`（`LayoutMode.Taskbar`）+ `TaskbarRenderer.Render` | 无：任务栏恒为常规绘制 |
 
-画布按形态路由到不同控件；状态区必须按**实际**渲染路线报告（GPU 场景 / 兼容外观 · 常规绘制 / 经典渲染），不得按主题声明路线报告。
+画布按主题类型单路径分派：竖向与横向上，经典主题走 GDI 绘制，GPU 主题走 `GpuThemePreviewControl`，本机不可用时走不可用占位（5.6）；任务栏形态恒由 GDI 任务栏渲染器绘制，颜色由设置驱动、布局随主题，不参与 GPU 呈现。状态区必须按**实际**渲染路线报告（GPU 场景 / 常规绘制 / 经典渲染 / GPU 不可用占位），不得按主题声明路线报告。
 
-### 5.2 经典预览
+### 5.2 经典（GDI）预览
 
 `ThemePreviewControl` 的驱动路径：
 
-1. `SetTheme(theme, target, shape)` 解析实际绘制主题（`ResolveGdiTheme`）：兼容外观目标、以及主效果目标在 GPU 不可用时，改用 `LegacyFallbackStyleResolver.BuildDerivedTheme` 的派生主题。
+1. `SetTheme(theme, target, shape)` 解析实际绘制主题（`ResolveGdiTheme`）：单路径，恒为草稿主题本体——不存在为某个目标派生第二套主题外观的分支。
 2. `UILayout(CreatePreviewTheme(themeToRender, dpiScale))` 构建布局。
 3. 固定模拟数据由 `CreateMockGroups` 提供。
 4. `AppearanceRuntime` 以 `previewSource` 参数注入固定样例图，背景层走「预览固定源优先」分支，**完全不注册帧后端**。
@@ -165,8 +163,9 @@ GPU 材质组按材质分列：液态玻璃材质暴露圆角半径、玻璃厚�
 4. 材质未变时，`UpdateTheme` 走 `UpdateConfiguration` 热更新，复用既有设备与 SwapChain（`SessionUpdateCount` 自增）；材质变化才重建会话（`DeviceCreationCount` 自增）。
 5. 目标帧率必须随主题的 `rendering.motion.targetFps` 同步到调度器，否则帧率与主题声明不一致。
 6. 控件自身与整条祖先链不可见时不出帧，恢复可见时重置帧基准。
+7. 竖向 GPU 预览用 `PreserveGroupLayout` 保持布局组的位置与大小（`_shape == PreviewShape.Vertical` 时开启），使竖向预览与生产逐像素对齐。
 
-失败原因写入 `Error`，取值包括 `preview_not_ready`、`theme_rendering_not_gpu`、`theme_rendering_invalid: <明细>`、`theme_material_legacy`、以及启动保护返回的 `<guardCode>: <guardMessage>`。失败必须留下原因，宿主据此切换到同形态的常规绘制回退。
+失败原因写入 `Error`，取值包括 `preview_not_ready`、`theme_rendering_not_gpu`、`theme_rendering_invalid: <明细>`、`theme_material_legacy`、以及启动保护返回的 `<guardCode>: <guardMessage>`。失败必须留下原因，宿主据此显示同形态的不可用占位（5.6），不切换到另一种主题外观去绘制。
 
 ### 5.4 预览副本语义
 
@@ -176,7 +175,7 @@ GPU 材质组按材质分列：液态玻璃材质暴露圆角半径、玻璃厚�
 - 预览绝不触碰运行态主题、设置与采集器。
 - 布局使用独立副本 `LayoutConfig.CreatePreviewCopy(dpiScale)`，复制全部配置字段与扩展数据，且**只缩放一次**（源已缩放过时不得重复缩放）。
 - 颜色、阈值、背景配置只读借用。
-- 字体只借用不释放：预览主题绝不调用 `DisposeFonts`，派生主题共享源主题的运行期字体实例且不二次 `BuildFonts`。
+- 字体只借用不释放：预览主题绝不调用 `DisposeFonts`，GPU 预览主题副本复用源主题的运行期字体实例，不二次 `BuildFonts`。
 - 预览不抓屏、不读实时硬件、不写盘；玻璃底图来自固定样例图。
 - 实际 DPI 取控件自身的 `DeviceDpi`，不得使用进程级缩放因子。
 - 归一化只发生在运行时副本，绝不回写用户 JSON。
@@ -189,6 +188,27 @@ GPU 材质组按材质分列：液态玻璃材质暴露圆角半径、玻璃厚�
 - 预览使用独立状态目录 `%LOCALAPPDATA%\LiteMonitor++\gpu-startup-preview`（`GpuThemePreviewControl.PreviewGuard`）。
 - 预览不得读写生产的崩溃标记，也不得消费或清除生产的保守状态 ⇒ 预览异常只影响预览自身，不会把主窗体的下次启动打成保守模式。
 - 导出链的 GPU 出图使用一次性临时目录守卫，进程退出即清理，不在 `%LOCALAPPDATA%` 留下状态。
+
+### 5.6 GPU 主题预览的可用性与不可用占位
+
+工作室预览回答的是「这份主题长什么样」，因此它的路线判定输入与生产面板不同：
+
+| 输入 | 工作室预览 | 生产面板 |
+|---|---|---|
+| 「GPU 材质渲染」用户开关 | **不作为输入**（恒按开启处理） | 关闭时 GPU 主题落不可用占位 |
+| 「实时桌面背景」与 WDA 捕获政策 | 不作为输入：预览恒为固定输入，不创建捕获会话 | 决定 `GpuFixedInput` / `GpuLiveBackground` |
+| 安全模式 | 作为输入：安全模式下预览不建 GPU 会话，直接占位 | 同 |
+| 本机 GPU 能力预探测（`GpuCapabilityProbe`） | 作为输入：判定不可用时预览占位 | 只供列表标注与占位预判 |
+
+预览状态区必须说明「生产呈现另受『GPU 材质渲染』开关影响」，避免用户把预览结论当成主面板结论。
+
+GPU 主题在本机不可用时，预览区显示**中性占位**而不是另一种外观：
+
+- 竖向形态由 `ThemePreviewControl` 绘制占位面板，横向形态由画布占位承担；配色取不可用占位的中性常量（与生产面板占位同一套），不含主题色相。
+- 占位文案给出「该主题需要 GPU 渲染」、`本机不可用 [原因码]` 与「预览区不可用；编辑与 JSON 导出仍可继续」三行信息，原因码必须可见。
+- 原因码来源：安全模式（`safe_mode`）、本机能力预探测的 reasonCode、渲染配置校验失败（`theme_rendering_invalid: <明细>`）、GPU 子控件的运行期失败（`gpu_preview_runtime_failed: <Error>`、`gpu_preview_update_failed`），都没有则记 `gpu_unavailable`。生产侧的 `gpu_effects_opt_in_required` 不会成为预览占位的原因，因为预览不采纳该开关。
+- 占位期间不绘制指标、不绘制 GPU 场景、不派生第二套主题外观。
+- **编辑可用性与渲染可用性是两件事**：占位只影响预览区，检查器编辑、保存、另存为与 JSON 导出不受影响。
 
 ---
 
@@ -212,7 +232,8 @@ GPU 材质组按材质分列：液态玻璃材质暴露圆角半径、玻璃厚�
 - 键定位大小写不敏感，但写回时保留源文件里的原键名大小写。
 - 覆盖值为 null 表示删除该键；删除一个本就不存在的键是无操作。
 - 路径中段被非对象占据时，以规范名重建对象后写入新键，与解析器口径一致。
-- 载荷构建前必须重新通过既有解析与 `rendering.Validate()`，校验不通过则不写盘。
+- 载荷构建前必须重新通过既有解析与 `rendering.Validate()`，校验不通过则不写盘；保存与另存为执行同一强度的校验。
+- 打开、按字节打开与恢复草稿三个入口都先过**主题类型互斥闸**：`rendering` 块存在且 `backend` 为 `legacy` 的存量形态按经典主题容错加载，并在覆盖层挂上剥离指令（保存 / 另存为 / 导出的载荷构建时删除 `rendering` 键，随保存结果上报诊断码 `rendering_block_for_classic_theme`）；`backend` 是其它非法形态时拒绝打开并抛出无效数据异常，磁盘上的原始字节保持不变。规则口径见 [theme-system.md](../../specs/theme-system.md) 4.6。
 
 ### 6.3 撤销栈
 
@@ -270,19 +291,21 @@ GPU 材质组按材质分列：液态玻璃材质暴露圆角半径、玻璃厚�
 
 ### 7.4 效果图
 
-- 实际渲染路线枚举 `ThemeExportImageRoute`：`Classic` / `Gpu` / `Fallback`；路线偏好 `ImageRoutePreference`：`Auto` / `Classic` / `Gpu`。
+- 实际渲染路线枚举 `ThemeExportImageRoute`：`Classic` / `Gpu`；路线偏好 `ImageRoutePreference`：`Auto` / `Classic` / `Gpu`。走 GPU 路线的条件是 `ThemeKindClassifier` 判为 GPU 主题**且** `rendering` 段整段通过校验（校验不过时按经典路线出图并如实标注）。
 - 画幅固定：竖向 240×420、横向 400×120、任务栏 400×32 ⇒ 导出结果可复现。
-- 诚实性硬规则：只有真正由 GPU 渲染器产出的图才允许标记为 `Gpu`；GPU 主题在 GPU 不可用时产出的是 `Fallback`。
-- 强制 GPU 路线而 GPU 不可用 ⇒ 导出失败，绝不产出经典图冒充 GPU 图。
-- 任务栏形态由 GDI 任务栏渲染器产出 ⇒ 按 GPU 路线导出时报失败。
-- 效果图的路线标注写进结果与诊断，提交方据此判断。
+- 诚实性硬规则：只有真正由 GPU 渲染器产出的图才允许标记为 `Gpu`；GPU 主题没有第二条出图路线。
+- **经典主题**：`Auto` 与 `Classic` 产出 `Classic` 图；偏好 `Gpu` 时明确失败（主题未声明 GPU 路线）。
+- **GPU 主题**：`Auto` 与 `Gpu` 同义，都只尝试 GPU 出图。GPU 不可用、或产物校验失败 ⇒ 删除半成品并返回失败，不产图；偏好 `Classic` 时对 GPU 主题明确报错（GPU 主题没有经典渲染图）。
+- 任务栏形态恒由 GDI 任务栏渲染器产出，路线标记恒为 `Classic`，配色直接取主题本体的 `color.*`；它不是 GPU 渲染结果，按 GPU 路线请求任务栏形态时报失败。GPU 主题的投稿资料不含任务栏图（投稿只产竖向 `preview.png`）。
+- 效果图的路线标注写进结果与诊断（图上也有路线文字标注），提交方据此判断。
 
 ### 7.5 投稿资料
 
 - 产出四个文件：`theme.json`、`submission.json`、`README.txt`、`preview.png`。
 - 本地只做结构与语义校验（JSON 可解析、`rendering.Validate()`、颜色字段统一校验）与远程引用自检；**不**产出市场校验结论，资料状态为「待市场审核」。
-- `submission.json` 的 `route` 字段是**主题声明路线**（`gpu` | `legacy`），与 `rendering.backend` 互验；实际出图路线由 `previewRoute` 与 `previewIsFallback` 承载。
-- 声明路线与实际出图路线不一致 ⇒ 记入 `ReviewRequired`，交人工确认。
+- `rendering` 校验失败、颜色校验失败、以及**效果图未能产出**，都直接阻断投稿资料生成并给出原因；投稿材料齐备就意味着 `preview.png` 真实存在且按其实际路线标注。
+- `submission.json` 的 `route` 字段是**主题声明路线**（`gpu` | `legacy`），取自类型判定，与 `rendering.backend` 互验；实际出图路线由 `previewRoute` 承载。
+- `previewIsFallback` 恒为 `false`（字段保留只为让旧投稿记录可读），README.txt 的说明也按「主效果 / 经典渲染」两条路线给出。
 - `ThemeSubmissionMetadata.MarketVersion` 是市场条目版本串，与主题格式的整数 `version` 互不推导。
 - 主题包含 `http/https` 引用 ⇒ 记入 `ReviewRequired`。
 
@@ -297,10 +320,10 @@ GPU 材质组按材质分列：液态玻璃材质暴露圆角半径、玻璃厚�
 **保存**（写文件）：
 
 1. 关闭打开中的撤销事务；
-2. 构建载荷（先清理阈值覆盖；无覆盖时载荷即源字节）；
+2. 构建载荷（先清理阈值覆盖；无覆盖时载荷即源字节；经典主题的容错 `rendering` 段在此被剥离）；
 3. 载荷自检：可解析 + `rendering.Validate()`；不通过则不写盘；
 4. 写盘：`ThemeDocumentStore.WriteThemeJson` → `ThemeFileService` 的 SafeWrite 核心；
-5. 成功后更新源字节、源摘要与保存基线，并删除恢复草稿。
+5. 成功后更新源字节、源摘要与保存基线，删除恢复草稿，并把容错剥离的诊断码 `rendering_block_for_classic_theme` 随保存结果上报。
 
 失败时原文件与草稿保持原样，保存基线不前进。
 
@@ -320,7 +343,7 @@ GPU 材质组按材质分列：液态玻璃材质暴露圆角半径、玻璃厚�
 - 运行时未真正加载请求主题 ⇒ 失败并报告当前实际主题。
 - 无运行时宿主 ⇒ 不得报告「已生效」。
 - 运行时抛异常但主题已加载 ⇒ 报 `Partial`，不得回滚设置并声称旧主题仍在生效。
-- 生效路线由「主题是否请求 GPU」→「运行时是否真的在跑 GPU」→「降级标注」三级判定；降级码只用于标注，不参与路线判定。
+- 生效路线由「主题是否请求 GPU」→「运行时是否真的在跑 GPU」→「不可用原因标注」三级判定；主题不请求 GPU 时一律报经典渲染，与全局开关无关。原因码只用于标注，不得用它反推路线；运行时没在跑 GPU 时报告「GPU 未生效」加原因码。
 
 ### 8.3 两路径的耦合点
 
@@ -336,17 +359,18 @@ GPU 材质组按材质分列：液态玻璃材质暴露圆角半径、玻璃厚�
 1. 预览不得修改草稿主题，不得触碰运行态主题、设置与采集器。
 2. 预览的布局必须是独立副本且只缩放一次；字体只借用不释放。
 3. 工作室对运行态的唯一写入口是应用网关；不得反射主窗体私有字段。
-4. 编辑目标与预览形态是视图状态：不得写主题、不得制造脏状态。
+4. 编辑目标与预览形态是视图状态：不得写主题、不得制造脏状态；编辑目标由文档类型锁定，不得跨类型编辑。
 5. 检查器的行由描述符渲染；检查器不得直接读写 `Theme`。
 6. 描述符取值域必须与生产解析器一致；不可消费的字段不得出现。
 7. `thresholds` 不落盘、不可编辑。
 8. 未编辑的文档保存必须与源文件逐字节相同；保存不得全量序列化主题对象。
 9. 写盘绝不先删除目标文件；失败必须保留原文件并上抛异常。
 10. 导出载荷必须与会话当前修订逐字节一致；导出不得修改会话。
-11. 效果图必须标注实际渲染路线；GPU 不可用时不得产出经典图冒充。
+11. 效果图必须标注实际渲染路线；一条路线的图不得标成另一条，出不了图就失败，不得用另一条路线的产物顶替。
 12. 脏状态只由 `Revision != SavedRevision` 决定。
 13. 恢复副本必须另存为，不得写回原文件。
 14. 预览的 GPU 启动保护与生产隔离，不得读写生产的崩溃标记。
+15. 一份主题只有一个渲染路径：经典主题只走 GDI，GPU 主题只走 GPU 管线或不可用占位；工作室不得派生、绘制或导出第二种外观。
 
 ---
 
@@ -354,9 +378,10 @@ GPU 材质组按材质分列：液态玻璃材质暴露圆角半径、玻璃厚�
 
 - 状态阈值来自当前生效设置，主题 JSON 中的 `thresholds` 块不参与编辑也不落盘。
 - 任务栏颜色由 `Settings` 驱动，不随主题变化；主题只影响任务栏的列配对、内边距与行模式。
-- GPU 主效果与兼容外观的进度条颜色由材质着色器决定，这两个目标下没有对应的可编辑字段。
+- GPU 主效果的进度条与文本颜色由材质着色器与前景通道决定，检查器没有对应的可编辑字段。
 - `standard` 与 `cyber_punk` 的默认材质路径使用固定前景，不消费主题字体；命名预设是例外，检查器显示主题字体与颜色项。
-- GPU 预览不可用时，主效果目标退化为兼容外观的常规绘制；该退化只影响预览呈现，不改动文档内容。
+- GPU 主题在本机不可用时，预览区只显示中性占位与原因码，看不到主题外观；此时编辑、保存、另存为与 JSON 导出仍然可用，工作室不得用第二种外观顶替预览。
+- 任务栏形态不进入 GPU 管线：它恒由 GDI 任务栏渲染器产出并按 `Classic` 标注，投稿资料只含竖向效果图。
 - 应用不是原子事务：部分模块失败时主题可能已生效，且不提供自动回滚。
 - 恢复副本无法直接写回原文件，必须另存为新主题。
 - 预览模拟数据是固定常量，不反映运行机器的实时硬件状态。

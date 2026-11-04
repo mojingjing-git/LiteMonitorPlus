@@ -388,9 +388,9 @@
 关键口径：
 
 - `rendering` 段缺省或为 `null` 时，按纯 legacy 主题解释，此时索引声明的路线与材质必须都是 `legacy`，否则报 `theme_route_mismatch`。
+- 路线只有 `gpu` 与 `legacy` 两个取值：`route` 声明为其它值（含 `fallback`）一律 `theme_route_invalid`。一条 `route` 描述的是主题类型，不是"某种情况下的替代呈现"。
 - 第 15 条复用 `ThemeRenderingConfig.Validate()` 的全规则集，不另立弱口径。
-- 颜色检查只在主程序侧参与；命令行与市场校验器共用的共享编译配置不执行该检查，其余规则完全一致。
-- `rendering.fallbackStyle` 的非法取值只产出诊断码 `gpu_fallback_style_invalid`，不参与「整份主题是否可用」的判定。
+- 颜色检查只在主程序侧参与；命令行与市场校验器共用的共享编译配置不执行该检查，其余规则完全一致。校验对象是 `color` 与 `backdrop` 两段内的已知颜色字段，`rendering` 段里的任何键都不按颜色解析。
 
 ### 6.4 校验命令
 
@@ -463,11 +463,13 @@ theme-validate --path=<file> [--route=gpu|legacy] [--material=liquid_glass|cyber
 
 主题列表的每一行带一张卡片快照，由 `ThemePreviewService` 提供：
 
-- **磁盘缓存**：目录为 `%LocalAppData%\LiteMonitor++\theme-previews`，缓存键为**主题 id + 摘要前 12 位**，尺寸 360×200，总量上限 50 MB，超限时按写入时间从旧到新淘汰。摘要变化时键自动变化 ⇒ 版本更新会让旧快照失效。
+- **磁盘缓存**：目录为 `%LocalAppData%\LiteMonitor++\theme-previews`，缓存文件名为**格式版本前缀 + 主题 id + 摘要前 12 位**（`v2-{id}-{sha前12}.png`），尺寸 360×200，总量上限 50 MB，超限时按写入时间从旧到新淘汰。摘要变化时键自动变化 ⇒ 版本更新会让旧快照失效；快照的**渲染语义**变化时递增版本前缀（`CacheFormatVersion`）⇒ 上一代产物整体失效，不会继续展示旧渲染路线的图。
 - **命中缓存**同步回调；未命中则入队，由串行泵处理：下载在后台线程，渲染回到 UI 线程；同一个主题 id 不重复排队。
-- **GPU 主题**走离屏渲染：隐藏宿主窗体 + `GpuThemePreviewControl.TryCaptureOnce`，同步渲一帧并从 GPU 帧缓冲回读 PNG。离屏宿主使用一次性临时目录的启动守卫，不污染生产的持久状态，释放即删除该临时目录。
+- **GPU 主题**走离屏渲染：隐藏宿主窗体 + `GpuThemePreviewControl.TryCaptureOnce`，同步渲一帧并从 GPU 帧缓冲回读 PNG。快照的 GPU 判据是 `rendering.backend == "gpu"` **且**该段整段通过校验；校验不过的条目按 legacy 通道出快照。离屏宿主使用一次性临时目录的启动守卫，不污染生产的持久状态，释放即删除该临时目录。
 - **legacy 主题**走 `ThemePreviewControl.RenderPreview`，用正式渲染管线画到内存位图。
-- **GPU 不可用**（显卡不支持、远程会话、启动守卫限流）⇒ 回退为 legacy 示意帧，并对 GPU 主题叠加「需要 DirectX 11」的标注。
+- **GPU 主题在本机不可用**（`GpuCapabilityProbe` 判定不是 `Available`，或进程处于安全模式）⇒ 回调 `null`，卡片显示占位，不产出任何示意图。**占位结果不落缓存**：本机 GPU 转为可用后，同一主题会重新走渲染并按需写入缓存。
+- 快照生成失败（下载失败、载荷解析失败、渲染抛异常、回读产物校验失败）同样回调 `null` 且不落缓存，与「本机不可用」是同一张占位卡。
+- 卡片行的路线徽标显示条目声明的 `GPU · 材质` 或 `Legacy · 材质`；下载与安装与本机能力无关，不可用的只是缩略图。
 
 ### 8.3 选中层
 
@@ -483,7 +485,7 @@ theme-validate --path=<file> [--route=gpu|legacy] [--material=liquid_glass|cyber
 - legacy 预览由 `ThemePreviewControl` 的预览专用帧来源提供固定样例图，该帧来源不含任何抓屏调用；玻璃路线叠加「预览样例图（非实时桌面捕获）」提示。
 - GPU 预览由 `GpuThemePreviewControl` 承担，它不构造任何抓屏源，渲染输入固定，场景通知标记为「GPU PREVIEW / FIXED INPUT / CAPTURE 0」。
 - 演示分组由 `ThemePreviewControl.CreateMockGroups` 生成固定数值。
-- GPU 预览失败时，`ThemePreviewControl` 改用 `LegacyFallbackStyleResolver.BuildDerivedTheme` 派生的兼容主题渲染，并把预览控件的说明文本标注为 GPU 预览不可用。
+- GPU 预览失败或本机不可用时，卡片层不改用另一种外观补位：回调 `null` 显示占位卡。GPU 主题的 GPU 呈现只发生在卡片快照的离屏渲染通道；选中层的实时预览由 `ThemePreviewControl` 按 GDI 同源管线绘制主题本体的 `color.*`，与生产面板的 GPU 材质效果不同。
 
 ⇒ 预览呈现的是主题在固定输入下的观感，**不承诺**真实桌面折射效果；界面上的提示文案与这一口径保持一致。
 
@@ -587,7 +589,7 @@ awesome-litemonitor-plugins/
 - **摘要不提供发布者身份保证**。SHA-256 只保证「收到的字节与索引声明的字节相同」。索引源被替换时，摘要与载荷可以同时被替换；当前市场没有签名链或独立信誉根。
 - **`verified` 不是密码学属性**。它是仓库侧的人工记号，含义是「已在记录环境下实机验证」，且不对应「所有硬件均兼容」。
 - **预览无法呈现真实桌面折射**。所有预览一律使用程序化背景与演示数据，这是刻意的诚实性约束，不是渲染缺陷。
-- **GPU 不可用时卡片退化为示意帧**。GPU 主题的卡片会退化为 legacy 示意帧并叠加「需要 DirectX 11」标注；选中层则改用兼容外观派生主题渲染。
+- **GPU 主题的卡片在本机不可用时没有缩略图**。占位卡不带任何示意内容，也不落缓存；「装得上、看得见」是两件事：下载与安装不受本机能力影响，缩略图要等 GPU 可用才生成。
 - **市场无离线安装能力**。索引不持久化到本地，卡片快照缓存只是渲染产物缓存，不构成离线索引，也不支持离线安装。
 - **主题 id 的字符集两侧不一致**。客户端接受 `[A-Za-z0-9_-]{1,64}`，仓库主题目录名要求 `[a-z0-9][a-z0-9-]{1,39}`；客户端是更宽的一侧。
 - **主题内容禁止远程引用**。载荷的属性名与字符串值都不得出现 `http://` 或 `https://`，因此主题不能引用外部图片或字体资源。

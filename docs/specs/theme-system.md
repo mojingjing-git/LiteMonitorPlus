@@ -59,6 +59,7 @@
 
 - **所有已知键名大小写不敏感**：`Background`、`background`、`BACKGROUND` 等价。
 - 未知键**必须被保留**并原样往返：顶层以及 `layout` / `font` / `color` / `thresholds` / `backdrop` / `rendering` 各层都支持扩展数据，未知键在读取、保存、导出后依然存在。
+- 该保留规则只有一个显式例外：经典主题携带的存量 `rendering` 块在保存时被整段剥离，块内的未知键随之一并删除（见 4.6）。除此之外，任何路径都不得删除扩展键。
 - 当未知键与已知属性同名（忽略大小写）时，**已知属性获胜**：扩展数据中的同名键在解析后被剔除，避免出现"同一个键有两个值"的歧义。
 
 ### 2.3 顶层结构
@@ -79,12 +80,12 @@
     "backend": "gpu",
     "material": "liquid_glass",
     "parameters": { "cornerRadius": 26, "surfaceOpacity": 0.055, "glassStyle": "standard", "liveBackground": false },
-    "motion": { "motionEnabled": true, "targetFps": 30 },
-    "fallback": { "backend": "legacy", "material": "legacy" },
-    "fallbackStyle": { "background": "#202225", "panelBackground": "#2B2D31", "text": "#EAEAEA" }
+    "motion": { "motionEnabled": true, "targetFps": 30 }
   }
 }
 ```
+
+一个主题要么是**经典主题**，要么是 **GPU 主题**，二者由 `rendering` 块的 `backend` 声明唯一区分（判定与互斥规则见 4.6）。
 
 ---
 
@@ -212,25 +213,23 @@
 
 ## 4. `rendering`：GPU 材质扩展段
 
-`rendering` 段声明渲染后端与材质。整段缺失表示使用内置（GDI+）渲染路径。
+`rendering` 段声明渲染后端与材质，它同时是主题类型的判据：段存在且 `backend == "gpu"` 是 GPU 主题，其余情形是经典主题（走 GDI+ 渲染路径）。类型互斥规则见 4.6。
 
 ### 4.1 结构与字段
 
 | 字段 | 类型 | 缺省 | 取值 | 语义 |
 | --- | --- | --- | --- | --- |
 | `version` | number | `1` | 必须为 `1` | 渲染配置版本。 |
-| `backend` | string | `"legacy"` | `gpu` / `legacy` | 渲染后端。 |
+| `backend` | string | `"legacy"` | `gpu` / `legacy` | 渲染后端。GPU 主题必须显式写 `"gpu"`。 |
 | `material` | string | `"legacy"` | `liquid_glass` / `cyber_punk` / `legacy` | 材质。 |
 | `parameters` | object | 空对象 | 键值见 4.3 | 材质参数。 |
 | `motion` | object | 见 4.5 | 键值见 4.5 | 动效参数。 |
-| `fallback` | object | `{"backend":"legacy","material":"legacy"}` | 必须选择 `legacy`/`legacy` | 回退目标。 |
-| `fallbackStyle` | object | 未声明 | 见 4.6 | 内置回退外观的配色。 |
 
 `backend`、`material`、`glassStyle` 的比较忽略大小写与首尾空白。
 
 ### 4.2 致命校验规则
 
-下列规则不满足时，`rendering` 段被判定为无效（校验错误列表非空），主题不会被当作 GPU 主题使用，渲染路线回退到内置路径：
+下列规则不满足时，`rendering` 段被判定为无效（校验错误列表非空）。无效段不会让主题文件失效，但会决定它的渲染归宿：GPU 主题的 `rendering` 段无效 ⇒ 面板显示不可用占位（原因码 `rendering_configuration_invalid`）；声明 `backend = "legacy"` 的存量段无效 ⇒ 按经典路线渲染并携带同一诊断（见 4.8）：
 
 | 规则 | 错误文案 |
 | --- | --- |
@@ -241,7 +240,6 @@
 | `backend = gpu` ⇒ `material` 不得为 `legacy` | `rendering.backend=gpu requires a GPU material.` |
 | `material = liquid_glass` ⇒ `parameters.liveBackground` 必须是**已存在的布尔值** | `liquid_glass requires parameters.liveBackground.` |
 | `material = cyber_punk` ⇒ `parameters.liveBackground` 不得为 `true` | `cyber_punk must not request desktop capture.` |
-| `fallback` 必须选择 `legacy`/`legacy` | `rendering.fallback must select legacy/legacy.` |
 | `parameters.visualPreset` 存在时必须是字符串 | `rendering.parameters.visualPreset must be a string.` |
 | `visualPreset` ∈ {`default`,`nebulaAurora`,`nixieBrass`,`crtPhosphor`} | `rendering.parameters.visualPreset is not supported.` |
 | `visualPreset = default` ⇒ 材质必须为受支持的 GPU 材质 | `rendering.parameters.visualPreset=default requires a supported GPU material.` |
@@ -317,31 +315,32 @@
 
 `motion` 段缺失即全部采用缺省值。非法取值分别报 `rendering.motion.X must be an integer in [min, max].` 与 `rendering.motion.motionEnabled must be a boolean.`。
 
-### 4.6 `fallback` 与 `fallbackStyle`
+### 4.6 主题类型判定与互斥规则
 
-`fallback` 声明渲染能力不足时的回退目标，当前只允许 `{"backend":"legacy","material":"legacy"}`。
+主题类型只有一个判定入口：`ThemeKindClassifier`。它对 JSON 原文（`FromJsonNode`）与反序列化后的主题对象（`FromTheme`）给出同一结论，且两者必须一致：
 
-`fallbackStyle` 是**兄弟块**（不是 `fallback` 的子对象），声明内置回退外观使用的六个配色槽：
+| 条件 | 类型 |
+| --- | --- |
+| `rendering` 块存在且 `backend == "gpu"`（trim 后大小写不敏感） | GPU 主题 |
+| 没有 `rendering` 块、`rendering: null`、或 `backend` 不是 `"gpu"` | 经典主题 |
 
-| 字段 | 类型 | 语义 |
-| --- | --- | --- |
-| `background` | string（颜色） | 背景色。 |
-| `panelBackground` | string（颜色） | 面板底色。 |
-| `border` | string（颜色） | 描边色。 |
-| `text` | string（颜色） | 正文色。 |
-| `mutedText` | string（颜色） | 次要文字色。 |
-| `accent` | string（颜色） | 标题强调色。 |
+托盘菜单与设置页的主题后缀、工作室的资料库标注与编辑入口都按这一条规则取值。两处渲染出口在它之上另加一道校验：市场卡片快照与效果图出图都要求 `rendering` 段整段通过校验，校验不过的主题不进 GPU 快照通道、也不按 GPU 路线出图（见 8.3）。
 
-解析规则：
+`rendering` 块存在 ⇒ `backend` 必须为 `"gpu"`，这条互斥规则由主题工作室的编辑会话（`ThemeDocumentSession`）在**打开、按字节打开与恢复草稿**三个入口上执行；判定结果在保存与导出时落进载荷。三条路径：
 
-- `fallbackStyle` 为 `null` ⇒ 未声明该块。
-- 整块不是对象 ⇒ 整块被忽略。
-- 已知键只接受字符串；非字符串（数字、对象、数组、布尔）⇒ 该键被忽略。
-- 未知键原样保留为扩展数据。
+| 形态 | 处理 |
+| --- | --- |
+| 无 `rendering` 块，或 `backend == "gpu"` | 正常放行 |
+| `backend == "legacy"` 的存量形态（经典主题误带 `legacy`/`legacy` 块） | 按经典主题容错加载，保存时整段剥离该 `rendering` 块，并在保存结果里上报诊断码 `rendering_block_for_classic_theme` |
+| 其余非法形态（`backend` 未知值、拼写错误、类型不是字符串、键缺失） | **拒绝打开**，磁盘上的原始数据一个字节都不改 |
 
-⇒ `fallbackStyle` 的非法取值**只产生诊断码 `gpu_fallback_style_invalid`**，不进入致命错误列表，因此不会让整份主题被判为渲染配置无效。
+- 剥离走的是编辑会话的覆盖层：写回载荷时删除 `rendering` 键，主题其它位置的未知键仍按 2.2 原样保留。**段内未知键随整段剥离而删除，这是未知键保留规则的唯一显式例外**（2.2）。
+- 容错路径以 `backend` 的取值为准；段内其余字段仍按 4.2 校验，校验不过时保存同样被拒绝，不会带着非法段落盘。
+- 容错剥离只发生在保存与导出载荷构建时；未保存的会话不改动磁盘。
+- 解析与校验都不认领 `rendering.fallback` 与 `rendering.fallbackStyle`：它们不是本规格的字段，出现在文件里只是未知扩展键——在 GPU 主题中按 2.2 原样保留（旧主题文件无需任何迁移），在经典主题的存量 `rendering` 块中随整段剥离而删除。
+- 渲染配置校验对这两项既不给错误也不给诊断：`ThemeRenderingConfig.Validate()` 的非致命诊断通道恒为空集合，校验结果只有致命错误列表一档。
 
-该诊断码由主程序侧的渲染配置校验产出；面向命令行与市场校验的共享编译配置不产出此诊断（但同样不会把它升级为致命错误）。
+保存与另存为执行同一强度的渲染配置校验（校验失败即不写盘）；效果图与投稿资料对 `rendering` 段的依赖见第 8 章。
 
 ### 4.7 运行时归一化与非法值回退
 
@@ -358,22 +357,24 @@
 
 ### 4.8 渲染路线裁决
 
-主题只声明"期望的路线"，实际路线由 `RenderingRoutePolicy` 裁决：
+主题只声明"期望的路线"，实际路线由 `RenderingRoutePolicy.Decide` 裁决。裁决结果有三种语义：经典渲染（`Legacy`）、GPU 呈现（`GpuFixedInput` / `GpuLiveBackground`）与 **GPU 主题不可用占位**（`GpuUnavailable`，携带原因码）。主题文件侧的输入只有 `rendering` 段，其余输入（用户开关、安全模式）来自设置与进程：
 
-| 条件 | 结果路线 | 记录的回退码 |
+| 条件 | 结果路线 | 原因码 |
 | --- | --- | --- |
-| `rendering` 段缺失 | 内置路径 | `rendering_configuration_absent` |
-| `rendering` 校验失败 | 内置路径 | `rendering_configuration_invalid` |
-| `backend = legacy` | 内置路径 | 无 |
-| 安全模式 | 内置路径 | `safe_mode` |
-| 用户未开启 GPU 效果 | 内置路径 | `gpu_effects_opt_in_required` |
-| `material = cyber_punk` | GPU（固定输入） | 无 |
+| `rendering` 段缺失 | 经典渲染 | `rendering_configuration_absent` |
+| `rendering` 校验失败且 `backend = "gpu"` | `GpuUnavailable`（占位） | `rendering_configuration_invalid` |
+| `rendering` 校验失败且 `backend = "legacy"` | 经典渲染 | `rendering_configuration_invalid` |
+| `backend = legacy`（通过校验的存量声明） | 经典渲染 | 无 |
+| 安全模式 | `GpuUnavailable`（占位） | `safe_mode` |
+| 用户未开启 GPU 效果 | `GpuUnavailable`（占位） | `gpu_effects_opt_in_required` |
+| `material = cyber_punk` 或命名视觉预设 | GPU（固定输入） | 无 |
 | `material = liquid_glass`，用户未开启实时背景 | GPU（固定输入） | 无 |
-| `visualPreset = nebulaAurora` / `nixieBrass` / `crtPhosphor` | GPU（固定输入） | 全局实时背景开关被预设策略覆盖 |
 | 开启实时背景但未接受屏幕捕获策略 | GPU（固定输入） | `wda_capture_policy_not_accepted` |
 | 开启实时背景且策略已接受 | GPU（实时背景） | 无 |
 
-⇒ **主题声明 `backend = gpu` 不等于启用 GPU 渲染**：GPU 效果与实时背景都需要用户在设置中独立开启。
+- **声明 GPU 的主题不会被改写成经典渲染**：GPU 条件不成立时的结果是占位（面板显示固定中性占位与原因码），不是回退到 GDI+ 外观，用户的主题选择不被改写。占位呈现的视觉与重试语义见 `docs/architecture/rendering.md` §2.7。
+- **主题声明 `backend = gpu` 不等于启用 GPU 渲染**：GPU 材质渲染与实时桌面背景都需要用户在设置中独立开启。
+- 「实时桌面背景」只在已进入 GPU 路线后参与判定，决定背景来源，不决定是否使用 GPU 材质。
 
 ---
 
@@ -409,7 +410,6 @@
 
 - `color` 段：`background`、`textTitle`、`textGroup`、`textPrimary`、`textSecondary`、`valueSafe`、`valueWarn`、`valueCrit`、`barBackground`、`barLow`、`barMid`、`barHigh`、`groupBackground`、`border`、`shadow`。
 - `backdrop` 段：`tint`、`gradientStart`、`gradientEnd`。
-- `rendering.fallbackStyle` 段：`background`、`panelBackground`、`border`、`text`、`mutedText`、`accent`。
 
 字段缺失不算错误；未知扩展字段不按颜色解析。
 
@@ -482,7 +482,9 @@
 
 ⇒ 主题加载失败不会导致程序无法启动，界面以缺省外观继续运行。
 
-`IsGpuTheme(name)` 只读取文件中的 `rendering.backend`，不触发完整加载，也不改变当前主题；文件缺失、JSON 非法、缺少 `rendering` 或该字段不是字符串时一律返回 `false`。
+`IsGpuTheme(name)` 只读取文件中的 `rendering.backend`（与 4.6 的判据同源），不触发完整加载，也不改变当前主题；文件缺失、JSON 非法、缺少 `rendering` 或该字段不是字符串时一律返回 `false`。
+
+设置页与托盘菜单的主题条目按这条判据加路线后缀（GPU 材质 / GDI+）；启动期的 GPU 能力预探测判定本机不可用时，GPU 主题条目追加「本机不可用」后缀（`Menu.RouteSuffixGpuUnavailable`）。后缀只是标注，选择不被改写：选中被标注的 GPU 主题仍然落盘生效，面板显示不可用占位（见 4.8）。
 
 ### 7.3 优先级
 
@@ -531,6 +533,7 @@
 
 - 导出载荷与工作室会话当前修订**同源**：会话载荷由源文件字节与未提交的路径补丁构建，导出结果与该载荷逐字节一致。
 - 未知扩展键被保留；模型缺省值**不会被物化**（源文件里没有的 `rendering`、`backdrop` 等块不会被写出）。
+- 经典主题携带的存量 `rendering` 块在载荷构建时整段剥离（4.6），保存与导出走同一份载荷，两者的剥离结果一致。
 - 导出不改变会话状态，也不写入源主题文件。
 - 导出的文件是符合本规格的主题文件：把它以合法文件名放入主题目录后，加载器与工作室都能读取，且与导出时的会话语义等价（同一套反序列化口径、同样的未知键保留与缺省不物化规则）。
 - 导出前只做结构校验与 `rendering` 段校验；校验问题以诊断形式随导出结果返回，不改变导出本身是否成功。
@@ -554,11 +557,16 @@
 
 ### 8.3 效果图与投稿资料
 
-- 效果图必须携带出图路线标记（内置路线 / GPU 路线 / 回退路线）。GPU 不可用时，输出失败或输出**明确标记为回退**的兼容外观图，**绝不**把内置路线渲染结果标记为 GPU 路线。
-- 经典路线按画幅分派到同源渲染器，使用固定输入与固定画幅，结果可复现，不抓取真实桌面内容。
-- 主题为 GPU 路线但实际以回退路线出图时，渲染的是由 `fallbackStyle` 派生的回退外观。
-- 投稿资料包含 `theme.json`、`submission.json`、`README.txt`、`preview.png`。`submission.json` 中的 `route` 字段记录主题**声明的**路线，不改写；实际出图路线由预览图的路线与回退标记承载。
-- 颜色校验不通过时，投稿资料生成被阻断。
+出图路线只有两条（`ThemeExportImageRoute`）：`Classic`（GDI+ 同源渲染）与 `Gpu`（GPU 渲染器真实产出）。走 GPU 路线的条件是 `rendering` 段存在、`backend == "gpu"` **且整段通过校验**；4.6 的类型判定给出主题类型，出图条件在此之上多一道校验。
+
+- **经典主题**：`Auto` 与 `Classic` 偏好都产出 `Classic` 图；偏好显式要求 `Gpu` 时导出失败并说明主题未声明 GPU 路线。
+- **校验通过的 GPU 主题**：只有 `Gpu` 路线。`Auto` 与 `Gpu` 偏好在它身上同义——都尝试 GPU 出图；**GPU 不可用即导出不成功、不产出任何图片**，删除半成品并给出原因。偏好显式要求 `Classic` 时直接报错，不产出经典渲染冒充的图。
+- `rendering` 段校验不通过时主题不作为 GPU 主题出图，产出的是如实标注为 `Classic` 的 GDI 图；投稿资料路径在同一条校验上直接阻断，所以这类图不会混进市场材料（见本节末）。
+- 经典路线按画幅分派到同源渲染器，使用固定输入与固定画幅，结果可复现，不抓取真实桌面内容。GPU 路线由 `GpuSceneRenderer` 固定输入渲染后回读帧缓冲。
+- 任务栏形态由 GDI 任务栏渲染器产出，路线标记恒为 `Classic`，配色直接取主题本体的 `color.*`；它不是 GPU 效果图，按 `Gpu` 偏好请求时明确失败。
+- 投稿资料包含 `theme.json`、`submission.json`、`README.txt`、`preview.png`。`submission.json` 的 `route` 字段记录主题**声明的**路线（由 4.6 的类型判定给出），不改写；实际出图路线由 `previewRoute` 承载。
+- **效果图未产出时投稿资料整体不生成**：`theme.json` 与 `submission.json` 已写出的部分保留，但结果标记为失败并给出效果图失败原因。颜色校验不通过、`rendering` 校验不通过同样阻断投稿资料生成。
+- `submission.json` 的 `previewIsFallback` 恒为 `false`（保留该字段只为读旧记录时不歧义）；效果图未产出时该字段缺省不写。
 
 ---
 
@@ -578,7 +586,7 @@
 | 6 | 根节点为对象 | `theme_root_not_object` |
 | 7 | 属性名与字符串值都不含 `http://` / `https://` | `theme_remote_reference` |
 | 8 | 已知颜色字段全部可解析 | `theme_color_invalid` |
-| 9 | 索引声明的路线为 `gpu` 或 `legacy` | `theme_route_invalid` |
+| 9 | 索引声明的路线为 `gpu` 或 `legacy`（`fallback` 等其它取值判非法） | `theme_route_invalid` |
 | 10 | 索引声明的材质为 `liquid_glass`/`cyber_punk`/`legacy` | `theme_material_invalid` |
 | 11 | `rendering` 段为对象或缺省 | `theme_rendering_invalid` |
 | 12 | `rendering.backend` 存在且为字符串 | `theme_rendering_backend_missing` |
@@ -591,7 +599,7 @@
 
 全部通过时错误码为 `ok`。
 
-颜色检查（`theme_color_invalid`）只在主程序侧参与，命令行与市场校验器共用的共享编译配置不执行该检查，其余规则一致。
+颜色检查（`theme_color_invalid`）只在主程序侧参与，命令行与市场校验器共用的共享编译配置不执行该检查，其余规则一致。渲染配置校验只给出致命错误列表，`rendering` 段没有"仅诊断不致命"的第三档。
 
 ### 9.2 错误码表
 
@@ -645,5 +653,4 @@ theme-validate --path=<file> [--route=gpu|legacy] [--material=liquid_glass|cyber
 3. **`layout.width` 与 `layout.layoutScale` 不生效。** 面板宽度由设置项 `PanelWidth` 决定，布局缩放系数由运行时写入。
 4. **主题目录唯一且位于程序目录。** 内置主题、用户主题与市场主题平铺在同一目录；自动更新不刷新该目录下的文件，需要新版内置资源时须全新安装。
 5. **运行时颜色解析失败回退为透明。** 运行时路径不因单个颜色非法而中断；需要诊断颜色问题时必须使用校验接口。
-6. **`fallbackStyle` 的非法取值只产生诊断码。** 它不会让主题失效，也不会阻止主题被使用。
-7. **数值参数存在两级口径。** 渲染配置校验对越界值报错并导致路线回退，而运行时归一化对越界值执行夹取；两者对同一字段的处理结果不同。主题作者应保证数值始终落在取值域内。
+6. **数值参数存在两级口径。** 渲染配置校验对越界值报错并使 GPU 主题落不可用占位，而运行时归一化对越界值执行夹取；两者对同一字段的处理结果不同。主题作者应保证数值始终落在取值域内。
