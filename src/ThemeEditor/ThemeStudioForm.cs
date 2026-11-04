@@ -1,4 +1,5 @@
 using System;
+using LiteMonitor.Rendering.Configuration;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -91,6 +92,7 @@ namespace LiteMonitor.ThemeEditor
         private bool _suppressTargetChange;
         private PropertyInspector _inspector = null!;
         private HorizontalPreviewControl? _horizontalPreview;
+        private Label? _horizontalPlaceholder;
         private TaskbarPreviewControl? _taskbarPreview;
         private PreviewShape _previewShape = PreviewShape.Vertical;
         private ToolStripDropDownButton _exportButton = null!;
@@ -248,6 +250,14 @@ namespace LiteMonitor.ThemeEditor
                 FlatStyle = FlatStyle.Flat,
             };
             newButton.Click += (_, _) => CreateTheme();
+            var newGpuButton = new Button
+            {
+                Text = "新建GPU",
+                Dock = DockStyle.Left,
+                Width = Dip(76),
+                FlatStyle = FlatStyle.Flat,
+            };
+            newGpuButton.Click += (_, _) => CreateGpuTheme();
             var duplicateButton = new Button
             {
                 Text = "复制",
@@ -264,7 +274,7 @@ namespace LiteMonitor.ThemeEditor
                 FlatStyle = FlatStyle.Flat,
             };
             deleteButton.Click += (_, _) => DeleteSelected();
-            libraryButtons.Controls.AddRange([newButton, duplicateButton, deleteButton]);
+            libraryButtons.Controls.AddRange([newButton, newGpuButton, duplicateButton, deleteButton]);
 
             _libraryList = new ListBox
             {
@@ -643,10 +653,11 @@ namespace LiteMonitor.ThemeEditor
             {
                 byte[] bytes = File.ReadAllBytes(ThemeDocumentStore.PathOf(name));
                 var node = JsonNode.Parse(bytes) as JsonObject;
-                if (node?["rendering"] is JsonObject rendering &&
-                    string.Equals(rendering["backend"]?.GetValue<string>(), "gpu", StringComparison.OrdinalIgnoreCase))
+                // 类型判定走唯一入口 ThemeKindClassifier。
+                if (ThemeKindClassifier.FromJsonNode(node) == ThemeKind.Gpu)
                 {
-                    string material = rendering["material"]?.GetValue<string>() ?? "gpu";
+                    string material = node?["rendering"]?["material"] is JsonValue mv &&
+                        mv.TryGetValue<string>(out string? m) ? m : "gpu";
                     return "GPU · " + material;
                 }
 
@@ -790,9 +801,26 @@ namespace LiteMonitor.ThemeEditor
             }
         }
 
-        private string SuggestNewName()
+        private void CreateGpuTheme()
         {
-            const string prefix = "新主题";
+            string? name = PromptName("新建 GPU 主题", SuggestNewName("新GPU主题"));
+            if (name is null) return;
+
+            try
+            {
+                ThemeFileService.CreateGpuTheme(name);
+                ReloadThemeList();
+                OpenTheme(name);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "新建失败：" + ex.Message, "主题工作室",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private string SuggestNewName(string prefix = "新主题")
+        {
             for (int i = 1; i < 1000; i++)
             {
                 string candidate = i == 1 ? prefix : $"{prefix}{i}";
@@ -1023,9 +1051,7 @@ namespace LiteMonitor.ThemeEditor
             };
             if (sfd.ShowDialog(this) == DialogResult.OK)
             {
-                var pref = _inspector.Target == ThemeEditTarget.GpuFallback
-                    ? ImageRoutePreference.Classic
-                    : ImageRoutePreference.Auto;
+                var pref = ImageRoutePreference.Auto;
                 ThemeExportImageFormFactor formFactor = _previewShape switch
                 {
                     PreviewShape.Horizontal => ThemeExportImageFormFactor.Horizontal,
@@ -1162,6 +1188,11 @@ namespace LiteMonitor.ThemeEditor
         /// <summary>立即把草稿交给同源预览控件（按预览形态路由）。</summary>
         private void RefreshPreviewNow()
         {
+            // ★ 取消尚未触发的防抖刷新：本方法本身就是"立刻刷新"。
+            //   否则同一次编辑会被 SetTheme 两次——字体等走 PropertyEdited 立即刷新，
+            //   OnSessionChanged 又排了一次防抖，两次刷新做同一件事。
+            _previewDebounce?.Stop();
+
             if (_session is null)
             {
                 _previewPlaceholder.Visible = true;
@@ -1298,12 +1329,28 @@ namespace LiteMonitor.ThemeEditor
                 _previewHost.Controls.Add(_horizontalPreview);
             }
 
-            bool needsFallback = _inspector.Target == ThemeEditTarget.GpuFallback
-                || (_inspector.Target == ThemeEditTarget.GpuMain && _preview?.IsGpuPreviewActive != true);
-            Theme themeToRender = needsFallback
-                ? LegacyFallbackStyleResolver.BuildDerivedTheme(_session!.Draft)
-                : _session!.Draft;
-            _horizontalPreview.SetTheme(themeToRender);
+            if (_inspector.Target == ThemeEditTarget.GpuMain && _preview?.IsGpuPreviewActive != true)
+            {
+                // GPU 主题横向预览不可用 ⇒ 占位（不派生经典外观）。
+                _horizontalPlaceholder ??= new Label
+                {
+                    Dock = DockStyle.Fill,
+                    BackColor = Color.FromArgb(30, 34, 40),
+                    ForeColor = Color.FromArgb(180, 187, 196),
+                    TextAlign = ContentAlignment.MiddleCenter,
+                    Text = "GPU 主题横向预览在本机不可用\n（编辑与 JSON 导出仍可继续）"
+                };
+                if (!_previewHost.Controls.Contains(_horizontalPlaceholder))
+                {
+                    _previewHost.Controls.Add(_horizontalPlaceholder);
+                }
+
+                ShowPreviewControl(_horizontalPlaceholder);
+                UpdateRouteStatus();
+                return;
+            }
+
+            _horizontalPreview.SetTheme(_session!.Draft);
             ShowPreviewControl(_horizontalPreview);
         }
 
@@ -1375,9 +1422,9 @@ namespace LiteMonitor.ThemeEditor
 
             if (_previewShape == PreviewShape.Horizontal)
             {
-                if (_inspector.Target == ThemeEditTarget.GpuFallback)
+                if (gpuRequested && _preview?.GpuPlaceholderReason is not null)
                 {
-                    _statusRoute.Text = "预览形态：横向 · 兼容外观（常规绘制）";
+                    _statusRoute.Text = "预览形态：横向 · GPU 不可用（占位）";
                     return;
                 }
 
@@ -1393,9 +1440,9 @@ namespace LiteMonitor.ThemeEditor
             }
 
             // 竖向 Vertical
-            if (_inspector.Target == ThemeEditTarget.GpuFallback)
+            if (gpuRequested && _preview?.GpuPlaceholderReason is not null)
             {
-                _statusRoute.Text = "预览路线：兼容外观 · 常规绘制（生产同源）";
+                _statusRoute.Text = "预览路线：GPU 不可用（占位）· 编辑与 JSON 导出不受影响";
                 return;
             }
 
@@ -1413,12 +1460,13 @@ namespace LiteMonitor.ThemeEditor
                 _statusRoute.Text = "预览路线：GPU 场景（同源） ｜ 目标：主效果" +
                     (productionGpu
                         ? ""
-                        : " ｜ ⚠ 主面板已关闭 GPU 效果，实际显示兼容外观");
+                        : " ｜ ⚠ 主面板已关闭 GPU 效果，实际显示不可用占位");
             }
             else
             {
-                string reason = _preview?.GpuPreviewError ?? "未启动";
-                _statusRoute.Text = "预览路线：GPU 不可用 → 兼容外观（常规绘制）— " + reason;
+                string reason = _preview?.GpuPlaceholderReason
+                    ?? _preview?.GpuPreviewError ?? "未启动";
+                _statusRoute.Text = "预览路线：GPU 不可用（占位）— " + reason;
             }
         }
 
@@ -1468,10 +1516,10 @@ namespace LiteMonitor.ThemeEditor
                 }
                 else
                 {
+                    // GPU 主题锁定主效果入口（唯一目标）。
                     _targetCombo.Items.Add("主效果（GPU）");
-                    _targetCombo.Items.Add("兼容外观（回退）");
-                    _targetCombo.SelectedIndex = _inspector.Target == ThemeEditTarget.GpuFallback ? 1 : 0;
-                    _targetCombo.Enabled = true;
+                    _targetCombo.SelectedIndex = 0;
+                    _targetCombo.Enabled = false;
                 }
             }
             finally
@@ -1485,9 +1533,9 @@ namespace LiteMonitor.ThemeEditor
             if (_suppressTargetChange || _session is null) return;
             if (_targetCombo.SelectedIndex < 0) return;
 
-            ThemeEditTarget target = _targetCombo.SelectedIndex == 1
-                ? ThemeEditTarget.GpuFallback
-                : (_session.Draft.Rendering?.IsGpuRequested == true ? ThemeEditTarget.GpuMain : ThemeEditTarget.Classic);
+            ThemeEditTarget target = _session.Draft.Rendering?.IsGpuRequested == true
+                ? ThemeEditTarget.GpuMain
+                : ThemeEditTarget.Classic;
 
             ApplyEditTarget(target, syncSelector: false);
         }
@@ -1605,9 +1653,9 @@ namespace LiteMonitor.ThemeEditor
         internal ThemeEditTarget? RenderedTargetForTesting => _preview?.RenderedTarget;
 
         /// <summary>
-        /// 测试/诊断钩子：画布当前渲染主题的背景色（R1 整改新增可观测量）。
-        /// 回退目标下画布渲染的是派生主题 ⇒ 此处是派生主题的背景色，
-        /// 与草稿主题的背景色不同，可直接作为「目标切换是否真的作用到画布」的证据。
+        /// 测试/诊断钩子：画布当前渲染主题的背景色。
+        /// GPU 主题显示不可用占位时没有 GDI 绘制主题 ⇒ 此处为 null，
+        /// 可直接作为「画布是否真的按当前目标绘制」的证据。
         /// </summary>
         internal string? RenderedBackgroundForTesting => _preview?.RenderedTheme?.Color.Background;
 

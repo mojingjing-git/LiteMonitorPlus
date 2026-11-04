@@ -80,6 +80,9 @@ namespace LiteMonitor.ThemeEditor
         /// <summary>恢复副本标记：源文件摘要冲突时打开的副本，保存前必须另存为新名。</summary>
         public bool IsRecoveredCopy { get; internal set; }
 
+        /// <summary>经典主题误带 rendering 段的诊断码（保存时剥离该段）。</summary>
+        public const string ClassicRenderingBlockDiagnostic = "rendering_block_for_classic_theme";
+
         private ThemeDocumentSession(string themeName, string sourcePath, byte[] sourceBytes)
         {
             ThemeName = themeName;
@@ -87,8 +90,58 @@ namespace LiteMonitor.ThemeEditor
             _sourceBytes = sourceBytes;
             SourceSha256 = Sha256Of(sourceBytes);
             _sourceJson = ParseRoot(sourceBytes);
+            if (GateRenderingBlock(_sourceJson))
+            {
+                // 容错剥离走覆盖层：写回时删除 rendering 键，其余字节（含未知键）原样保留。
+                _overlay["rendering"] = null;
+            }
+
             Draft = ParseDraft(sourceBytes);
         }
+
+        /// <summary>
+        /// 类型互斥闸：rendering 块存在 ⇒ backend 必须为 gpu。
+        /// <list type="bullet">
+        /// <item>无块 / backend=gpu ⇒ 放行。</item>
+        /// <item>backend=legacy（存量 legacy/legacy 形态）⇒ 容错：挂覆盖层在保存时剥离该段
+        ///   （**未知键保留规则的唯一显式例外**），诊断码随下次保存上报。</item>
+        /// <item>其余 backend（未知值 / 缺失 / 类型错误）⇒ 拒绝打开，原始数据不改动。</item>
+        /// </list>
+        /// </summary>
+        private static bool GateRenderingBlock(JsonObject root)
+        {
+            // 键定位大小写不敏感，与 ThemeKindClassifier / 主题解析器同口径。
+            if (!ThemeKindClassifier.TryGetProperty(root, "rendering", out JsonNode? renderingNode) ||
+                renderingNode is not JsonObject rendering)
+            {
+                return false;
+            }
+
+            string? backend = ThemeKindClassifier.TryGetProperty(rendering, "backend", out JsonNode? backendNode) &&
+                backendNode is JsonValue value &&
+                value.GetValueKind() == JsonValueKind.String &&
+                value.TryGetValue<string>(out string? raw)
+                ? raw?.Trim()
+                : null;
+
+            if (string.Equals(backend, ThemeRenderingConfig.GpuBackend, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            if (string.Equals(backend, ThemeRenderingConfig.LegacyBackend, StringComparison.OrdinalIgnoreCase))
+            {
+                return true; // 存量 legacy/legacy 形态：按经典容错，保存时剥离。
+            }
+
+            throw new InvalidDataException(
+                "rendering 块只允许 GPU 主题（backend=gpu）；经典主题请删除 rendering 段。");
+        }
+
+        /// <summary>本次会话是否携带"经典主题容错 rendering 段"的剥离覆盖层。</summary>
+        public bool HasClassicRenderingStrip =>
+            _overlay.TryGetValue("rendering", out JsonNode? node) && node is null;
+
 
         // ------------------------------------------------------------
         // 打开
@@ -124,6 +177,23 @@ namespace LiteMonitor.ThemeEditor
                 ?? throw new InvalidDataException("Theme JSON parse failed.");
             ThemeManager.PruneExtensionDataConflicts(theme);
             theme.BuildFonts();
+            return theme;
+        }
+
+        /// <summary>
+        /// 只解析配置图、**不构建运行期字体**：用于"仅取 thresholds"与"校验载荷"这类
+        /// 不需要 GDI 字体句柄的场景。
+        /// <para>
+        /// ★ 这些调用点此前一律走 <see cref="ParseDraft"/>，凭空多出 4 个 Font 且从不释放
+        /// ——每次撤销/重做、每次保存都泄漏一组 GDI 字体句柄（只等终结器回收）。
+        /// </para>
+        /// </summary>
+        private static Theme ParseConfigOnly(byte[] bytes)
+        {
+            string json = System.Text.Encoding.UTF8.GetString(bytes);
+            Theme? theme = JsonSerializer.Deserialize<Theme>(json, ThemeManager.CreateSerializerOptions())
+                ?? throw new InvalidDataException("Theme JSON parse failed.");
+            ThemeManager.PruneExtensionDataConflicts(theme);
             return theme;
         }
 
@@ -243,7 +313,7 @@ namespace LiteMonitor.ThemeEditor
         {
             try
             {
-                Draft.Thresholds = ParseDraft(_sourceBytes).Thresholds;
+                Draft.Thresholds = ParseConfigOnly(_sourceBytes).Thresholds;
             }
             catch
             {
@@ -453,25 +523,27 @@ namespace LiteMonitor.ThemeEditor
 
             try
             {
-                _ = ParseDraft(payload);
+                _ = ParseConfigOnly(payload);
             }
             catch (Exception ex)
             {
                 return ThemeSaveResult.Fail("配置验证失败：" + ex.Message);
             }
 
-            if (Draft.Rendering is not null)
+            // 容错剥离路径下 rendering 段整体不落盘，不再校验即将删除的内容
+            // （否则"能打开、存不下"，报错还指向一段马上要消失的字段）。
+            if (Draft.Rendering is not null && !HasClassicRenderingStrip)
             {
-                IReadOnlyList<string> errors = Draft.Rendering.Validate(out IReadOnlyList<string> renderDiag);
+                IReadOnlyList<string> errors = Draft.Rendering.Validate();
                 if (errors.Count > 0)
                 {
                     return ThemeSaveResult.Fail("配置验证失败：" + string.Join(" ", errors));
                 }
+            }
 
-                if (renderDiag.Count > 0)
-                {
-                    diagnostics = renderDiag;
-                }
+            if (HasClassicRenderingStrip)
+            {
+                diagnostics = diagnostics.Append(ClassicRenderingBlockDiagnostic).ToArray();
             }
 
             try
@@ -514,11 +586,25 @@ namespace LiteMonitor.ThemeEditor
 
             try
             {
-                _ = ParseDraft(payload);
+                _ = ParseConfigOnly(payload);
             }
             catch (Exception ex)
             {
                 return ThemeSaveResult.Fail("配置验证失败：" + ex.Message);
+            }
+
+            if (Draft.Rendering is not null && !HasClassicRenderingStrip)
+            {
+                IReadOnlyList<string> errors = Draft.Rendering.Validate();
+                if (errors.Count > 0)
+                {
+                    return ThemeSaveResult.Fail("配置验证失败：" + string.Join(" ", errors));
+                }
+            }
+
+            if (HasClassicRenderingStrip)
+            {
+                diagnostics = diagnostics.Append(ClassicRenderingBlockDiagnostic).ToArray();
             }
 
             try
