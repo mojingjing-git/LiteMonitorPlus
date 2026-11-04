@@ -96,7 +96,7 @@ public sealed class RenderingTransitionStateTests
             SafeMode: safeMode,
             WindowIsLayered: true));
 
-        Assert.Equal(RenderingRoute.Legacy, decision.Route);
+        Assert.Equal(RenderingRoute.GpuUnavailable, decision.Route);
         Assert.Equal(expectedCode, decision.FallbackCode);
     }
 

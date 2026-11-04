@@ -12,7 +12,7 @@ namespace LiteMonitor.Tests
 {
     /// <summary>
     /// TE03 GPU 视图回归（TE00 能力矩阵硬规则）：
-    /// 材质分列可见性、固定前景不显示字体、fallbackStyle 六槽、切目标不改 backend。
+    /// 材质分列可见性、固定前景不显示字体、切目标不改 backend。
     /// </summary>
     public class ThemePropertyCatalogGpuTests : IDisposable
     {
@@ -34,22 +34,19 @@ namespace LiteMonitor.Tests
         private const string LiquidStandard = @"{
   ""name"": ""玻璃"",
   ""rendering"": { ""version"": 1, ""backend"": ""gpu"", ""material"": ""liquid_glass"",
-    ""parameters"": { ""liveBackground"": false, ""cornerRadius"": 20 },
-    ""fallback"": { ""backend"": ""legacy"", ""material"": ""legacy"" } }
+    ""parameters"": { ""liveBackground"": false, ""cornerRadius"": 20 } }
 }";
 
         private const string LiquidToolbar = @"{
   ""name"": ""浮动"",
   ""rendering"": { ""version"": 1, ""backend"": ""gpu"", ""material"": ""liquid_glass"",
-    ""parameters"": { ""liveBackground"": false, ""glassStyle"": ""floatingToolbar"" },
-    ""fallback"": { ""backend"": ""legacy"", ""material"": ""legacy"" } }
+    ""parameters"": { ""liveBackground"": false, ""glassStyle"": ""floatingToolbar"" } }
 }";
 
         private const string CyberPunk = @"{
   ""name"": ""赛博"",
   ""rendering"": { ""version"": 1, ""backend"": ""gpu"", ""material"": ""cyber_punk"",
-    ""parameters"": { ""primaryCut"": 14 },
-    ""fallback"": { ""backend"": ""legacy"", ""material"": ""legacy"" } }
+    ""parameters"": { ""primaryCut"": 14 } }
 }";
 
         private const string CosmicNebula = @"{
@@ -64,8 +61,7 @@ namespace LiteMonitor.Tests
     ""valueFamily"": ""Cascadia Code""
   },
   ""rendering"": { ""version"": 1, ""backend"": ""gpu"", ""material"": ""liquid_glass"",
-    ""parameters"": { ""liveBackground"": false, ""visualPreset"": ""nebulaAurora"" },
-    ""fallback"": { ""backend"": ""legacy"", ""material"": ""legacy"" } }
+    ""parameters"": { ""liveBackground"": false, ""visualPreset"": ""nebulaAurora"" } }
 }";
 
         // C2 回归源：实时背景 + 浮动工具栏都开着的 liquid_glass 主题（无预设）。
@@ -74,8 +70,7 @@ namespace LiteMonitor.Tests
         private const string LiquidLiveBackground = @"{
   ""name"": ""实时玻璃"",
   ""rendering"": { ""version"": 1, ""backend"": ""gpu"", ""material"": ""liquid_glass"",
-    ""parameters"": { ""liveBackground"": true, ""glassStyle"": ""floatingToolbar"", ""cornerRadius"": 20 },
-    ""fallback"": { ""backend"": ""legacy"", ""material"": ""legacy"" } }
+    ""parameters"": { ""liveBackground"": true, ""glassStyle"": ""floatingToolbar"", ""cornerRadius"": 20 } }
 }";
 
         private ThemeDocumentSession Open(string name, string json)
@@ -321,38 +316,14 @@ namespace LiteMonitor.Tests
         }
 
         [Fact]
-        public void 兼容外观_六槽齐全_accent标注为标题强调色_共享项带Shared()
-        {
-            ThemeDocumentSession s = Open("玻璃", LiquidStandard);
-            var props = ThemePropertyCatalog.GetProperties(s.Draft, ThemeEditTarget.GpuFallback);
-
-            string[] slots = props
-                .Where(p => p.JsonPath.StartsWith("rendering.fallbackStyle.", StringComparison.Ordinal))
-                .Select(p => p.JsonPath["rendering.fallbackStyle.".Length..])
-                .ToArray();
-            Assert.Equal(
-                new[] { "background", "panelBackground", "border", "text", "mutedText", "accent" },
-                slots);
-
-            ThemePropertyDescriptor accent = props.Single(p => p.JsonPath == "rendering.fallbackStyle.accent");
-            Assert.Equal("标题强调色", accent.DisplayName);
-
-            Assert.All(
-                props.Where(p => p.JsonPath.StartsWith("font.", StringComparison.Ordinal) ||
-                                 p.JsonPath.StartsWith("layout.", StringComparison.Ordinal)),
-                p => Assert.True(p.Scope.HasFlag(ThemePropertyScope.Shared), p.JsonPath));
-        }
-
-        [Fact]
-        public void 切换编辑目标_不改rendering_backend_且无编辑时载荷等于源字节()
+        public void 编辑目标锁定单项_不改rendering_backend_且无编辑时载荷等于源字节()
         {
             ThemeDocumentSession s = Open("玻璃", LiquidStandard);
             string backendBefore = s.Draft.Rendering!.Backend;
             long revisionBefore = s.Revision;
 
-            // 模拟 UI 在两个目标间来回切换
+            // GPU 主题锁定主效果入口：反复取该目标属性集不产生任何编辑。
             _ = ThemePropertyCatalog.GetProperties(s.Draft, ThemeEditTarget.GpuMain);
-            _ = ThemePropertyCatalog.GetProperties(s.Draft, ThemeEditTarget.GpuFallback);
             _ = ThemePropertyCatalog.GetProperties(s.Draft, ThemeEditTarget.GpuMain);
 
             Assert.Equal(backendBefore, s.Draft.Rendering!.Backend);
@@ -385,34 +356,6 @@ namespace LiteMonitor.Tests
             Assert.Equal(42, saved["rendering"]!["parameters"]!["cornerRadius"]!.GetValue<int>());
             Assert.True(saved["rendering"]!["parameters"]!["futureParam"]!["keep"]!.GetValue<bool>());
             Assert.Equal("gpu", saved["rendering"]!["backend"]!.GetValue<string>());
-        }
-
-        [Fact]
-        public void 兼容外观六槽_写入与恢复默认_键消失()
-        {
-            ThemeDocumentSession s = Open("玻璃", LiquidStandard);
-            var props = ThemePropertyCatalog.GetProperties(s.Draft, ThemeEditTarget.GpuFallback);
-            ThemePropertyDescriptor accent = props.Single(p => p.JsonPath == "rendering.fallbackStyle.accent");
-
-            s.ApplyEdit(new ThemeFieldEdit(
-                accent.JsonPath,
-                accent.ToJson("#8FB4D9"),
-                theme => accent.Setter(theme, "#8FB4D9")));
-            Assert.True(s.Save().Success);
-
-            JsonNode saved = JsonNode.Parse(File.ReadAllText(Path.Combine(_dir, "玻璃.json")))!;
-            Assert.Equal("#8FB4D9", saved["rendering"]!["fallbackStyle"]!["accent"]!.GetValue<string>());
-            Assert.True(s.HasOverride(accent.JsonPath));
-
-            // 恢复默认 = 删除显式覆盖
-            s.ApplyEdit(new ThemeFieldEdit(
-                accent.JsonPath,
-                (JsonNode?)null,
-                theme => accent.Setter(theme, accent.DefaultGetter())));
-            Assert.True(s.Save().Success);
-
-            JsonNode after = JsonNode.Parse(File.ReadAllText(Path.Combine(_dir, "玻璃.json")))!;
-            Assert.Null(after["rendering"]!["fallbackStyle"]?["accent"]);
         }
     }
 }

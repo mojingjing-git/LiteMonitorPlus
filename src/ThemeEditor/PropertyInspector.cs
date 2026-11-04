@@ -363,7 +363,7 @@ namespace LiteMonitor.ThemeEditor
                     {
                         var sharedLabel = new Label
                         {
-                            Text = "共享设置 — 同时影响主效果与兼容外观",
+                            Text = "共享设置 — 同时作用于主效果",
                             Location = new Point(Padding.Left + Scale(96), y),
                             Size = new Size(Width - Padding.Horizontal - Scale(96), Scale(16)),
                             ForeColor = _palette.Primary,

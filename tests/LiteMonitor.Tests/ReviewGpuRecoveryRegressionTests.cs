@@ -588,7 +588,7 @@ public sealed class ReviewGpuRecoveryRegressionTests
             RenderingTransitionTrigger.UserThemeChange,
             out var decision));
         route = decision!;
-        Assert.True(route.IsGpu);
+        Assert.True(route.GpuPresentationRequested);
         coordinator.PublishStable(route.Route);
         return coordinator;
     }

@@ -84,6 +84,7 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
     private MaterialRuntimeSettings _runtimeSettings;
     private int _dpi;
     private float _userScale;
+    private readonly float _minimumFontScale;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly RollingTimingWindow _presentIntervals = new(2048);
     private readonly RollingTimingWindow _renderDurations = new(2048);
@@ -153,7 +154,8 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
         float userScale,
         Action<GpuRendererInitializationStage>? initializationHook,
         int width,
-        int height)
+        int height,
+        float minimumFontScale)
     {
         _windowHandle = windowHandle;
         _ledger = ledger;
@@ -163,6 +165,7 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
         _runtimeSettings = runtimeSettings;
         _dpi = dpi;
         _userScale = userScale;
+        _minimumFontScale = minimumFontScale;
         _width = width;
         _height = height;
 
@@ -295,8 +298,8 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
             Direct2DForegroundPainter.Create(
                 _foregroundTexture.Value,
                 material,
-                Direct2DForegroundPainter.ResolveFontScale(dpi, userScale),
-                runtimeSettings.ForegroundTheme);
+                Direct2DForegroundPainter.ResolveFontScale(dpi, userScale, _minimumFontScale),
+                runtimeSettings.ForegroundTheme, _minimumFontScale);
         Direct2DForegroundPainter? previous = _foregroundPainter;
         _foregroundPainter = replacement;
         _material = material;
@@ -418,7 +421,8 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
         Action<GpuRendererInitializationStage>? initializationHook,
         out GpuSceneRenderer? renderer,
         out string? errorCode,
-        out string? errorMessage)
+        out string? errorMessage,
+        float minimumFontScale = 0.5f)
     {
         ArgumentNullException.ThrowIfNull(ledger);
         renderer = null;
@@ -476,7 +480,8 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
                 userScale,
                 initializationHook,
                 physicalWidth,
-                physicalHeight);
+                physicalHeight,
+                minimumFontScale);
             deviceService = null;
             errorCode = null;
             errorMessage = null;
@@ -1008,8 +1013,8 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
         _foregroundPainter = Direct2DForegroundPainter.Create(
             _foregroundTexture.Value,
             _material,
-            Direct2DForegroundPainter.ResolveFontScale(_dpi, _userScale),
-            _runtimeSettings.ForegroundTheme);
+            Direct2DForegroundPainter.ResolveFontScale(_dpi, _userScale, _minimumFontScale),
+            _runtimeSettings.ForegroundTheme, _minimumFontScale);
     }
 
     private void RecordPresentTiming(long renderStartedTimestamp)

@@ -238,6 +238,27 @@ namespace LiteMonitor.ThemeEditor
         }
 
         /// <summary>
+        /// 新建 GPU 主题：从随应用分发的 GPU 模板复制（找不到模板时报错，不落半成品）。
+        /// </summary>
+        public static void CreateGpuTheme(string name, string gpuTemplateName = "LiquidGlass_GPU")
+        {
+            ValidateThemeName(name);
+            if (!Directory.Exists(Dir))
+                Directory.CreateDirectory(Dir);
+
+            string path = Path.Combine(Dir, name + ".json");
+            if (File.Exists(path))
+                throw new Exception("Theme already exists: " + name);
+
+            string template = Path.Combine(
+                AppContext.BaseDirectory, "resources", "themes", gpuTemplateName + ".json");
+            if (!File.Exists(template))
+                throw new FileNotFoundException("GPU theme template missing: " + template);
+
+            SafeWrite(path, File.ReadAllBytes(template));
+        }
+
+        /// <summary>
         /// 复制主题
         /// </summary>
         public static void DuplicateTheme(string src, string dst)

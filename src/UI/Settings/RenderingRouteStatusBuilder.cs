@@ -34,6 +34,13 @@ namespace LiteMonitor.src.UI.SettingsPage
         /// </summary>
         GpuGuardConservative,
 
+        /// <summary>GPU 主题在本机不可用（安全模式 / 特效开关关闭 / 设备创建失败）：
+        /// 面板显示占位。Detail = 原因码。</summary>
+        GpuThemeUnavailable,
+
+        /// <summary>GPU 主题暂不可用且启动重试已安排（延迟重试窗口内）。Detail = 原因码。</summary>
+        GpuThemeRetrying,
+
         /// <summary>当前窗口为分层窗口（透明度&lt;100%）——实测不影响实时背景，仅诊断展示。</summary>
         LayeredDiagnostic
     }
@@ -53,7 +60,9 @@ namespace LiteMonitor.src.UI.SettingsPage
         string? FallbackCode,
         bool WindowIsLayered,
         bool GpuGuardConservative = false,
-        string? GpuGuardStatusCode = null)
+        string? GpuGuardStatusCode = null,
+        bool ThemeUnavailable = false,
+        bool GpuRetryPending = false)
     {
         /// <summary>Detail 的取值优先级：运行失败码优先于回退原因码。</summary>
         public string? FailureOrFallbackCode => RuntimeFailure ?? FallbackCode;
@@ -83,9 +92,13 @@ namespace LiteMonitor.src.UI.SettingsPage
                 return lines;
             }
 
-            if (!s.GpuEffectsEnabled)
+            if (s.ThemeUnavailable)
             {
-                lines.Add(new(RenderingRouteStatusKind.NotStarted, "gpu_effects_opt_in_required"));
+                lines.Add(new(
+                    s.GpuRetryPending
+                        ? RenderingRouteStatusKind.GpuThemeRetrying
+                        : RenderingRouteStatusKind.GpuThemeUnavailable,
+                    s.FailureOrFallbackCode));
                 return lines;
             }
 

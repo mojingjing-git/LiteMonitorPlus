@@ -123,10 +123,11 @@ namespace LiteMonitor
                         // 区域
                         it.Bounds = new Rectangle(itemX, itemY, colWidth, twoLineH);
 
-                        // 内部上下平分
+                        // 内部上下平分；左右各留 innerPad，与标准行的内边距一致，
+                        // 否则文字/状态点会压在卡片左边框上
                         int halfH = twoLineH / 2;
-                        it.LabelRect = new Rectangle(itemX, itemY, colWidth, halfH);
-                        it.ValueRect = new Rectangle(itemX, itemY + halfH, colWidth, twoLineH - halfH);
+                        it.LabelRect = new Rectangle(itemX + innerPad, itemY, colWidth - innerPadTotal, halfH);
+                        it.ValueRect = new Rectangle(itemX + innerPad, itemY + halfH, colWidth - innerPadTotal, twoLineH - halfH);
                     }
                     
                     // 移动 Y 轴 (双列共用一行高度)

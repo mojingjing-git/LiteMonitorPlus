@@ -93,6 +93,7 @@ namespace LiteMonitor.AppearanceThemeCheck
             string roundTripDir = Path.Combine(AppContext.BaseDirectory, "roundtrip");
 
             CheckBaseline(themeDir);
+            CheckThemeKindExclusion(themeDir);
 
             foreach (ThemeSpec spec in ThemeSpecs.All())
                 CheckTheme(spec, repoRoot, roundTripDir);
@@ -158,6 +159,51 @@ namespace LiteMonitor.AppearanceThemeCheck
             Check(actualFiles.SequenceEqual(expectedFiles),
                 "主题目录文件集合（10 个旧主题 + A12 主主题 + A16 玻璃主题 + 3 个 GPU 主题）",
                 $"期望 {string.Join(", ", expectedFiles)}；实际 {string.Join(", ", actualFiles)}");
+        }
+
+        // ============================================================
+        // 主题类型互斥
+        // ============================================================
+
+        /// <summary>
+        /// 内置主题的类型互斥合规：有 <c>rendering</c> 块 ⇒ <c>backend</c> 必须为 gpu，
+        /// 且不得再声明已退出模型的经典回退着装字段（<c>fallback</c> / <c>fallbackStyle</c>）。
+        /// </summary>
+        private static void CheckThemeKindExclusion(string themeDir)
+        {
+            Section("主题类型互斥：rendering 块只允许 GPU 主题，且不含经典回退字段");
+
+            foreach (string path in Directory.GetFiles(themeDir, "*.json")
+                         .OrderBy(x => x, StringComparer.Ordinal))
+            {
+                string name = Path.GetFileNameWithoutExtension(path);
+                using System.Text.Json.JsonDocument document =
+                    System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+
+                if (!document.RootElement.TryGetProperty("rendering", out System.Text.Json.JsonElement rendering) ||
+                    rendering.ValueKind != System.Text.Json.JsonValueKind.Object)
+                {
+                    Check(true, $"{name}：无 rendering 块（经典主题）", string.Empty);
+                    continue;
+                }
+
+                string backend = rendering.TryGetProperty("backend", out System.Text.Json.JsonElement be) &&
+                    be.ValueKind == System.Text.Json.JsonValueKind.String
+                    ? (be.GetString()?.Trim() ?? string.Empty)
+                    : string.Empty;
+
+                Check(string.Equals(backend, "gpu", StringComparison.OrdinalIgnoreCase),
+                    $"{name}：rendering.backend = gpu",
+                    $"实际 backend = \"{backend}\"");
+
+                Check(!rendering.TryGetProperty("fallback", out _),
+                    $"{name}：不声明 rendering.fallback",
+                    "经典回退着装字段已退出模型，主题文件不应再携带");
+
+                Check(!rendering.TryGetProperty("fallbackStyle", out _),
+                    $"{name}：不声明 rendering.fallbackStyle",
+                    "经典回退着装字段已退出模型，主题文件不应再携带");
+            }
         }
 
         // ============================================================

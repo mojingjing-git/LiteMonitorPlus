@@ -27,11 +27,6 @@ namespace LiteMonitor.Tests
             };
             theme.Rendering.Parameters["liveBackground"] = System.Text.Json.JsonSerializer.SerializeToElement(false);
             theme.Rendering.Parameters["glassStyle"] = System.Text.Json.JsonSerializer.SerializeToElement("standard");
-            theme.Rendering.Fallback = new()
-            {
-                ["backend"] = System.Text.Json.JsonSerializer.SerializeToElement("legacy"),
-                ["material"] = System.Text.Json.JsonSerializer.SerializeToElement("legacy")
-            };
             theme.BuildFonts();
             return theme;
         }
@@ -86,6 +81,103 @@ namespace LiteMonitor.Tests
             }
         }
 
+        [Fact]
+        public void 本机无GPU时_主题载荷返回占位且不落缓存()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "litemonitor-snap-placeholder-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            LiteMonitor.Rendering.Gpu.Device.GpuCapabilityProbe.ResetForTesting();
+            try
+            {
+                LiteMonitor.Rendering.Gpu.Device.GpuCapabilityProbe.ForceUnavailableForTesting();
+
+                byte[] payload = new System.Text.UTF8Encoding(false).GetBytes(GpuPayloadJson);
+                string png = Path.Combine(dir, "gpu.png");
+                var entry = new LiteMonitor.src.Plugins.MarketThemeEntry
+                {
+                    Id = "placeholder-gpu",
+                    Sha256 = "ABCDEF1234567890"
+                };
+
+                string? result = ThemePreviewService.RenderFromPayloadForTesting(entry, payload, png);
+
+                Assert.Null(result);
+                Assert.False(File.Exists(png));
+            }
+            finally
+            {
+                LiteMonitor.Rendering.Gpu.Device.GpuCapabilityProbe.ResetForTesting();
+                try { Directory.Delete(dir, recursive: true); } catch { }
+            }
+        }
+
+        [Fact]
+        public void 快照缓存键带格式版本_旧版兼容图不会命中()
+        {
+            string path = ThemePreviewService.CachePath("some-theme", "ABCDEF1234567890");
+
+            // v2 前缀：升级前生成的兼容外观图（无版本前缀）不可能再被命中。
+            Assert.StartsWith("v2-", Path.GetFileName(path), StringComparison.Ordinal);
+            Assert.Contains("abcdef123456", Path.GetFileName(path), StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void 段非法的GPU主题_仍返回占位而不是示意帧()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "litemonitor-snap-invalid-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            LiteMonitor.Rendering.Gpu.Device.GpuCapabilityProbe.ResetForTesting();
+            try
+            {
+                // 可用机器上段非法：类型仍是 GPU 主题 ⇒ 不给 legacy 示意帧。
+                LiteMonitor.Rendering.Gpu.Device.GpuCapabilityProbe.ProbeCoreOverrideForTesting =
+                    () => new LiteMonitor.Rendering.Gpu.Device.GpuCapabilityProbeResult(
+                        LiteMonitor.Rendering.Gpu.Device.GpuAvailability.Available, null);
+
+                byte[] payload = new System.Text.UTF8Encoding(false).GetBytes(InvalidGpuPayloadJson);
+                string png = Path.Combine(dir, "invalid.png");
+                var entry = new LiteMonitor.src.Plugins.MarketThemeEntry
+                {
+                    Id = "invalid-gpu",
+                    Sha256 = "FEE1234567890ABC"
+                };
+
+                Assert.Null(ThemePreviewService.RenderFromPayloadForTesting(entry, payload, png));
+                Assert.False(File.Exists(png));
+            }
+            finally
+            {
+                LiteMonitor.Rendering.Gpu.Device.GpuCapabilityProbe.ResetForTesting();
+                try { Directory.Delete(dir, recursive: true); } catch { }
+            }
+        }
+
+        private const string InvalidGpuPayloadJson = """
+        {
+          "version": 3,
+          "name": "段非法GPU",
+          "rendering": {
+            "version": 1,
+            "backend": "gpu",
+            "material": "cyber_punk",
+            "parameters": { "primaryCut": 999 }
+          }
+        }
+        """;
+
+        private const string GpuPayloadJson = """
+        {
+          "version": 3,
+          "name": "占位GPU",
+          "rendering": {
+            "version": 1,
+            "backend": "gpu",
+            "material": "cyber_punk",
+            "parameters": { "primaryCut": 14 }
+          }
+        }
+        """;
+
         private static bool TryDirectCapture(Theme theme, string pngPath)
         {
             string guardDir = Path.Combine(Path.GetTempPath(), "litemonitor-guard-" + Guid.NewGuid().ToString("N"));
@@ -119,6 +211,18 @@ namespace LiteMonitor.Tests
             {
                 try { if (Directory.Exists(guardDir)) Directory.Delete(guardDir, recursive: true); } catch { }
             }
+        }
+
+        [Fact]
+        public void 远端主题ID不得越出缓存目录()
+        {
+            string path = ThemePreviewService.CachePath("../../evil", "ABCDEF1234567890");
+
+            // 消毒后必须仍是缓存目录下的单个文件：不含目录段，也不含 ".."。
+            Assert.False(path.Contains("..", StringComparison.Ordinal));
+            Assert.StartsWith("v2-", Path.GetFileName(path), StringComparison.Ordinal);
+            Assert.Equal(3, Path.GetFileName(path).Split('-').Length); // v2 / evil / sha12
+            Assert.Equal("evil", Path.GetFileName(path).Split('-')[1]);
         }
     }
 }

@@ -27,10 +27,9 @@
     <RootNamespace>LiteMonitor.Cli</RootNamespace>
     <InvariantGlobalization>true</InvariantGlobalization>
     <!--
-      ★ 必需：ThemeRenderingConfig.Validate() 内部用 #if THEME_MARKET_CLI 切掉
-      LegacyFallbackStyleResolver（它会拖进 System.Drawing + LiteMonitor.src.Core）。
-      缺少本常量 ⇒ CLI 编译直接失败（实测：CS0103 LegacyFallbackStyleResolver）。
-      代价：CLI 模式下 diagnostics 为空 ⇒ **fallbackStyle 诊断项 CLI 不做**（详见 docs）。
+      ★ 必需：ThemeMarketValidator 的颜色载荷校验（ThemeColorParser，依赖
+      System.Drawing + src.Core）在 CLI 共享编译里用 #if THEME_MARKET_CLI 跳过，
+      CLI 只保留结构与 rendering.Validate() 校验。
     -->
     <DefineConstants>$(DefineConstants);THEME_MARKET_CLI</DefineConstants>
     <TreatWarningsAsErrors Condition="'$(Configuration)' == 'Release'">true</TreatWarningsAsErrors>

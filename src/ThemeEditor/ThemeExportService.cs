@@ -19,8 +19,7 @@ namespace LiteMonitor.ThemeEditor
     /// 效果图导出的**实际渲染路线**（TE07 / 重做计划 §5.3）。
     ///
     /// ★ 诚实性硬规则：只有真正由 GPU 渲染器产出的图才允许是 <see cref="Gpu"/>；
-    ///   GPU 主题在 GPU 不可用时用兼容外观渲染器出的图一律是 <see cref="Fallback"/>，
-    ///   绝不允许"把经典图标成 GPU"。
+    ///   GPU 主题在 GPU 不可用时导出**失败**，绝不产出经典渲染冒充的图。
     /// </summary>
     public enum ThemeExportImageRoute
     {
@@ -28,16 +27,13 @@ namespace LiteMonitor.ThemeEditor
         Classic = 0,
 
         /// <summary>GPU 路线：图由 GPU 渲染器（<c>GpuSceneRenderer</c>）真实产出。</summary>
-        Gpu = 1,
-
-        /// <summary>兼容外观路线：主题声明 GPU，但本次导出实际走的是经典渲染器。</summary>
-        Fallback = 2
+        Gpu = 1
     }
 
     /// <summary>效果图导出的路线偏好。</summary>
     public enum ImageRoutePreference
     {
-        /// <summary>自动：GPU 主题优先走 GPU 路线，不可用时明确回退到兼容外观路线。</summary>
+        /// <summary>自动：GPU 主题走 GPU 路线；GPU 不可用时导出失败（不产出冒充图）。
         Auto = 0,
 
         /// <summary>强制经典路线（不尝试 GPU）。</summary>
@@ -110,9 +106,6 @@ namespace LiteMonitor.ThemeEditor
 
         /// <summary>本次图片的**实际**渲染路线。</summary>
         public ThemeExportImageRoute Route { get; init; } = ThemeExportImageRoute.Classic;
-
-        /// <summary>是否为兼容外观回退图（GPU 主题但本次未产出真实 GPU 图）。</summary>
-        public bool IsFallback => Route == ThemeExportImageRoute.Fallback;
 
         /// <summary>诊断（路线说明、GPU 不可用原因等）。</summary>
         public IReadOnlyList<string> Diagnostics { get; init; } = Array.Empty<string>();
@@ -188,7 +181,7 @@ namespace LiteMonitor.ThemeEditor
     ///   3. **原子写盘共用核心**：写文件一律走 <see cref="ThemeFileService.WriteThemeJsonToPath"/>
     ///      （Lane I 提供的共用 SafeWrite 核心），本服务不另写替换逻辑。
     ///   4. **路线诚实**：效果图必须带 <see cref="ThemeExportImageRoute"/>；
-    ///      GPU 不可用时返回失败或**明确标注**的兼容外观图，绝不把经典图标成 GPU。
+    ///      GPU 不可用时返回失败，绝不把经典图标成 GPU。
     ///   5. **不伪造市场校验**：<c>ThemeMarket.ValidateThemeContent</c> 是 private 且下载侧专用，
     ///      本地只做结构与 <c>rendering.Validate()</c> 校验，并声明"待市场 CI / 维护者审核"。
     /// </summary>
@@ -386,7 +379,7 @@ namespace LiteMonitor.ThemeEditor
         }
 
         /// <summary>
-        /// 导出效果图（经典 / GPU / 兼容外观三条路线，路线如实标注）。
+        /// 导出效果图（经典 / GPU 两条路线，路线如实标注）。
         /// </summary>
         /// <param name="session">只读会话（使用其草稿主题渲染，不修改草稿）。</param>
         /// <param name="path">目标 PNG 路径（目录不存在时自动创建）。</param>
@@ -454,17 +447,29 @@ namespace LiteMonitor.ThemeEditor
                 return RenderClassicImage(theme, fullPath, size, orientation, ThemeExportImageRoute.Classic, diagnostics);
             }
 
-            // GPU 主题
+            // GPU 主题但 rendering 段非法：生产路线落不可用占位，导出同样不出图
+            // （渲染器会把越界参数钳进合法区间，照常出图就是一张生产环境看不到的图）。
+            if (renderingErrors.Count > 0)
+            {
+                return new ThemeImageExportResult
+                {
+                    Success = false,
+                    Error = "主题 rendering 段校验未通过，未产出效果图：" + string.Join(" ", renderingErrors),
+                    Path = fullPath,
+                    Diagnostics = diagnostics
+                };
+            }
+
+            // GPU 主题只有 GPU 路线：Classic 偏好明确失败。
             if (preference == ImageRoutePreference.Classic)
             {
-                diagnostics.Add("按偏好导出经典渲染图：本图不是 GPU 渲染结果。");
-                // ★ B-1 整改（计划 §5.2 B-1）：GPU 主题回退到经典渲染时，
-                //   实际渲染的是**回退样式派生主题**（LegacyFallbackStyleResolver），
-                //   不是主题本体的配色。旧实现传原始主题 ⇒ 导出图用了主效果配色，
-                //   与真实回退画面不一致（市场审图会看到「图和主题对不上」）。
-                return RenderClassicImage(
-                    LegacyFallbackStyleResolver.BuildDerivedTheme(theme),
-                    fullPath, size, orientation, ThemeExportImageRoute.Fallback, diagnostics);
+                return new ThemeImageExportResult
+                {
+                    Success = false,
+                    Error = "GPU 主题没有经典渲染图（rendering.backend = gpu）；请使用 Auto/GPU 偏好导出。",
+                    Path = fullPath,
+                    Diagnostics = diagnostics
+                };
             }
 
             bool gpuOk;
@@ -498,26 +503,16 @@ namespace LiteMonitor.ThemeEditor
                 TryDeleteFile(fullPath);
             }
 
-            // GPU 不可用：按偏好决定"失败"还是"明确标注的兼容外观图"
+            // GPU 路线不可用 ⇒ 导出失败（不产图、不回退）。
             diagnostics.Add("GPU 路线不可用：" + (gpuError ?? "未知原因"));
             TryDeleteFile(fullPath);
-
-            if (preference == ImageRoutePreference.Gpu)
+            return new ThemeImageExportResult
             {
-                return new ThemeImageExportResult
-                {
-                    Success = false,
-                    Error = "GPU 路线不可用，未产出效果图：" + (gpuError ?? "未知原因"),
-                    Path = fullPath,
-                    Diagnostics = diagnostics
-                };
-            }
-
-            diagnostics.Add("已回退到兼容外观图（经典渲染器）：该图不是 GPU 渲染结果。");
-            // ★ B-1 整改：回退图必须用回退样式派生主题（与上面的经典偏好分支同源）。
-            return RenderClassicImage(
-                LegacyFallbackStyleResolver.BuildDerivedTheme(theme),
-                fullPath, size, orientation, ThemeExportImageRoute.Fallback, diagnostics);
+                Success = false,
+                Error = "GPU 路线不可用，未产出效果图：" + (gpuError ?? "未知原因"),
+                Path = fullPath,
+                Diagnostics = diagnostics
+            };
         }
 
         // ============================================================
@@ -630,21 +625,15 @@ namespace LiteMonitor.ThemeEditor
             diagnostics.AddRange(preview.Diagnostics);
             if (!preview.Success)
             {
-                reviewRequired.Add("效果图未产出：" + (preview.Error ?? "未知原因"));
-            }
-
-            // ★ B-3 整改（计划 §5.2 B-3，审核意见 M-1 采纳）：
-            //   submission.json 的 route 字段是**主题声明路线**（合同字段，取值 gpu|legacy，
-            //   与主题 rendering.backend 互验，市场侧会校验）—— 一律不改写。
-            //   实际出图路线由既有 previewRoute / previewIsFallback 如实承载。
-            //   两者不一致时（GPU 主题但实际产出的是回退/经典图）写入既有 reviewRequired，
-            //   请人工确认 —— 不新增第三处 route 写入，也不改合同字段结构。
-            if (preview.Success && gpuTheme && preview.Route != ThemeExportImageRoute.Gpu)
-            {
-                reviewRequired.Add(
-                    "效果图与主题声明路线不一致：主题声明 GPU 路线，但效果图实际由" +
-                    (preview.Route == ThemeExportImageRoute.Fallback ? "兼容外观回退渲染" : "经典渲染") +
-                    "产出（previewRoute=" + preview.Route + "），提交前请人工确认是否接受。");
+                // GPU 主题效果图失败 = 显式阻断：没有可降级的替代图。
+                return new ThemeSubmissionResult
+                {
+                    Success = false,
+                    Error = "投稿资料未生成：效果图未产出 —— " + (preview.Error ?? "未知原因"),
+                    Directory = fullDir,
+                    ThemeJsonPath = themeJsonPath,
+                    Diagnostics = diagnostics
+                };
             }
 
             // ⑤ submission.json：素材摘要 + TM02 市场投稿元数据
@@ -710,7 +699,7 @@ namespace LiteMonitor.ThemeEditor
                 ["exportedAtUtc"] = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"),
                 ["previewImage"] = preview.Success ? PreviewImageFileName : null,
                 ["previewRoute"] = preview.Success ? preview.Route.ToString() : null,
-                ["previewIsFallback"] = preview.Success ? preview.IsFallback : (bool?)null,
+                ["previewIsFallback"] = preview.Success ? false : (bool?)null,
                 ["marketValidation"] = new Dictionary<string, object?>
                 {
                     ["status"] = "not_validated_locally",
@@ -785,27 +774,32 @@ namespace LiteMonitor.ThemeEditor
         // ============================================================
 
         /// <summary>
-        /// 判定主题是否走 GPU 路线（判据与市场快照服务同源：
-        /// rendering 存在 + backend == gpu + rendering 校验全绿）。
+        /// 判定主题是否为 GPU 主题（与市场快照同源：只看类型声明，校验失败不改类型）。
         /// </summary>
         private static bool IsGpuTheme(
-            Theme theme,
+            Theme? theme,
             out IReadOnlyList<string> errors,
             out IReadOnlyList<string> diagnostics)
         {
             errors = Array.Empty<string>();
             diagnostics = Array.Empty<string>();
 
-            ThemeRenderingConfig? rendering = theme?.Rendering;
-            if (rendering == null)
+            if (theme is null)
             {
                 return false;
             }
 
-            errors = rendering.Validate(out IReadOnlyList<string> renderDiagnostics);
-            diagnostics = renderDiagnostics;
+            // 类型判定只看主题声明（唯一入口），校验失败不改变它属于 GPU 主题的事实：
+            // GPU 主题因此永远不会落到"产出经典渲染图"的分支。
+            bool isGpu = ThemeKindClassifier.FromTheme(theme) == ThemeKind.Gpu;
 
-            return rendering.IsGpuRequested && errors.Count == 0;
+            // 校验结果仅作诊断上报与出图前拦截，不参与类型判定。
+            if (theme.Rendering is not null)
+            {
+                errors = theme.Rendering.Validate(out diagnostics);
+            }
+
+            return isGpu;
         }
 
         /// <summary>把渲染配置校验结果写进诊断列表（错误也记录，不改变导出是否成功）。</summary>
@@ -894,9 +888,8 @@ namespace LiteMonitor.ThemeEditor
             bool lightMode,
             List<string> diagnostics)
         {
-            ThemeExportImageRoute route = theme.Rendering?.IsGpuRequested == true
-                ? ThemeExportImageRoute.Fallback
-                : ThemeExportImageRoute.Classic;
+            // 任务栏不属 GPU 效果：颜色直接来自主题本体（非派生），路线恒为 Classic。
+            ThemeExportImageRoute route = ThemeExportImageRoute.Classic;
 
             try
             {
@@ -1201,7 +1194,6 @@ namespace LiteMonitor.ThemeEditor
             string caption = route switch
             {
                 ThemeExportImageRoute.Gpu => "GPU render / GPU 渲染",
-                ThemeExportImageRoute.Fallback => "Fallback · compatible look / 兼容外观图（非 GPU 渲染）",
                 _ => "Classic render / 经典渲染"
             };
 
@@ -1231,7 +1223,7 @@ namespace LiteMonitor.ThemeEditor
 
         /// <summary>
         /// 主题能力清单（从主题实际内容推导，不臆测）：
-        /// 渲染路线、材质、是否请求动态背景、是否有动效、是否带兼容外观六槽。
+        /// 渲染路线、材质、是否请求动态背景、是否有动效。
         /// </summary>
         private static List<string> BuildCapabilities(Theme theme, bool gpuTheme)
         {
@@ -1246,7 +1238,6 @@ namespace LiteMonitor.ThemeEditor
 
                 if (GetBoolean(rendering.Parameters, "liveBackground")) capabilities.Add("live-background");
                 if (GetBoolean(rendering.Motion, "motionEnabled")) capabilities.Add("motion");
-                if (rendering.FallbackStyle != null) capabilities.Add("custom-fallback-style");
             }
 
             if (theme?.Backdrop != null) capabilities.Add("backdrop");
@@ -1315,7 +1306,6 @@ namespace LiteMonitor.ThemeEditor
                 ? preview.Route switch
                 {
                     ThemeExportImageRoute.Gpu => "preview.png —— 由 GPU 渲染器产出（真实 GPU 路线）",
-                    ThemeExportImageRoute.Fallback => "preview.png —— 兼容外观图（本次未产出 GPU 图，图上已标注）",
                     _ => "preview.png —— 经典渲染图"
                 }
                 : "preview.png —— 未产出（见 submission.json 的 diagnostics）";
@@ -1363,7 +1353,7 @@ namespace LiteMonitor.ThemeEditor
             sb.AppendLine("------------");
             sb.AppendLine("- 效果图使用固定模拟数据与固定背景生成，不抓取真实桌面。");
             sb.AppendLine("- 效果图上的标注与 submission.json 的 previewRoute / previewIsFallback 一致，");
-            sb.AppendLine("  标明它是主效果、兼容外观还是 GPU 路线。");
+            sb.AppendLine("  标明它是经典渲染还是 GPU 路线。");
             return sb.ToString();
         }
 

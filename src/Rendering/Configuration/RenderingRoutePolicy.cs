@@ -6,7 +6,9 @@ public enum RenderingRoute
 {
     Legacy,
     GpuFixedInput,
-    GpuLiveBackground
+    GpuLiveBackground,
+    /// <summary>GPU 主题在本机不可用（设备创建失败/安全模式/特效开关关闭）：面板显示占位，不派生经典外观。</summary>
+    GpuUnavailable
 }
 
 /// <summary>
@@ -31,7 +33,15 @@ public sealed record RenderingRouteDecision(
     string? FallbackCode,
     IReadOnlyList<string> Errors)
 {
-    public bool IsGpu => Route != RenderingRoute.Legacy;
+    /// <summary>
+    /// 是否要求 GPU 呈现（仅 GpuFixedInput/GpuLiveBackground）。
+    /// <para>★ 路由三态语义：Classic（<see cref="RenderingRoute.Legacy"/>）/
+    /// GPU 呈现（本属性为 true）/ GPU 主题不可用占位（<see cref="RenderingRoute.GpuUnavailable"/>）。
+    /// "启动宿主 / 出帧 / 发布场景 / 自动重试"类判定必须用本属性；
+    /// GpuUnavailable 与 Legacy 同属"非 GPU 呈现"，但前者面板显示占位而非经典渲染。</para>
+    /// </summary>
+    public bool GpuPresentationRequested =>
+        Route is RenderingRoute.GpuFixedInput or RenderingRoute.GpuLiveBackground;
 }
 
 public static class RenderingRoutePolicy
@@ -49,13 +59,16 @@ public static class RenderingRoutePolicy
         IReadOnlyList<string> errors = configuration.Validate();
         if (errors.Count > 0)
         {
-            return new RenderingRouteDecision(
-                RenderingRoute.Legacy,
-                RenderBackendKind.LegacyGdiPlus,
-                MaterialKind.Legacy,
-                CaptureRequested: false,
-                FallbackCode: "rendering_configuration_invalid",
-                errors);
+            // GPU 主题配置非法 ⇒ 占位（不再派生经典外观）；经典主题非法 ⇒ 照旧 legacy + 诊断。
+            return configuration.IsGpuRequested
+                ? GpuUnavailable("rendering_configuration_invalid", MaterialKind.Legacy, errors)
+                : new RenderingRouteDecision(
+                    RenderingRoute.Legacy,
+                    RenderBackendKind.LegacyGdiPlus,
+                    MaterialKind.Legacy,
+                    CaptureRequested: false,
+                    FallbackCode: "rendering_configuration_invalid",
+                    errors);
         }
 
         string backend = configuration.Backend.Trim().ToLowerInvariant();
@@ -65,16 +78,9 @@ public static class RenderingRoutePolicy
             return Legacy(null);
         }
 
-        if (request.SafeMode)
-        {
-            return Fallback("safe_mode");
-        }
-
-        if (!request.GpuEffectsEnabled)
-        {
-            return Fallback("gpu_effects_opt_in_required");
-        }
-
+        // 走到这里必为 GPU 主题（Validate 保证 backend ∈ {gpu, legacy}）。
+        // ★ 安全模式 / 用户关闭 GPU 特效 ⇒ GPU 主题"本机不可用"占位，
+        //   不再派生经典外观；期望路由保留占位语义，用户选择不被改写。
         MaterialKind materialKind = material switch
         {
             ThemeRenderingConfig.LiquidGlassMaterial => MaterialKind.LiquidGlass,
@@ -82,13 +88,23 @@ public static class RenderingRoutePolicy
             _ => MaterialKind.Legacy
         };
 
+        if (request.SafeMode)
+        {
+            return GpuUnavailable("safe_mode", materialKind, errors);
+        }
+
+        if (!request.GpuEffectsEnabled)
+        {
+            return GpuUnavailable("gpu_effects_opt_in_required", materialKind, errors);
+        }
+
         if (materialKind == MaterialKind.CyberPunk ||
             UsesFixedNamedVisualPreset(configuration))
         {
             return new RenderingRouteDecision(
                 RenderingRoute.GpuFixedInput,
                 RenderBackendKind.Gpu,
-                MaterialKind.CyberPunk,
+                materialKind,
                 CaptureRequested: false,
                 FallbackCode: null,
                 errors);
@@ -176,14 +192,18 @@ public static class RenderingRoutePolicy
             fallbackCode,
             []);
 
-    private static RenderingRouteDecision Fallback(string code) =>
+    /// <summary>GPU 主题在本机不可用（安全模式 / 特效开关关闭 / 配置非法）：面板显示占位。</summary>
+    private static RenderingRouteDecision GpuUnavailable(
+        string reasonCode,
+        MaterialKind material,
+        IReadOnlyList<string> errors) =>
         new(
-            RenderingRoute.Legacy,
-            RenderBackendKind.LegacyGdiPlus,
-            MaterialKind.Legacy,
+            RenderingRoute.GpuUnavailable,
+            RenderBackendKind.Gpu,
+            material,
             CaptureRequested: false,
-            code,
-            []);
+            reasonCode,
+            errors);
 
     private static bool GetBoolean(
         IReadOnlyDictionary<string, System.Text.Json.JsonElement> values,

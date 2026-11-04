@@ -14,8 +14,9 @@ using Xunit;
 namespace LiteMonitor.Tests
 {
     /// <summary>
-    /// R2 回归：F04 主效果 GDI 兜底必须使用兼容派生配色；
-    /// F06 任务栏预览必须接收设置快照；F09 任务栏导出必须是独立形态。
+    /// R2 回归：F04/F05 GPU 路线不可用时预览只出占位（不派生经典外观），
+    /// 导出按 Classic 偏好显式失败（不产图）；F06 任务栏预览必须接收设置快照；
+    /// F09 任务栏导出必须是独立形态。
     /// </summary>
     public class R2PreviewExportRegressionTests : IDisposable
     {
@@ -51,14 +52,9 @@ namespace LiteMonitor.Tests
                 {
                     Backend = ThemeRenderingConfig.GpuBackend,
                     Material = ThemeRenderingConfig.LiquidGlassMaterial,
-                    FallbackStyle = new ThemeFallbackStyle
+                    Parameters =
                     {
-                        Background = "#010203",
-                        PanelBackground = "#040506",
-                        Border = "#070809",
-                        Text = "#0A0B0C",
-                        MutedText = "#0D0E0F",
-                        Accent = "#112233"
+                        ["liveBackground"] = System.Text.Json.JsonSerializer.SerializeToElement(false)
                     }
                 }
             };
@@ -81,13 +77,12 @@ namespace LiteMonitor.Tests
         }
 
         [Fact]
-        public void F04_主效果目标_GPU关闭时_GDI兜底使用兼容派生配色()
+        public void F04_主效果目标_本机无GPU时_显示占位不派生经典外观()
         {
             RunSta(() =>
             {
-                Settings settings = Settings.Load();
-                bool previous = settings.GpuThemeEffectsEnabled;
-                settings.GpuThemeEffectsEnabled = false;
+                LiteMonitor.Rendering.Gpu.Device.GpuCapabilityProbe.ResetForTesting();
+                LiteMonitor.Rendering.Gpu.Device.GpuCapabilityProbe.ForceUnavailableForTesting();
                 try
                 {
                     using var control = new ThemePreviewControl();
@@ -99,28 +94,28 @@ namespace LiteMonitor.Tests
                     Theme theme = CreateGpuTheme();
                     control.SetTheme(theme, ThemeEditTarget.GpuMain, PreviewShape.Vertical);
 
-                    Assert.False(control.IsGpuPreviewActive, "GPU 关闭时不应激活 GPU 预览");
-                    Assert.NotNull(control.RenderedTheme);
-                    Assert.Equal("#010203", control.RenderedTheme!.Color.Background);
-                    Assert.NotEqual("#101010", control.RenderedTheme.Color.Background);
+                    Assert.False(control.IsGpuPreviewActive, "本机无 GPU 时不应激活 GPU 预览");
+                    // 方案二：不可用时显示中性占位，不派生经典外观、不绘制 GDI 主题。
+                    Assert.NotNull(control.GpuPlaceholderReason);
+                    Assert.Equal("test_forced_unavailable", control.GpuPlaceholderReason);
+                    Assert.Null(control.RenderedTheme);
 
                     form.Close();
                 }
                 finally
                 {
-                    settings.GpuThemeEffectsEnabled = previous;
+                    LiteMonitor.Rendering.Gpu.Device.GpuCapabilityProbe.ResetForTesting();
                 }
             });
         }
 
         [Fact]
-        public void F05_横向形态_GPU关闭时仍保持Horizontal且使用兼容派生主题()
+        public void F05_横向形态_本机无GPU时保持Horizontal并显示占位()
         {
             RunSta(() =>
             {
-                Settings settings = Settings.Load();
-                bool previous = settings.GpuThemeEffectsEnabled;
-                settings.GpuThemeEffectsEnabled = false;
+                LiteMonitor.Rendering.Gpu.Device.GpuCapabilityProbe.ResetForTesting();
+                LiteMonitor.Rendering.Gpu.Device.GpuCapabilityProbe.ForceUnavailableForTesting();
                 try
                 {
                     using var control = new ThemePreviewControl();
@@ -133,13 +128,13 @@ namespace LiteMonitor.Tests
 
                     Assert.Equal(PreviewShape.Horizontal, control.CurrentShape);
                     Assert.False(control.IsGpuPreviewActive);
-                    Assert.Equal("#010203", control.RenderedTheme!.Color.Background);
+                    Assert.NotNull(control.GpuPlaceholderReason);
 
                     form.Close();
                 }
                 finally
                 {
-                    settings.GpuThemeEffectsEnabled = previous;
+                    LiteMonitor.Rendering.Gpu.Device.GpuCapabilityProbe.ResetForTesting();
                 }
             });
         }

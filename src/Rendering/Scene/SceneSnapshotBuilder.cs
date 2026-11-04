@@ -15,13 +15,20 @@ public sealed record SceneSourceMetric(
 {
     public MetricRowPresentationStyle PresentationStyle { get; init; } =
         MetricRowPresentationStyle.StandardBar;
+
+    /// <summary>布局引擎矩形（源像素）；构建器按 DPI 换算成逻辑像素。</summary>
+    public MetricRowGeometry? Geometry { get; init; }
 }
 
 public sealed record SceneSourceGroup(
     string StableId,
     string Title,
     LogicalRect Bounds,
-    IReadOnlyList<SceneSourceMetric> Metrics);
+    IReadOnlyList<SceneSourceMetric> Metrics)
+{
+    /// <summary>组标题底边距卡片顶边的距离（源像素）；构建器按 DPI 换算成逻辑像素。</summary>
+    public double TitleOffset { get; init; } = 6;
+}
 
 public static class SceneSnapshotBuilder
 {
@@ -31,7 +38,8 @@ public static class SceneSnapshotBuilder
         double physicalHeight,
         int dpi,
         IEnumerable<SceneSourceGroup> sourceGroups,
-        IEnumerable<SceneNotice>? notices = null)
+        IEnumerable<SceneNotice>? notices = null,
+        double groupTitleOffset = 6)
     {
         ArgumentNullException.ThrowIfNull(sourceGroups);
         if (dpi <= 0)
@@ -97,7 +105,8 @@ public static class SceneSnapshotBuilder
                         metric.IsMissing,
                         metric.Trend.IsDefault ? ImmutableArray<double>.Empty : metric.Trend)
                     {
-                        PresentationStyle = metric.PresentationStyle
+                        PresentationStyle = metric.PresentationStyle,
+                        Geometry = ToLogicalGeometry(metric.Geometry, dpiScale)
                     };
                 })
                 .ToImmutableArray();
@@ -108,12 +117,18 @@ public static class SceneSnapshotBuilder
                 bounds.Y / dpiScale,
                 bounds.Width / dpiScale,
                 bounds.Height / dpiScale);
+            double titleOffset = double.IsFinite(groupTitleOffset) && groupTitleOffset >= 0
+                ? groupTitleOffset / dpiScale
+                : 6;
             groups.Add(new SceneGroup(
                 source.StableId,
                 source.Title ?? string.Empty,
                 metrics,
                 logicalBounds,
-                groupIndex));
+                groupIndex)
+            {
+                TitleOffset = titleOffset
+            });
         }
 
         SceneSnapshot snapshot = new(
@@ -131,6 +146,24 @@ public static class SceneSnapshotBuilder
         }
 
         return snapshot;
+    }
+
+    private static MetricRowGeometry? ToLogicalGeometry(MetricRowGeometry? geometry, double dpiScale)
+    {
+        if (geometry is null || !geometry.IsUsable)
+        {
+            return null;
+        }
+
+        return new MetricRowGeometry(
+            geometry.RowX / dpiScale, geometry.RowY / dpiScale,
+            geometry.RowWidth / dpiScale, geometry.RowHeight / dpiScale,
+            geometry.LabelX / dpiScale, geometry.LabelY / dpiScale,
+            geometry.LabelWidth / dpiScale, geometry.LabelHeight / dpiScale,
+            geometry.ValueX / dpiScale, geometry.ValueY / dpiScale,
+            geometry.ValueWidth / dpiScale, geometry.ValueHeight / dpiScale,
+            geometry.BarX / dpiScale, geometry.BarY / dpiScale,
+            geometry.BarWidth / dpiScale, geometry.BarHeight / dpiScale);
     }
 
     private static double? NormalizeValue(double? value)

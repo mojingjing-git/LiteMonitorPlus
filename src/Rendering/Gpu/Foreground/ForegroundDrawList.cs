@@ -6,7 +6,6 @@ namespace LiteMonitor.Rendering.Gpu.Foreground;
 public enum ForegroundCommandKind
 {
     Text,
-    Rule,
     ProgressTrack,
     ProgressFill,
     StatusMark
@@ -45,7 +44,11 @@ public sealed record ForegroundCommand(
     ForegroundTextRole TextRole,
     ForegroundTone Tone,
     float StrokeWidth,
-    float Progress);
+    float Progress)
+{
+    /// <summary>值文本右对齐到矩形右缘（legacy GDI 的值列语义）。</summary>
+    public bool AlignRight { get; init; }
+}
 
 public sealed record ForegroundDrawList(
     int Dpi,
@@ -64,6 +67,7 @@ public sealed record ForegroundDrawList(
 public static class ForegroundDrawListBuilder
 {
     private const float GroupInset = 12;
+    private const float GroupPadding = 8;
     private const float TitleHeight = 22;
     private const float ProgressHeight = 3;
 
@@ -140,34 +144,37 @@ public static class ForegroundDrawListBuilder
         float contentLeft = x + GroupInset * scale;
         float contentWidth = Math.Max(0, width - GroupInset * 2 * scale);
 
-        float titleHeight = Math.Min(TitleHeight * scale, Math.Max(14 * scale, height * 0.22f));
+        // 组标题画在卡片上方（legacy UIRenderer.DrawGroupTitle 语义）：底边距卡顶
+        // TitleOffset，高度取常量 22*scale；坐标系是逻辑像素，这里乘回物理比例。
+        float titleHeight = TitleHeight * scale;
+        float titleBottom = y - (float)group.TitleOffset * scale;
+        float titleTop = Math.Max(0, titleBottom - titleHeight);
+        float titleLeft = x + GroupPadding * scale;
+        float titleWidth = Math.Max(0, width - GroupPadding * 2 * scale);
         commands.Add(new ForegroundCommand(
             ForegroundCommandKind.Text,
             $"{group.StableId}:title",
-            new PixelRect(contentLeft, y + 7 * scale, contentWidth, titleHeight),
+            new PixelRect(titleLeft, titleTop, titleWidth, Math.Max(1, titleBottom - titleTop)),
             group.Title,
             ForegroundTextRole.Title,
             ForegroundTone.Primary,
             StrokeWidth: 0,
             Progress: 0));
-        float ruleY = y + Math.Min(31 * scale, titleHeight + 10 * scale);
-        commands.Add(new ForegroundCommand(
-            ForegroundCommandKind.Rule,
-            $"{group.StableId}:rule",
-            new PixelRect(contentLeft, ruleY, contentWidth, 1),
-            string.Empty,
-            ForegroundTextRole.Caption,
-            ForegroundTone.Muted,
-            StrokeWidth: 1,
-            Progress: 0));
 
-        float rowTop = ruleY + 5 * scale;
-        float remainingHeight = Math.Max(0, y + height - rowTop - 2 * scale);
         if (group.Metrics.Length == 0)
         {
             return;
         }
 
+        if (group.Metrics.All(metric => metric.Geometry?.IsUsable == true))
+        {
+            AppendGroupMetricsFromGeometry(commands, group, scale);
+            return;
+        }
+
+        // 回退：布局几何缺失或无效（未布局的 mock、外部构造的场景）时沿用估算路径。
+        float rowTop = y + GroupPadding * scale;
+        float remainingHeight = Math.Max(0, y + height - rowTop - 2 * scale);
         List<int[]> rows = BuildRows(group.Metrics);
         float rowHeight = remainingHeight / Math.Max(1, rows.Count);
         for (int rowIndex = 0; rowIndex < rows.Count; rowIndex++)
@@ -194,6 +201,85 @@ public static class ForegroundDrawListBuilder
         }
     }
 
+    private static void AppendGroupMetricsFromGeometry(
+        ImmutableArray<ForegroundCommand>.Builder commands,
+        SceneGroup group,
+        float scale)
+    {
+        foreach (SceneMetric metric in group.Metrics)
+        {
+            MetricRowGeometry geometry = metric.Geometry!;
+            ForegroundTone tone = ToneForStatus(metric.Status);
+            PixelRect row = ToPixelRect(
+                geometry.RowX, geometry.RowY, geometry.RowWidth, geometry.RowHeight, scale);
+            PixelRect label = ToPixelRect(
+                geometry.LabelX, geometry.LabelY, geometry.LabelWidth, geometry.LabelHeight, scale);
+            PixelRect value = ToPixelRect(
+                geometry.ValueX, geometry.ValueY, geometry.ValueWidth, geometry.ValueHeight, scale);
+
+            float markSize = Math.Min(5 * scale, Math.Max(1, row.Height) * 0.15f);
+            commands.Add(new ForegroundCommand(
+                ForegroundCommandKind.StatusMark,
+                $"{metric.StableId}:status",
+                new PixelRect(
+                    row.X + 1 * scale,
+                    row.Y + Math.Min(5 * scale, Math.Max(1, row.Height) * 0.18f),
+                    markSize,
+                    markSize),
+                string.Empty,
+                ForegroundTextRole.Caption,
+                tone,
+                StrokeWidth: 0,
+                Progress: 0));
+            commands.Add(new ForegroundCommand(
+                ForegroundCommandKind.Text,
+                $"{metric.StableId}:label",
+                label,
+                metric.Label,
+                ForegroundTextRole.Caption,
+                ForegroundTone.Muted,
+                StrokeWidth: 0,
+                Progress: 0));
+            commands.Add(new ForegroundCommand(
+                ForegroundCommandKind.Text,
+                $"{metric.StableId}:value",
+                value,
+                FormatDisplay(metric),
+                ForegroundTextRole.Body,
+                tone,
+                StrokeWidth: 0,
+                Progress: 0)
+            { AlignRight = true });
+
+            if (geometry.BarWidth <= 0.5 || geometry.BarHeight <= 0.5)
+            {
+                continue;
+            }
+
+            PixelRect bar = ToPixelRect(
+                geometry.BarX, geometry.BarY, geometry.BarWidth, geometry.BarHeight, scale);
+            float normalized = (float)(metric.NormalizedValue ?? 0);
+            commands.Add(new ForegroundCommand(
+                ForegroundCommandKind.ProgressTrack,
+                $"{metric.StableId}:bar-track",
+                bar,
+                string.Empty,
+                ForegroundTextRole.Caption,
+                ForegroundTone.Muted,
+                StrokeWidth: 0,
+                Progress: 0));
+            commands.Add(new ForegroundCommand(
+                ForegroundCommandKind.ProgressFill,
+                $"{metric.StableId}:bar-fill",
+                bar,
+                string.Empty,
+                ForegroundTextRole.Caption,
+                tone,
+                StrokeWidth: 0,
+                Progress: Math.Clamp(normalized, 0, 1)));
+        }
+    }
+
     private static void AppendHorizontalGroup(
         ImmutableArray<ForegroundCommand>.Builder commands,
         SceneGroup group,
@@ -213,6 +299,20 @@ public static class ForegroundDrawListBuilder
             return;
         }
 
+        if (group.Metrics.All(metric => metric.Geometry?.IsUsable == true))
+        {
+            foreach (SceneMetric metric in group.Metrics)
+            {
+                AppendHorizontalMetric(
+                    commands, metric, ToPixelRect(
+                        metric.Geometry!.RowX, metric.Geometry.RowY,
+                        metric.Geometry.RowWidth, metric.Geometry.RowHeight, scale),
+                    scale);
+            }
+            return;
+        }
+
+        // 回退：未布局场景沿用均分槽位。
         float slotHeight = height / group.Metrics.Length;
         for (int index = 0; index < group.Metrics.Length; index++)
         {
@@ -294,6 +394,90 @@ public static class ForegroundDrawListBuilder
             }
         }
     }
+
+    private static void AppendHorizontalMetric(
+        ImmutableArray<ForegroundCommand>.Builder commands,
+        SceneMetric metric,
+        PixelRect row,
+        float scale)
+    {
+        float contentHeight = Math.Max(12 * scale, row.Height - 4 * scale);
+        ForegroundTone tone = ToneForStatus(metric.Status);
+        commands.Add(new ForegroundCommand(
+            ForegroundCommandKind.StatusMark,
+            $"{metric.StableId}:status",
+            new PixelRect(row.X, row.Y + 5 * scale, 4 * scale, 4 * scale),
+            string.Empty,
+            ForegroundTextRole.Caption,
+            tone,
+            StrokeWidth: 0,
+            Progress: 0));
+        commands.Add(new ForegroundCommand(
+            ForegroundCommandKind.Text,
+            $"{metric.StableId}:label",
+            new PixelRect(row.X + 8 * scale, row.Y, row.Width * 0.43f, contentHeight),
+            metric.Label,
+            ForegroundTextRole.Caption,
+            ForegroundTone.Muted,
+            StrokeWidth: 0,
+            Progress: 0));
+        commands.Add(new ForegroundCommand(
+            ForegroundCommandKind.Text,
+            $"{metric.StableId}:value",
+            new PixelRect(
+                row.X + row.Width * 0.43f, row.Y - 1 * scale,
+                row.Width * 0.57f, contentHeight),
+            FormatDisplay(metric),
+            ForegroundTextRole.Body,
+            tone,
+            StrokeWidth: 0,
+            Progress: 0)
+        { AlignRight = true });
+
+        if (row.Height < 26 * scale)
+        {
+            return;
+        }
+
+        PixelRect bar = new(
+            row.X + 8 * scale,
+            row.Y + row.Height - 5 * scale,
+            Math.Max(0, row.Width - 12 * scale),
+            2 * scale);
+        float normalized = (float)(metric.NormalizedValue ?? 0);
+        commands.Add(new ForegroundCommand(
+            ForegroundCommandKind.ProgressTrack,
+            $"{metric.StableId}:bar-track",
+            bar,
+            string.Empty,
+            ForegroundTextRole.Caption,
+            ForegroundTone.Muted,
+            StrokeWidth: 0,
+            Progress: 0));
+        commands.Add(new ForegroundCommand(
+            ForegroundCommandKind.ProgressFill,
+            $"{metric.StableId}:bar-fill",
+            bar,
+            string.Empty,
+            ForegroundTextRole.Caption,
+            tone,
+            StrokeWidth: 0,
+            Progress: Math.Clamp(normalized, 0, 1)));
+    }
+
+    private static string FormatDisplay(SceneMetric metric) =>
+        metric.IsMissing
+            ? "--"
+            : string.IsNullOrEmpty(metric.Unit)
+                ? metric.DisplayValue
+                : $"{metric.DisplayValue} {metric.Unit}";
+
+    private static PixelRect ToPixelRect(
+        double x, double y, double width, double height, float scale) =>
+        new(ToPixel(x, 0, int.MaxValue, scale),
+            ToPixel(y, 0, int.MaxValue, scale),
+            Math.Max(0, ToPixel(width, 0, int.MaxValue, scale)),
+            Math.Max(0, ToPixel(height, 0, int.MaxValue, scale)));
 
     private static void AppendMetricColumn(
         ImmutableArray<ForegroundCommand>.Builder commands,

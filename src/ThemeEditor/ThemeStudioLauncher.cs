@@ -319,9 +319,14 @@ public static class ThemeStudioLauncher
             {
                 route = "GPU 场景生效";
             }
+            else if (_ui.IsGpuThemeUnavailable)
+            {
+                // GPU 主题本机不可用：面板是固定占位，不是经典渲染。
+                route = "GPU 主题本机不可用（占位）";
+            }
             else
             {
-                route = "GPU 未生效（当前为经典渲染）";
+                route = "GPU 未生效（呈现未运行）";
             }
 
             // ③ 降级标注：只标注，不参与路线判定。
@@ -329,7 +334,7 @@ public static class ThemeStudioLauncher
             string? runtimeFailure = _ui.GpuRuntimeFailure;
             if (!string.IsNullOrEmpty(fallbackCode))
             {
-                route += "（回退绘制：" + fallbackCode + "）";
+                route += "（不可用原因：" + fallbackCode + "）";
             }
             else if (!string.IsNullOrEmpty(runtimeFailure))
             {

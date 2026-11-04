@@ -429,7 +429,11 @@ public sealed record SceneGroup(
     string Title,
     ImmutableArray<SceneMetric> Metrics,
     LogicalRect Bounds,
-    int Order);
+    int Order)
+{
+    /// <summary>组标题底边距卡片顶边的距离（逻辑像素），来自主题 GroupTitleOffset。</summary>
+    public double TitleOffset { get; init; } = 6;
+}
 
 public sealed record SceneMetric(
     string StableId,
@@ -443,6 +447,25 @@ public sealed record SceneMetric(
 {
     public MetricRowPresentationStyle PresentationStyle { get; init; } =
         MetricRowPresentationStyle.StandardBar;
+
+    /// <summary>布局引擎算出的精确行几何（逻辑像素）；null 时前景按估算几何绘制。</summary>
+    public MetricRowGeometry? Geometry { get; init; }
+}
+
+/// <summary>
+/// One layout row's exact rectangles in logical pixels, produced by the layout
+/// engine so the GPU foreground layer never re-derives row positions.
+/// </summary>
+public sealed record MetricRowGeometry(
+    double RowX, double RowY, double RowWidth, double RowHeight,
+    double LabelX, double LabelY, double LabelWidth, double LabelHeight,
+    double ValueX, double ValueY, double ValueWidth, double ValueHeight,
+    double BarX, double BarY, double BarWidth, double BarHeight)
+{
+    public bool IsUsable =>
+        double.IsFinite(RowX) && double.IsFinite(RowY) &&
+        double.IsFinite(RowWidth) && double.IsFinite(RowHeight) &&
+        RowWidth > 0 && RowHeight > 0;
 }
 
 public sealed record SceneNotice(

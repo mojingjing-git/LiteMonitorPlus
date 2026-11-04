@@ -12,7 +12,8 @@ public static class UiSceneSnapshotAdapter
         Rectangle clientBounds,
         int dpi,
         bool isHorizontal = false,
-        IReadOnlyList<SceneNotice>? notices = null)
+        IReadOnlyList<SceneNotice>? notices = null,
+        double groupTitleOffset = 6)
     {
         ArgumentNullException.ThrowIfNull(groups);
 
@@ -36,9 +37,12 @@ public static class UiSceneSnapshotAdapter
             Rectangle bounds = group.Bounds;
             sourceGroups.Add(new SceneSourceGroup(
                 group.GroupName,
-                group.Label,
+                string.IsNullOrWhiteSpace(group.Label) ? group.GroupName : group.Label,
                 new LogicalRect(bounds.X, bounds.Y, bounds.Width, bounds.Height),
-                metrics));
+                metrics)
+            {
+                TitleOffset = groupTitleOffset
+            });
         }
 
         return SceneSnapshotBuilder.Build(
@@ -66,13 +70,14 @@ public static class UiSceneSnapshotAdapter
             if (column.Top is not null &&
                 !string.IsNullOrWhiteSpace(column.Top.Key))
             {
-                metrics.Add(ToSourceMetric(column.Top, isHorizontal: true));
+                metrics.Add(ToSourceMetric(column.Top, isHorizontal: true, column.BoundsTop));
             }
 
             if (column.Bottom is not null &&
                 !string.IsNullOrWhiteSpace(column.Bottom.Key))
             {
-                metrics.Add(ToSourceMetric(column.Bottom, isHorizontal: true));
+                metrics.Add(ToSourceMetric(column.Bottom, isHorizontal: true,
+                    column.BoundsBottom.IsEmpty ? column.BoundsTop : column.BoundsBottom));
             }
 
             Rectangle bounds = column.Bounds;
@@ -109,8 +114,14 @@ public static class UiSceneSnapshotAdapter
 
     private static SceneSourceMetric ToSourceMetric(
         MetricItem item,
-        bool isHorizontal)
+        bool isHorizontal,
+        Rectangle horizontalRow = default)
     {
+        MetricRowGeometry? geometry = isHorizontal
+            ? (horizontalRow.Width > 0 && horizontalRow.Height > 0
+                ? HorizontalGeometry(horizontalRow)
+                : null)
+            : VerticalGeometry(item);
         string formatted = item.GetFormattedText(isHorizontal) ?? string.Empty;
         string value = item.CachedValueText ?? string.Empty;
         string unit = item.CachedUnitText ?? string.Empty;
@@ -135,9 +146,30 @@ public static class UiSceneSnapshotAdapter
                 MetricRenderStyle.TwoColumn => MetricRowPresentationStyle.TwoColumn,
                 MetricRenderStyle.TextOnly => MetricRowPresentationStyle.TextOnly,
                 _ => MetricRowPresentationStyle.StandardBar
-            }
+            },
+            Geometry = geometry
         };
     }
+
+    private static MetricRowGeometry? VerticalGeometry(MetricItem item)
+    {
+        if (item.Bounds.Width <= 0 || item.Bounds.Height <= 0)
+        {
+            return null;
+        }
+
+        return new MetricRowGeometry(
+            item.Bounds.X, item.Bounds.Y, item.Bounds.Width, item.Bounds.Height,
+            item.LabelRect.X, item.LabelRect.Y, item.LabelRect.Width, item.LabelRect.Height,
+            item.ValueRect.X, item.ValueRect.Y, item.ValueRect.Width, item.ValueRect.Height,
+            item.BarRect.X, item.BarRect.Y, item.BarRect.Width, item.BarRect.Height);
+    }
+
+    private static MetricRowGeometry HorizontalGeometry(Rectangle row) =>
+        new(row.X, row.Y, row.Width, row.Height,
+            0, 0, 0, 0,
+            0, 0, 0, 0,
+            0, 0, 0, 0);
 
     private static MetricStatus MapStatus(int cachedState, bool missing)
     {

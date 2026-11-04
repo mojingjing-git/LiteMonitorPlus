@@ -27,9 +27,7 @@ namespace LiteMonitor.ThemeEditor
         Classic = 1,
         /// <summary>GPU 主效果。</summary>
         GpuMain = 2,
-        /// <summary>GPU 兼容外观（fallbackStyle 六槽）。</summary>
-        GpuFallback = 4,
-        /// <summary>主效果与兼容外观共享（字体、布局、圆角、阈值等主题主体字段）。</summary>
+        /// <summary>主效果共享字段（字体、布局、圆角、阈值等主题主体字段）。</summary>
         Shared = 8
     }
 
@@ -97,7 +95,7 @@ namespace LiteMonitor.ThemeEditor
     /// <summary>
     /// 属性目录（重做计划 §8 ThemePropertyCatalog）。
     /// 首批冻结经典主题字段闭环（TE03 第一批）：配色、字体、布局、阈值。
-    /// GPU 字段（parameters/fallbackStyle）按 TE00 矩阵在 M2 批次补充。
+    /// GPU 字段（rendering.parameters / rendering.motion）按 TE00 矩阵补充。
     /// </summary>
     public static partial class ThemePropertyCatalog
     {
@@ -147,7 +145,7 @@ namespace LiteMonitor.ThemeEditor
             Color("条形中", "color.barMid", t => t.Color.BarMid, (t, v) => t.Color.BarMid = S(v)),
             Color("条形高", "color.barHigh", t => t.Color.BarHigh, (t, v) => t.Color.BarHigh = S(v)),
 
-            // ---------- 文字（共享设置：GPU 主题下同时影响兼容外观字体） ----------
+            // ---------- 文字（共享设置：GPU 主题下同样作用于前景字体） ----------
             Text("界面字体", "font.family", t => t.Font.Family, (t, v) => t.Font.Family = S(v), shared: true),
             Text("数值字体", "font.valueFamily", t => t.Font.ValueFamily, (t, v) => t.Font.ValueFamily = S(v), shared: true),
             Num("标题字号", "font.title", t => t.Font.Title, (t, v) => t.Font.Title = D(v), 1, 128, shared: true),
@@ -389,8 +387,6 @@ namespace LiteMonitor.ThemeEditor
         ///   cyber_punk 面板不透明度 <c>panelOpacity</c> / liquid_glass 表面不透明度
         ///   <c>surfaceOpacity</c>；圆角半径 <c>cornerRadius</c> / 辉光强度 <c>glow</c>；
         ///   字体 <c>font.title</c> / <c>font.item</c> / <c>font.value</c>。
-        ///   兼容外观只有六槽（background/panelBackground/border/text/mutedText/accent），
-        ///   没有进度条颜色字段 ⇒ ProgressBar 在该目标下**无可编辑字段**。
         /// </para>
         /// </summary>
         private static IReadOnlyList<string> CandidatePropertyPaths(
@@ -399,17 +395,6 @@ namespace LiteMonitor.ThemeEditor
             bool namedGpuPreset) =>
             target switch
             {
-                ThemeEditTarget.GpuFallback => role switch
-                {
-                    SemanticElementRole.PanelBackground => new[] { "rendering.fallbackStyle.background" },
-                    SemanticElementRole.GroupHeader => new[] { "rendering.fallbackStyle.panelBackground" },
-                    SemanticElementRole.Title => new[] { "rendering.fallbackStyle.accent" },
-                    SemanticElementRole.ItemLabel => new[] { "rendering.fallbackStyle.mutedText" },
-                    SemanticElementRole.ItemValue => new[] { "rendering.fallbackStyle.text" },
-                    // 兼容外观六槽里没有进度条颜色字段 ⇒ 无可编辑字段（不指虚构路径）。
-                    SemanticElementRole.ProgressBar => Array.Empty<string>(),
-                    _ => Array.Empty<string>()
-                },
                 ThemeEditTarget.GpuMain when namedGpuPreset => role switch
                 {
                     SemanticElementRole.PanelBackground => new[] { "color.background" },

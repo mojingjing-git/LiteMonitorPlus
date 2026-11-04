@@ -7,9 +7,9 @@ using System.Security.Cryptography;
 using System.Threading;
 using System.Windows.Forms;
 using LiteMonitor.Rendering.Configuration;
+using LiteMonitor.src.Core;
 using LiteMonitor.Rendering.Contracts;
 using LiteMonitor.Rendering.Presentation;
-using LiteMonitor.src.Core;
 using LiteMonitor.ThemeEditor;
 using Xunit;
 
@@ -123,22 +123,6 @@ public sealed class FlagshipGpuRenderingTests : IDisposable
             stopwatch.Stop();
             Report("20refresh");
 
-            // 兼容外观目标（GpuFallback）走 GDI 绘制——验证"上半部分吞一点"。
-            form.SelectTargetForTesting(ThemeEditTarget.GpuFallback);
-            Application.DoEvents();
-            Thread.Sleep(200);
-            Application.DoEvents();
-            string fallbackPath = Path.Combine(diagDir, "studio-" + themeName + "-fallback.png");
-            using (Bitmap fallbackShot = new Bitmap(
-                form.PreviewControlForTesting!.ClientSize.Width,
-                form.PreviewControlForTesting.ClientSize.Height))
-            {
-                form.PreviewControlForTesting.DrawToBitmap(fallbackShot,
-                    new Rectangle(Point.Empty, fallbackShot.Size));
-                fallbackShot.Save(fallbackPath, System.Drawing.Imaging.ImageFormat.Png);
-            }
-            Report("fallback-shot");
-
             phases.Add(shell?.PreviewDiagnosticsForTesting ?? "<no shell>");
             phases.Add(shell is null ? "<no shell bounds>" :
                 $"previewBounds={shell.Bounds} hostClient={shell.Parent?.ClientSize}");
@@ -158,90 +142,60 @@ public sealed class FlagshipGpuRenderingTests : IDisposable
     {
         RunSta(() =>
         {
-            var hashes = new List<string>();
-            foreach (string themeName in Themes)
-            {
-                string path = Path.Combine(_tempDir, themeName + ".png");
-                ThemeDocumentSession session = ThemeDocumentSession.Open(themeName);
-                try
-                {
-                    ThemeImageExportResult result = ThemeExportService.ExportEffectImage(
-                        session,
-                        path,
-                        ImageRoutePreference.Gpu,
-                        ThemeExportImageFormFactor.Vertical);
-                    Assert.True(result.Success, $"{themeName}: {result.Error}");
-                    Assert.Equal(ThemeExportImageRoute.Gpu, result.Route);
-                    Assert.True(File.Exists(path));
-
-                    using var bitmap = new Bitmap(path);
-                    Assert.Equal(240, bitmap.Width);
-                    Assert.Equal(420, bitmap.Height);
-                    string decodedHash = DecodedArgbHash(bitmap);
-                    hashes.Add(decodedHash);
-                    (double red, double green, double blue) = MeanRgb(bitmap);
-                    AssertThemeColorSignature(themeName, red, green, blue);
-                    AssertGpuStructure(bitmap, themeName);
-
-                    string repeatPath = Path.Combine(_tempDir, themeName + "-repeat.png");
-                    ThemeImageExportResult repeat = ThemeExportService.ExportEffectImage(
-                        session,
-                        repeatPath,
-                        ImageRoutePreference.Gpu,
-                        ThemeExportImageFormFactor.Vertical);
-                    Assert.True(repeat.Success, $"{themeName} repeat: {repeat.Error}");
-                    Assert.Equal(ThemeExportImageRoute.Gpu, repeat.Route);
-                    using var repeatBitmap = new Bitmap(repeatPath);
-                    Assert.Equal(decodedHash, DecodedArgbHash(repeatBitmap));
-                }
-                finally
-                {
-                    session.Draft.DisposeFonts();
-                }
-            }
-
-            Assert.Equal(Themes.Length, hashes.Distinct(StringComparer.Ordinal).Count());
-        });
-    }
-
-    [Theory]
-    [InlineData("CosmicAurora_Nebula_GPU")]
-    [InlineData("NixieTube_Brass_GPU")]
-    [InlineData("RetroCRT_Phosphor_GPU")]
-    public void CpuFallbackExportsMapThemePaletteAndBorderFamily(string themeName)
-    {
-        RunSta(() =>
-        {
-            string path = Path.Combine(_tempDir, "fallback-" + themeName + ".png");
-            ThemeDocumentSession session = ThemeDocumentSession.Open(themeName);
+            // These fixed pixel ROIs describe the scene without a localized title row.
+            // Other UI tests may have loaded a language pack; do not inherit their layout.
+            var overrides = (Dictionary<string, string>)typeof(LanguageManager)
+                .GetField("_overrides", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!
+                .GetValue(null)!;
+            overrides.TryGetValue("Title", out string? previousTitle);
+            LanguageManager.SetOverride("Title", "Title");
             try
             {
-                ThemeImageExportResult result = ThemeExportService.ExportEffectImage(
-                    session,
-                    path,
-                    ImageRoutePreference.Classic,
-                    ThemeExportImageFormFactor.Vertical);
+                var hashes = new List<string>();
+                foreach (string themeName in Themes)
+                {
+                    string path = Path.Combine(_tempDir, themeName + ".png");
+                    ThemeDocumentSession session = ThemeDocumentSession.Open(themeName);
+                    try
+                    {
+                        ThemeImageExportResult result = ThemeExportService.ExportEffectImage(
+                            session,
+                            path,
+                            ImageRoutePreference.Gpu,
+                            ThemeExportImageFormFactor.Vertical);
+                        Assert.True(result.Success, $"{themeName}: {result.Error}");
+                        Assert.Equal(ThemeExportImageRoute.Gpu, result.Route);
+                        Assert.True(File.Exists(path));
 
-                Assert.True(result.Success, $"{themeName}: {result.Error}");
-                Assert.Equal(ThemeExportImageRoute.Fallback, result.Route);
-                using var bitmap = new Bitmap(path);
-                string firstHash = DecodedArgbHash(bitmap);
-                AssertFallbackStructure(bitmap, session.Draft);
+                        using var bitmap = new Bitmap(path);
+                        Assert.Equal(240, bitmap.Width);
+                        Assert.Equal(420, bitmap.Height);
+                        string decodedHash = DecodedArgbHash(bitmap);
+                        hashes.Add(decodedHash);
+                        (double red, double green, double blue) = MeanRgb(bitmap);
+                        AssertThemeColorSignature(themeName, red, green, blue);
+                        AssertGpuStructure(bitmap, themeName);
 
-                string repeatPath = Path.Combine(_tempDir, "fallback-" + themeName + "-repeat.png");
-                ThemeImageExportResult repeat = ThemeExportService.ExportEffectImage(
-                    session,
-                    repeatPath,
-                    ImageRoutePreference.Classic,
-                    ThemeExportImageFormFactor.Vertical);
-                Assert.True(repeat.Success, $"{themeName} repeat: {repeat.Error}");
-                using var repeatBitmap = new Bitmap(repeatPath);
-                Assert.Equal(firstHash, DecodedArgbHash(repeatBitmap));
+                        string repeatPath = Path.Combine(_tempDir, themeName + "-repeat.png");
+                        ThemeImageExportResult repeat = ThemeExportService.ExportEffectImage(
+                            session,
+                            repeatPath,
+                            ImageRoutePreference.Gpu,
+                            ThemeExportImageFormFactor.Vertical);
+                        Assert.True(repeat.Success, $"{themeName} repeat: {repeat.Error}");
+                        Assert.Equal(ThemeExportImageRoute.Gpu, repeat.Route);
+                        using var repeatBitmap = new Bitmap(repeatPath);
+                        Assert.Equal(decodedHash, DecodedArgbHash(repeatBitmap));
+                    }
+                    finally
+                    {
+                        session.Draft.DisposeFonts();
+                    }
+                }
+
+                Assert.Equal(Themes.Length, hashes.Distinct(StringComparer.Ordinal).Count());
             }
-            finally
-            {
-                session.Draft.DisposeFonts();
-            }
+            finally { LanguageManager.SetOverride("Title", previousTitle ?? ""); }
         });
     }
 
@@ -525,45 +479,6 @@ public sealed class FlagshipGpuRenderingTests : IDisposable
         Assert.True(center >= corners * 1.10, $"CRT center/corner luminance difference was too weak: {center:F2}/{corners:F2}.");
     }
 
-    private static void AssertFallbackStructure(Bitmap bitmap, Theme theme)
-    {
-        ThemeFallbackStyle fallback = theme.Rendering?.FallbackStyle
-            ?? throw new Xunit.Sdk.XunitException("The GPU theme did not define fallbackStyle.");
-        Color background = ThemeManager.ParseColor(fallback.Background);
-        Color panel = ThemeManager.ParseColor(fallback.PanelBackground);
-        Color text = ThemeManager.ParseColor(fallback.Text);
-        Color accent = ThemeManager.ParseColor(fallback.Accent);
-        Color warning = ThemeManager.ParseColor(theme.Color.ValueWarn);
-        Color danger = ThemeManager.ParseColor(theme.Color.ValueCrit);
-
-        var full = new Rectangle(0, 0, bitmap.Width, bitmap.Height);
-        Assert.True(CountNear(bitmap, full, background, tolerance: 10) >= 1_000,
-            "The CPU fallback background did not use the declared background family.");
-        Assert.True(CountNear(bitmap, full, panel, tolerance: 2) >= 5_000,
-            "The CPU fallback panels did not use rendering.fallbackStyle.panelBackground.");
-        Assert.True(CountNear(bitmap, full, text, tolerance: 2) >= 500,
-            "The CPU fallback body text did not use rendering.fallbackStyle.text.");
-        Assert.True(CountNear(bitmap, full, accent, tolerance: 2) >= 100,
-            "The CPU fallback accent did not use rendering.fallbackStyle.accent.");
-        Assert.True(CountNear(bitmap, full, warning, tolerance: 2) >= 100,
-            "The CPU fallback warning state did not use the theme valueWarn color.");
-        Assert.True(CountNear(bitmap, full, danger, tolerance: 2) >= 100,
-            "The CPU fallback critical state did not use the theme valueCrit color.");
-
-        Color borderProbe = bitmap.GetPixel(bitmap.Width / 2, 48);
-        bool borderFamily = fallback.Border switch
-        {
-            "#5EE2FF" => borderProbe.B > borderProbe.R * 1.8 &&
-                borderProbe.B > borderProbe.G * 1.5,
-            "#8A6538" => borderProbe.R > borderProbe.G * 1.2 &&
-                borderProbe.G > borderProbe.B * 1.2,
-            "#1A5E24" => borderProbe.G > borderProbe.R * 2.0 &&
-                borderProbe.G > borderProbe.B * 2.0,
-            _ => false
-        };
-        Assert.True(borderFamily, $"CPU fallback border family did not match {fallback.Border}: {borderProbe}.");
-    }
-
     private static bool IsBrass(Color color) =>
         color.R > 70 &&
         color.R > color.G * 1.15 &&
@@ -584,14 +499,6 @@ public sealed class FlagshipGpuRenderingTests : IDisposable
         }
 
         return count;
-    }
-
-    private static int CountNear(Bitmap bitmap, Rectangle bounds, Color expected, int tolerance)
-    {
-        return CountPixels(bitmap, bounds, color =>
-            Math.Abs(color.R - expected.R) <= tolerance &&
-            Math.Abs(color.G - expected.G) <= tolerance &&
-            Math.Abs(color.B - expected.B) <= tolerance);
     }
 
     private static double MeanLuminance(Bitmap bitmap, Rectangle bounds)

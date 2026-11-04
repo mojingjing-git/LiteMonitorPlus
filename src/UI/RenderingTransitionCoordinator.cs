@@ -172,7 +172,7 @@ namespace LiteMonitor
         /// <summary>
         /// 【合同 §8.4】是否允许拉起 GPU 呈现。
         /// <para>三个条件缺一不可：① 判别位命中由调用方另行判定；
-        /// ② <c>Phase == Stable</c>；③ <c>ExpectedRoute.IsGpu</c>；
+        /// ② <c>Phase == Stable</c>；③ <c>ExpectedRoute</c> 要求 GPU 呈现（占位态不得拉起）；
         /// ④ 无未终结的 <c>gpu_presentation_recovery_exhausted</c> 记录。</para>
         /// <para>★ 这一判定**取代**既有的"普通 Tick 自动拉起 GPU"口径（合同 §4.4 :188 / U11），
         /// 但**不改变** <c>src/UI/UIController.cs:951</c> 的期望路由口径（合同 D8）。</para>
@@ -746,7 +746,8 @@ namespace LiteMonitor
         private RenderingWindowSnapshot? _windowSnapshot;
 
         /// <summary>
-        /// U04 幂等判定：已处于稳定 legacy、上一次判定也是 legacy，且两次判定的路由结果**完全一致**。
+        /// U04 幂等判定：已处于稳定非 GPU 呈现（经典或占位）、上一次判定也是同一非 GPU 路由，
+        /// 且两次判定的路由结果**完全一致**。
         /// </summary>
         private bool IsIdempotentLegacyRepeat(RenderingRouteDecision computed)
         {
@@ -755,7 +756,7 @@ namespace LiteMonitor
                 return false;
             }
 
-            if (computed.IsGpu || _state.EffectiveRoute != RenderingRoute.Legacy)
+            if (computed.GpuPresentationRequested || _state.EffectiveRoute != RenderingRoute.Legacy)
             {
                 return false;
             }
@@ -794,8 +795,12 @@ namespace LiteMonitor
             _state = _state with { CleanupWarningCode = code };
         }
 
-        /// <summary>某个路由是否属于 GPU 路线（<c>Legacy</c> 之外的都是）。</summary>
-        private static bool IsGpuRoute(RenderingRoute route) => route != RenderingRoute.Legacy;
+        /// <summary>
+        /// 某个路由是否要求 GPU 呈现。★ GpuUnavailable（占位）**不是** GPU 呈现：
+        /// 宿主启动守卫、自动重试、场景发布都不得把占位态当作 GPU 路线。
+        /// </summary>
+        private static bool IsGpuRoute(RenderingRoute route) =>
+            route is RenderingRoute.GpuFixedInput or RenderingRoute.GpuLiveBackground;
     }
 
     /// <summary>
@@ -812,112 +817,4 @@ namespace LiteMonitor
         bool TopMost,
         bool ClickThrough,
         double Opacity);
-
-    /// <summary>
-    /// 【GPU T03 / 合同 §4.6 / GPU T05】legacy 回退样式的**派生**桥。
-    /// <para>★ 三条硬约束（合同 §4.6 / §9.6）：
-    /// ① 样式随主题走（读主题自身的 <c>rendering.fallbackStyle</c>），**不**建"主题文件名 → 样式"映射表；
-    /// ② **不修改**主题对象、**不修改** <c>ThemeManager.Current</c>、**不**写盘 ——
-    ///    回退值是一份**独立副本**；
-    /// ③ 非法值产生诊断并退回默认值，诊断**不**进主题校验的错误列表（合同 §5.3 规则 1）。</para>
-    /// <para>本类是 owner B 侧的**纯函数**（不碰 WinForms / Win32）⇒ 可被确定性单测覆盖。</para>
-    /// </summary>
-    internal static class LegacyFallbackStyleBridge
-    {
-        /// <summary>
-        /// 解析 legacy 回退样式（缺省 / 非法值都退回中性可读默认值）。
-        /// </summary>
-        /// <param name="configuration">主题的 <c>rendering</c> 配置（只读，不被修改）。</param>
-        /// <param name="diagnostics">非致命诊断（当前只含 <c>gpu_fallback_style_invalid</c>）。</param>
-        internal static LegacyFallbackStyle Resolve(
-            ThemeRenderingConfig? configuration,
-            out IReadOnlyList<string> diagnostics)
-        {
-            LegacyFallbackStyle style = LegacyFallbackStyleResolver.Resolve(configuration);
-            diagnostics = style.Diagnostics;
-            return style;
-        }
-
-        /// <summary>
-        /// 【LM-070 / R06】目标主题**本身**是不是 GPU 主题（判别式）。
-        /// <para>★ 判据只看主题自身的 <c>rendering.backend</c>：<c>theme.Rendering == null</c>
-        /// （原生 legacy 主题）或 <c>IsGpuRequested == false</c> ⇒ **不是** GPU 主题。</para>
-        /// <para>★ 用它区分两种"回到 legacy"的情形：
-        ///   <list type="bullet">
-        ///   <item>GPU 主题**被迫回退**（safe_mode / gpu_effects_opt_in_required / 运行期 GPU 故障）
-        ///     ⇒ <b>应当</b>套用 <c>rendering.fallbackStyle</c>；</item>
-        ///   <item><b>原生 legacy 主题</b> ⇒ <b>不得</b>套任何回退配色 ⇒ 直接用主题本身。</item>
-        ///   </list></para>
-        /// <para>★ 纯函数（不碰主题、不产生诊断）⇒ 可被确定性单测覆盖。</para>
-        /// </summary>
-        internal static bool IsGpuTheme(Theme? theme) =>
-            theme?.Rendering?.IsGpuRequested == true;
-
-        /// <summary>
-        /// 用回退样式生成一份**派生**主题副本（源主题**不被修改**）。
-        /// <para>★ 复制策略：逐个 public 可写属性做**浅拷贝**，只把 <c>Color</c> 换成派生副本 ——
-        /// 其余子配置按引用共享（与既有运行时副本口径一致：Layout 已经是缩放后的同一份）。</para>
-        /// <para>★ <c>Accent</c> 落点（**主审裁决 D-H**，见计划 §4.5.11）⇒
-        /// <see cref="ColorConfig"/> 没有 accent 色槽，裁决落点是
-        /// <see cref="ColorConfig.TextTitle"/>（标题 / 强调前景色）。
-        /// <para>★ **不得**占用 <c>ValueSafe/ValueWarn/ValueCrit</c>（告警语义色）与
-        /// <c>BarLow/BarMid/BarHigh</c>（进度条分段色）—— 合同 §4.6 明文要求
-        /// "保留告警语义和进度值"。</para>
-        /// <para>★ 也不占用 <c>TextGroup</c>：分组标题色与 <c>MutedText</c> 同源会塌陷层级。
-        /// 正文可读性对比度仍由 <c>TextPrimary</c> 承担（合同 §9.5 的对比度口径针对正文与次要文字）。</para>
-        /// <para>★【LM-071 / R07】运行期字体是**字段**（不是属性）⇒ 上面的"逐个 public 属性"浅拷贝
-        /// **拿不到**它们 ⇒ 派生主题的 5 个字体会退回 <c>SystemFonts.CaptionFont</c>
-        /// （字号 / 字体 / 粗体 / 高 DPI 缩放全丢）。这里显式**共享**源主题的同一批 <see cref="System.Drawing.Font"/>
-        /// 实例：<b>不新建</b>、<b>不 BuildFonts()</b>、<b>不 Scale()</b>（后两者会二次缩放，
-        /// 且纯 CLR 的协调器拿不到 dpi×user 系数）。
-        /// <b>释放责任仍在源主题</b>（<c>ThemeManager.Current</c>）—— 派生主题**不得**调用
-        /// <c>DisposeFonts()</c>，否则共享实例会被一起释放（悬垂引用）。</para>
-        /// </summary>
-        internal static Theme BuildDerivedTheme(Theme source, LegacyFallbackStyle style)
-        {
-            ArgumentNullException.ThrowIfNull(source);
-            ArgumentNullException.ThrowIfNull(style);
-
-            ColorConfig colors = DeriveConfig(source.Color);
-            colors.Background = style.Background;
-            colors.GroupBackground = style.PanelBackground;
-            colors.Border = style.Border;
-            colors.TextPrimary = style.Text;
-            colors.TextSecondary = style.MutedText;
-
-            // ★ 裁决 D-H：accent 落到标题前景色。
-            colors.TextTitle = style.Accent;
-
-            Theme derived = DeriveConfig(source);
-            derived.Color = colors;
-
-            // ★【LM-071】共享源主题的 5 个运行期字体字段（同一 Font 实例）。
-            derived.FontTitle = source.FontTitle;
-            derived.FontGroup = source.FontGroup;
-            derived.FontItem = source.FontItem;
-            derived.FontValue = source.FontValue;
-            derived.FontTaskbar = source.FontTaskbar;
-
-            return derived;
-        }
-
-        /// <summary>
-        /// 复制一个配置对象（逐个 public 可写属性）得到**派生副本**；源对象**不被修改**。
-        /// </summary>
-        internal static T DeriveConfig<T>(T source) where T : new()
-        {
-            ArgumentNullException.ThrowIfNull(source);
-
-            T copy = new();
-            foreach (System.Reflection.PropertyInfo property in typeof(T).GetProperties(
-                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
-            {
-                if (!property.CanRead) continue;
-                if (property.SetMethod == null || !property.SetMethod.IsPublic) continue;
-                property.SetValue(copy, property.GetValue(source));
-            }
-
-            return copy;
-        }
-    }
 }

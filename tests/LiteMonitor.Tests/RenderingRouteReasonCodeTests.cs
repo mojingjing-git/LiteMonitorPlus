@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Text.Json;
 using LiteMonitor.Rendering.Configuration;
+using LiteMonitor.Rendering.Contracts;
 using Xunit;
 
 namespace LiteMonitor.Tests
@@ -42,10 +43,32 @@ namespace LiteMonitor.Tests
         }
 
         [Fact]
-        public void InvalidConfigurationFallsBackToLegacyWithCode()
+        public void InvalidGpuConfigurationYieldsPlaceholderWithCode()
         {
-            // material 不在支持清单 ⇒ Validate 至少产出一条错误 ⇒ 整份主题不可用。
+            // material 不在支持清单 ⇒ Validate 至少产出一条错误 ⇒ GPU 主题占位（不派生经典外观）。
             var invalid = GpuConfig(material: "definitely_not_a_material");
+
+            var decision = RenderingRoutePolicy.Decide(new(
+                Configuration: invalid,
+                GpuEffectsEnabled: true,
+                LiveBackgroundEnabled: true,
+                WdaCapturePolicyAccepted: true,
+                SafeMode: false));
+
+            Assert.Equal(RenderingRoute.GpuUnavailable, decision.Route);
+            Assert.Equal("rendering_configuration_invalid", decision.FallbackCode);
+            Assert.False(decision.GpuPresentationRequested);
+        }
+
+        [Fact]
+        public void InvalidClassicRenderingKeepsLegacyRouteWithCode()
+        {
+            // 经典主题（backend=legacy）配置非法 ⇒ 仍走 legacy 渲染 + 诊断码。
+            var invalid = new ThemeRenderingConfig
+            {
+                Backend = ThemeRenderingConfig.LegacyBackend,
+                Material = "definitely_not_a_material"
+            };
 
             var decision = RenderingRoutePolicy.Decide(new(
                 Configuration: invalid,
@@ -70,8 +93,9 @@ namespace LiteMonitor.Tests
                 WdaCapturePolicyAccepted: wdaAccepted,
                 SafeMode: true));
 
-            Assert.Equal(RenderingRoute.Legacy, decision.Route);
+            Assert.Equal(RenderingRoute.GpuUnavailable, decision.Route);
             Assert.Equal("safe_mode", decision.FallbackCode);
+            Assert.False(decision.GpuPresentationRequested);
         }
 
         [Fact]
@@ -84,8 +108,9 @@ namespace LiteMonitor.Tests
                 WdaCapturePolicyAccepted: true,
                 SafeMode: false));
 
-            Assert.Equal(RenderingRoute.Legacy, decision.Route);
+            Assert.Equal(RenderingRoute.GpuUnavailable, decision.Route);
             Assert.Equal("gpu_effects_opt_in_required", decision.FallbackCode);
+            Assert.False(decision.GpuPresentationRequested);
         }
 
         [Fact]
@@ -146,6 +171,13 @@ namespace LiteMonitor.Tests
                 WdaCapturePolicyAccepted: true,
                 SafeMode: false));
 
+            MaterialKind expectedMaterial = material == ThemeRenderingConfig.LiquidGlassMaterial
+                ? MaterialKind.LiquidGlass : MaterialKind.CyberPunk;
+            Assert.Equal(expectedMaterial, decision.EffectiveMaterial);
+            MaterialRuntimeSettings actual = MaterialRuntimeSettings.Create(configuration, decision.EffectiveMaterial);
+            MaterialRuntimeSettings expected = MaterialRuntimeSettings.Create(configuration, expectedMaterial);
+            Assert.Equal(expected.Refraction, actual.Refraction);
+            Assert.Equal(expected.CornerRadius, actual.CornerRadius);
             Assert.Equal(RenderingRoute.GpuFixedInput, decision.Route);
             Assert.False(decision.CaptureRequested);
             Assert.Null(decision.FallbackCode);

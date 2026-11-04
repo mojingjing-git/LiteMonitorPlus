@@ -256,7 +256,6 @@ namespace LiteMonitor.Tests
             Assert.True(File.Exists(png));
             Assert.True(new FileInfo(png).Length > 0);
             Assert.Equal(ThemeExportImageRoute.Classic, result.Route);
-            Assert.False(result.IsFallback);
             Assert.Equal(Sha256(File.ReadAllBytes(png)), result.Sha256);
 
             using var bitmap = new Bitmap(png);
@@ -291,16 +290,15 @@ namespace LiteMonitor.Tests
 
             Assert.False(result.Success);
             Assert.NotEqual(ThemeExportImageRoute.Gpu, result.Route);
-            Assert.False(result.IsFallback);
             Assert.False(string.IsNullOrWhiteSpace(result.Error));
         }
 
         /// <summary>
-        /// GPU 主题：GPU 真能用 ⇒ 路线必须是 Gpu；GPU 不可用 ⇒ 明确失败或标记为回退。
-        /// 任何情况下都不得"把经典图标成 GPU"。
+        /// GPU 主题：GPU 真能用 ⇒ 路线必须是 Gpu；GPU 不可用 ⇒ 明确失败且不产图。
+        /// 任何情况下都不得"把经典图标成 GPU"，也不再产出兼容外观回退图。
         /// </summary>
         [Fact]
-        public void GPU主题_可用则路线为Gpu_不可用则失败或标记回退()
+        public void GPU主题_可用则路线为Gpu_不可用则失败不产图()
         {
             ThemeDocumentSession session = OpenSession("赛博GPU", GpuJson);
             string strictPath = Path.Combine(_outDir, "gpu-strict.png");
@@ -316,13 +314,11 @@ namespace LiteMonitor.Tests
                 // GPU 真的可用：两条偏好都必须走 GPU 路线，且有真实文件
                 Console.WriteLine("[TE07] GPU 路线实际结果：可用（Route=Gpu，文件 " + strictPath + "）");
                 Assert.Equal(ThemeExportImageRoute.Gpu, strict.Route);
-                Assert.False(strict.IsFallback);
                 Assert.True(File.Exists(strictPath));
                 Assert.True(new FileInfo(strictPath).Length > 0);
 
                 Assert.True(auto.Success, auto.Error);
                 Assert.Equal(ThemeExportImageRoute.Gpu, auto.Route);
-                Assert.False(auto.IsFallback);
                 Assert.True(File.Exists(autoPath));
                 Assert.True(new FileInfo(autoPath).Length > 0);
             }
@@ -333,12 +329,9 @@ namespace LiteMonitor.Tests
                 Assert.NotEqual(ThemeExportImageRoute.Gpu, strict.Route);
                 Assert.False(string.IsNullOrWhiteSpace(strict.Error));
 
-                // 自动路线必须明确回退（而不是把经典图标成 GPU）
-                Assert.True(auto.Success, auto.Error);
-                Assert.Equal(ThemeExportImageRoute.Fallback, auto.Route);
-                Assert.True(auto.IsFallback);
-                Assert.True(File.Exists(autoPath));
-                Assert.True(new FileInfo(autoPath).Length > 0);
+                // 自动路线同样明确失败：不产出冒充图，也不留半成品文件
+                Assert.False(auto.Success);
+                Assert.False(File.Exists(autoPath));
                 Assert.Contains(auto.Diagnostics, d => d.Contains("GPU"));
             }
         }

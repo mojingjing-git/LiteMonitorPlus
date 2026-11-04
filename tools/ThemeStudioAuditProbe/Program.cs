@@ -87,16 +87,7 @@ internal static class AuditProbe
                 Rendering = new ThemeRenderingConfig
                 {
                     Backend = "gpu",
-                    Material = "cyber_punk",
-                    FallbackStyle = new ThemeFallbackStyle
-                    {
-                        Background = "#AABBCC",
-                        PanelBackground = "#BBCCDD",
-                        Border = "#778899",
-                        Text = "#111111",
-                        MutedText = "#333333",
-                        Accent = "#FF0000"
-                    }
+                    Material = "cyber_punk"
                 }
             };
             theme.BuildFonts();
@@ -412,10 +403,8 @@ internal static class AuditProbe
         int fallbackPixels = 0;
         int mainPixels = 0;
         int sampled = 0;
-        string fallbackBackgroundText =
-            session.Draft.Rendering?.FallbackStyle?.Background ??
-            LegacyFallbackStyleResolver.DefaultBackground;
-        Color fallback = ParseRgb(fallbackBackgroundText);
+        // 方案二：GPU 主题不再有经典着装，经典图判据改用占位中性底色。
+        Color fallback = ParseRgb(LegacyFallbackStyleResolver.DefaultBackground);
         Color main = ParseRgb(session.Draft.Color.Background);
         for (int y = 8; y < image.Height - 20; y += 4)
         {

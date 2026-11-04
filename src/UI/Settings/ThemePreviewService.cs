@@ -50,12 +50,35 @@ namespace LiteMonitor.src.UI.SettingsPage
                 "LiteMonitor++",
                 "theme-previews");
 
-        /// <summary>快照缓存文件路径（key = themeId + sha256 前 12 位，版本变更自动失效）。</summary>
+        /// <summary>快照缓存格式版本：渲染语义变化（如方案二移除兼容图）时递增，旧产物整体失效。</summary>
+        public const string CacheFormatVersion = "v2";
+
+        /// <summary>快照缓存文件路径（key = 版本 + themeId + sha256 前 12 位，版本变更自动失效）。</summary>
         public static string CachePath(string themeId, string sha256)
         {
             string key = (sha256 ?? "").Trim().ToLowerInvariant();
             if (key.Length > 12) key = key[..12];
-            return Path.Combine(CacheDir, $"{themeId}-{key}.png");
+            return Path.Combine(CacheDir, $"{CacheFormatVersion}-{SanitizeId(themeId)}-{key}.png");
+        }
+
+        /// <summary>
+        /// 缓存文件名消毒：themeId 来自远端索引，必须去掉路径分隔与非法字符
+        /// （只取文件名部分并替换非法字符），否则可越出缓存目录覆盖任意可写文件。
+        /// </summary>
+        private static string SanitizeId(string? themeId)
+        {
+            string leaf = Path.GetFileNameWithoutExtension((themeId ?? "").Trim());
+            if (string.IsNullOrEmpty(leaf)) return "unknown";
+
+            char[] invalid = Path.GetInvalidFileNameChars();
+            var builder = new System.Text.StringBuilder(leaf.Length);
+            foreach (char c in leaf)
+            {
+                builder.Append(Array.IndexOf(invalid, c) >= 0 ? '_' : c);
+            }
+
+            string safe = builder.ToString();
+            return safe.Length == 0 ? "unknown" : safe;
         }
 
         /// <summary>
@@ -184,6 +207,10 @@ namespace LiteMonitor.src.UI.SettingsPage
             return tcs.Task;
         }
 
+        /// <summary>测试接缝：直接驱动载荷渲染（不经过下载），验证占位与缓存语义。</summary>
+        internal static string? RenderFromPayloadForTesting(MarketThemeEntry entry, byte[] payload, string pngPath) =>
+            RenderFromPayload(entry, payload, pngPath);
+
         private static string? RenderFromPayload(MarketThemeEntry entry, byte[] payload, string pngPath)
         {
             Theme? theme;
@@ -197,21 +224,28 @@ namespace LiteMonitor.src.UI.SettingsPage
             }
             if (theme == null) return null;
 
-            // GPU 判据与渲染器同源（F16）：rendering.backend == gpu 且 Validate 全绿才走 GPU 快照；
-            // 缺 rendering 块 = 纯 legacy 主题（12 个内置 legacy 主题均如此），直接走 legacy 快照
-            var errors = theme.Rendering?.Validate() ?? (IReadOnlyList<string>)Array.Empty<string>();
-            bool isGpu = theme.Rendering != null
-                         && string.Equals(theme.Rendering.Backend, ThemeRenderingConfig.GpuBackend, StringComparison.OrdinalIgnoreCase)
-                         && errors.Count == 0;
+            // 类型判定与渲染器同源：有 rendering 块且 backend == gpu 即 GPU 主题。
+            // 类型判定与导出/菜单同源：声明 GPU 就是 GPU 主题，校验失败也不改类型。
+            bool isGpu = ThemeKindClassifier.FromTheme(theme) == Rendering.Configuration.ThemeKind.Gpu;
 
-            if (isGpu && !Program.SafeMode && TryRenderGpuSnapshot(theme, pngPath))
+            if (isGpu)
             {
-                TrimCache();
-                return pngPath;
+                // GPU 主题但 rendering 段非法 ⇒ 同样只给占位卡，不产出 legacy 示意帧。
+                if (theme.Rendering?.Validate().Count > 0) return null;
+                // GPU 主题只有 GPU 快照：本机不可用（探测失败/安全模式）⇒ null = 占位卡，
+                // 不落缓存、不产出 legacy 示意帧（方案二）。
+                if (Program.SafeMode) return null;
+                var probe = Rendering.Gpu.Device.GpuCapabilityProbe.Probe();
+                if (probe.Availability != Rendering.Gpu.Device.GpuAvailability.Available) return null;
+                if (TryRenderGpuSnapshot(theme, pngPath))
+                {
+                    TrimCache();
+                    return pngPath;
+                }
+                return null;
             }
 
-            // 回退（D5）：legacy 示意帧；GPU 主题补"需要 DirectX 11"标注
-            if (TryRenderLegacySnapshot(theme, pngPath, needDxNotice: isGpu))
+            if (TryRenderLegacySnapshot(theme, pngPath, needDxNotice: false))
             {
                 TrimCache();
                 return pngPath;

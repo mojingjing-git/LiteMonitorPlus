@@ -22,18 +22,6 @@
       "targetFps": 30,
       "stateTransitionMs": 180,
       "motionEnabled": true
-    },
-    "fallback": {
-      "backend": "legacy",
-      "material": "legacy"
-    },
-    "fallbackStyle": {
-      "background": "#070A18",
-      "panelBackground": "#121836",
-      "border": "#5EE2FF",
-      "text": "#F3F6FD",
-      "mutedText": "#9CAFD8",
-      "accent": "#00FFA3"
     }
   },
   "layout": {

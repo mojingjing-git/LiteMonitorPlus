@@ -199,6 +199,32 @@ public sealed class ApplicationHardwareRuntimeTests
         Assert.Contains("GpuRegistry.ReplaceAll(index > 0 ? gpuInfo : null)", catalogCode, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SessionTransitionOnlyClearsHostOwnedGpuNames(bool hostMode)
+    {
+        var names = Enumerable.Range(0, GpuKey.MaxGpuCount)
+            .Select(i => new GpuInfo { ShortName = GpuRegistry.GetShortName(i), FullName = GpuRegistry.GetFullName(i) }).ToArray();
+        var client = new RecordingHardwareClient(Snapshot());
+        using var runtime = ApplicationHardwareRuntime.CreateForTests(new Settings(), hostMode,
+            () => new E01FakeCollector(), () => client);
+        try
+        {
+            var controller = (UIController)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(UIController));
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            typeof(UIController).GetField("_hardwareRuntime", flags)!.SetValue(controller, runtime);
+            typeof(UIController).GetField("_alertRuntime", flags)!.SetValue(controller, new LiteMonitor.src.Core.Alerts.AlertRuntime());
+            GpuRegistry.Set(0, "3080 Ti", "NVIDIA GeForce RTX 3080 Ti");
+            typeof(UIController).GetMethod("ApplySnapshotSession", flags)!.Invoke(controller, [Snapshot()]);
+            Assert.Equal(hostMode ? "" : "3080 Ti", GpuRegistry.GetShortName(0));
+            GpuRegistry.Set(0, "Current", "Current device");
+            typeof(UIController).GetMethod("ApplySnapshotSession", flags)!.Invoke(controller, [Snapshot()]);
+            Assert.Equal("Current", GpuRegistry.GetShortName(0));
+        }
+        finally { GpuRegistry.ReplaceAll(names); }
+    }
+
     private static int CountOccurrences(string text, string value)
     {
         int count = 0;

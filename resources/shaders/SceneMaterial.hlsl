@@ -206,14 +206,14 @@ void GlassGroupSeparator(float4 rect, float2 pixel, inout float3 color)
         return;
     }
 
-    bool inHeader = pixel.x >= rect.x + 1.0 && pixel.x <= rect.x + rect.z - 1.0 &&
-        pixel.y >= rect.y + 1.0 && pixel.y <= rect.y + 27.0 * state.z;
-    float headerTint = inHeader ? 0.020 : 0.0;
-    float separator = 1.0 - smoothstep(
-        0.0,
-        1.0,
-        abs(pixel.y - (rect.y + 28.0 * state.z)));
-    color += float3(0.66, 0.84, 0.93) * (headerTint + separator * 0.055);
+    // Group titles live above the card (legacy semantics): keep only one hairline
+    // along the top edge, inset by the corner radius so it cannot cross the rim.
+    float inset = min(theme1.x, rect.z * 0.5);
+    bool insideSpan = pixel.x >= rect.x + inset && pixel.x <= rect.x + rect.z - inset;
+    float separator = insideSpan
+        ? 1.0 - smoothstep(0.0, 1.0, abs(pixel.y - (rect.y + 1.0 * state.z)))
+        : 0.0;
+    color += float3(0.66, 0.84, 0.93) * separator * 0.055;
 }
 
 float4 CyberRoot(float2 pixel, float3 color)
@@ -270,13 +270,6 @@ void CyberGroupFrame(float4 rect, float2 pixel, float time, inout float3 color)
     color += theme2.rgb * bevel * 0.10;
     color += theme3.rgb * edge * 0.17 * saturate(theme4.y);
     color += theme3.rgb * scanLine * bevel * 0.022 * saturate(theme4.x);
-
-    float headerBand = 1.0 - smoothstep(
-        0.0,
-        1.1,
-        abs(pixel.y - rect.y - 11.0 * state.z));
-    float segment = step(0.30, frac((pixel.x - rect.x) / 44.0));
-    color += theme3.rgb * headerBand * segment * 0.16;
 
     float2 cornerDistance = abs(abs(local) - (halfSize - float2(6.0, 6.0)));
     float rivet = 1.0 - smoothstep(0.5, 2.2, length(cornerDistance));
@@ -400,17 +393,12 @@ void NebulaGroup(float4 rect, float2 pixel, float time, inout float3 color)
     float inside = 1.0 - smoothstep(-1.0, 1.0, distanceField);
     float rim = exp(-abs(distanceField + 0.7) / 1.25);
     float innerGlow = exp(-abs(distanceField + 5.0) / 8.0) * step(0.0, -distanceField);
-    float header = 1.0 - smoothstep(
-        0.0,
-        1.2,
-        abs(pixel.y - rect.y - 12.0 * state.z));
     float noise = ValueNoise(pixel * 0.12 + time * 0.015);
     float3 violet = lerp(palettePanel.rgb, paletteBorder.rgb, 0.28);
     float3 panel = lerp(paletteBase.rgb, palettePanel.rgb, 0.55 + noise * 0.14);
     color = lerp(color, panel, inside * saturate(0.72 + palettePanel.a * 0.18));
     color += paletteBorder.rgb * rim * 0.34;
     color += violet * innerGlow * 0.09;
-    color += paletteAccent.rgb * header * inside * 0.10;
     color += paletteAccent.rgb * pow(noise, 4.0) * inside * 0.075;
 }
 
@@ -489,19 +477,21 @@ void NixieGroup(float4 rect, float2 pixel, float time, inout float3 color)
     float inside = step(0.0, insideDistance);
     float edge = exp(-abs(insideDistance + 0.8) / 1.55);
     float inner = exp(-abs(insideDistance + 4.5) / 6.5) * step(0.0, -insideDistance);
-    float header = 1.0 - smoothstep(
-        0.0,
-        1.0,
-        abs(pixel.y - rect.y - 11.0 * state.z));
     float brush = 0.5 + 0.5 * sin(
         pixel.y * 0.82 + sin(pixel.x * 0.027) * 1.7);
     float grain = Hash21(floor(pixel * 0.83 + time * 0.004)) - 0.5;
+    // 规范要求每卡至少三条横向黄铜带：这条留在顶部内边距内（行内容自 +8 开始），
+    // 既不压文字，也不与卡顶 rim 合并成一条。
+    float header = 1.0 - smoothstep(
+        0.0,
+        1.0,
+        abs(pixel.y - rect.y - 4.0 * state.z));
     float3 panel = lerp(paletteBase.rgb * 0.78, palettePanel.rgb * 0.62, 0.54);
     panel *= 0.91 + brush * 0.08 + grain * 0.012;
     color = lerp(color, panel, inside * 0.88);
     color += paletteBorder.rgb * edge * 0.33;
     color += paletteAccent.rgb * inner * 0.055;
-    color += paletteAccent.rgb * header * inside * 0.08;
+    color += paletteAccent.rgb * header * inside * 0.45;
     float2 leftTop = rect.xy + float2(7.0, 7.0) * state.z;
     float2 rightTop = rect.xy + float2(rect.z - 7.0 * state.z, 7.0 * state.z);
     float2 leftBottom = rect.xy + float2(7.0 * state.z, rect.w - 7.0 * state.z);
@@ -579,12 +569,6 @@ void CrtGroup(float4 rect, float2 pixel, float time, inout float3 color)
     screen *= scanline;
     color = lerp(color, screen, inside * 0.92);
     color += paletteAccent.rgb * rim * 0.30;
-    float header = 1.0 - smoothstep(
-        0.0,
-        1.0,
-        abs(pixel.y - rect.y - 11.0 * state.z));
-    float tickMask = step(0.62, frac((pixel.x - rect.x) / 19.0));
-    color += paletteAccent.rgb * header * tickMask * inside * 0.075;
     float sweepY = rect.y + frac(time * 0.17) * rect.w;
     float sweep = exp(-abs(pixel.y - sweepY) * 0.34) * inside;
     color += paletteAccent.rgb * sweep * 0.018;

@@ -51,21 +51,18 @@ namespace LiteMonitor.Tests
                     int devicesBefore = preview.DeviceCreationCount;
                     Assert.True(devicesBefore >= 1, "GPU 设备创建次数应至少为 1。");
 
-                    // 真实目标下拉：先切兼容外观（GPU 预览应隐藏），再切回主效果；
-                    // 只有回到主效果后才要求继续出帧。不能把“切到兼容外观后 GPU 停帧”误判为失败。
+                    // 目标选择器已按主题类型锁定（GPU 主题只有"主效果"一项），
+                    // 这里改为反复重放同一锁定目标的预览刷新：GPU 预览必须保持激活并持续出帧，
+                    // 且不得重复创建设备（锁定入口不产生兼容外观视图，也就没有停帧窗口）。
                     for (int i = 0; i < 3; i++)
                     {
-                        form.TargetComboForTesting.SelectedIndex = 1;
-                        Application.DoEvents();
-                        Thread.Sleep(50);
-
                         int before = preview.PresentedFrameCount;
-                        form.TargetComboForTesting.SelectedIndex = 0;
+                        form.RefreshPreviewForTesting();
                         Application.DoEvents();
                         Assert.True(WaitForGpuActive(preview, TimeSpan.FromSeconds(5)),
-                            $"第 {i + 1} 次切回主效果后 GPU 预览未恢复：{form.PreviewErrorForTesting ?? preview.GpuPreviewError}");
+                            $"第 {i + 1} 次重放锁定目标后 GPU 预览未保持：{form.PreviewErrorForTesting ?? preview.GpuPreviewError}");
                         int after = WaitForFrames(preview, before + 1, TimeSpan.FromSeconds(10));
-                        Assert.True(after > before, $"第 {i + 1} 次切回主效果后没有新帧。");
+                        Assert.True(after > before, $"第 {i + 1} 次重放锁定目标后没有新帧。");
                     }
 
                     form.Hide();
@@ -186,22 +183,10 @@ namespace LiteMonitor.Tests
                         invalid.Color.Background,
                         committedAfterInvalid.Color.Background);
 
-                    Theme expectedGdiFallback =
-                        LegacyFallbackStyleResolver.BuildDerivedTheme(invalid);
-                    Theme actualGdiFallback =
-                        preview.GdiRenderedThemeForTesting ??
-                        throw new InvalidOperationException(
-                            "GDI rendered theme was not observable.");
-                    Assert.Equal(
-                        ThemeEditHistory.Signature(expectedGdiFallback),
-                        ThemeEditHistory.Signature(actualGdiFallback));
-                    Assert.Equal(expectedGdiFallback.Name, actualGdiFallback.Name);
-                    Assert.Equal(
-                        expectedGdiFallback.Color.Background,
-                        preview.RenderedTheme!.Color.Background);
-                    Assert.NotEqual(
-                        invalid.Color.Background,
-                        preview.RenderedTheme!.Color.Background);
+                    // 方案二：无效 GPU 主题不再派生经典着装，预览显示占位并保留
+                    // GPU 已提交主题（上面已断言），且不产出新帧（下面断言帧数不变）。
+                    Assert.NotNull(preview.GpuPlaceholderReason);
+                    Assert.False(preview.IsGpuPreviewActive);
 
                     int failureFrames = preview.PresentedFrameCount;
                     Pump(750);

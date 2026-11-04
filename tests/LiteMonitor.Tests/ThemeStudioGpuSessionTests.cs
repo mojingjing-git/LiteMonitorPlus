@@ -11,7 +11,11 @@ using Xunit;
 
 namespace LiteMonitor.Tests
 {
-    public class ThemeStudioGpuSessionAndFallbackTests
+    /// <summary>
+    /// 主题工作室 GPU 会话回归（N02/N04）：
+    /// 编辑目标按主题类型锁定（经典 → Classic，GPU → GpuMain），不提供派生兼容外观视图。
+    /// </summary>
+    public class ThemeStudioGpuSessionTests
     {
         private static void RunSta(Action action)
         {
@@ -52,68 +56,11 @@ namespace LiteMonitor.Tests
                 Rendering = isGpu ? new ThemeRenderingConfig
                 {
                     Backend = ThemeRenderingConfig.GpuBackend,
-                    Material = material,
-                    FallbackStyle = new ThemeFallbackStyle
-                    {
-                        Background = "#010203",
-                        PanelBackground = "#040506",
-                        Border = "#070809",
-                        Text = "#0A0B0C",
-                        MutedText = "#0D0E0F",
-                        Accent = "#112233"
-                    }
+                    Material = material
                 } : null
             };
             theme.BuildFonts();
             return theme;
-        }
-
-        [Fact]
-        public void N03_BuildDerivedTheme_生成独立副本且不修改源主题()
-        {
-            Theme source = CreateTestTheme(isGpu: true);
-            string originalBg = source.Color.Background;
-            string originalGroupBg = source.Color.GroupBackground;
-
-            Theme derived = LegacyFallbackStyleResolver.BuildDerivedTheme(source);
-
-            // 源主题未被修改
-            Assert.Equal(originalBg, source.Color.Background);
-            Assert.Equal(originalGroupBg, source.Color.GroupBackground);
-
-            // 派生副本与源主题不是同一个引用
-            Assert.NotSame(source, derived);
-            Assert.NotSame(source.Color, derived.Color);
-
-            // 派生配色落入正确槽位
-            Assert.Equal("#010203", derived.Color.Background);
-            Assert.Equal("#040506", derived.Color.GroupBackground);
-            Assert.Equal("#070809", derived.Color.Border);
-            Assert.Equal("#0A0B0C", derived.Color.TextPrimary);
-            Assert.Equal("#0D0E0F", derived.Color.TextSecondary);
-            Assert.Equal("#112233", derived.Color.TextTitle); // accent -> textTitle
-        }
-
-        [Fact]
-        public void N03_BuildDerivedTheme_共享字体实例且不二次调用BuildFonts()
-        {
-            Theme source = CreateTestTheme(isGpu: true);
-            Font titleFont = source.FontTitle;
-            Font groupFont = source.FontGroup;
-            Font itemFont = source.FontItem;
-            Font valueFont = source.FontValue;
-            Font taskbarFont = source.FontTaskbar;
-
-            Assert.NotNull(titleFont);
-
-            Theme derived = LegacyFallbackStyleResolver.BuildDerivedTheme(source);
-
-            // 字体实例严格引用共享
-            Assert.Same(titleFont, derived.FontTitle);
-            Assert.Same(groupFont, derived.FontGroup);
-            Assert.Same(itemFont, derived.FontItem);
-            Assert.Same(valueFont, derived.FontValue);
-            Assert.Same(taskbarFont, derived.FontTaskbar);
         }
 
         [Fact]
@@ -130,7 +77,7 @@ namespace LiteMonitor.Tests
         }
 
         [Fact]
-        public void N02_N03_ThemePreviewControl_接入兼容外观与主效果()
+        public void N02_ThemePreviewControl_两锁定入口_经典走GDI绘制_GPU不派生()
         {
             RunSta(() =>
             {
@@ -140,21 +87,27 @@ namespace LiteMonitor.Tests
                 control.Size = new Size(300, 400);
                 form.Show();
 
+                // 1. GPU 主题锁定主效果入口：只有两种合法落点 —— GPU 预览活跃（宿主机
+                //    有 GPU）或占位（本机不可用，GpuPlaceholderReason 非空）。
+                //    绝不允许第三态"画了 GDI 派生兼容外观"。
                 Theme theme = CreateTestTheme(isGpu: true);
-
-                // 1. 设置兼容外观：GPU 预览应被隐藏，画面走 GDI+ 派生绘制
-                control.SetTheme(theme, ThemeEditTarget.GpuFallback);
-                Assert.False(control.IsGpuPreviewActive);
+                control.SetTheme(theme, ThemeEditTarget.GpuMain);
+                Assert.Equal(ThemeEditTarget.GpuMain, control.RenderedTarget);
+                Assert.True(
+                    control.IsGpuPreviewActive || control.GpuPlaceholderReason is not null,
+                    "GPU 主题主效果入口必须落在 GPU 预览或占位，实际走了 GDI 派生绘制。");
 
                 // 2. 诊断穿透属性存在且可读
                 Assert.True(control.DeviceCreationCount >= 0);
                 Assert.True(control.SessionUpdateCount >= 0);
                 Assert.True(control.CurrentGeneration >= 0);
 
-                // 3. 经典模式
+                // 3. 经典模式：Classic 锁定入口，画布走 GDI 绘制（不进 GPU 预览）。
                 Theme classicTheme = CreateTestTheme(isGpu: false);
                 control.SetTheme(classicTheme, ThemeEditTarget.Classic);
                 Assert.False(control.IsGpuPreviewActive);
+                Assert.Equal(ThemeEditTarget.Classic, control.RenderedTarget);
+                Assert.Same(classicTheme, control.RenderedTheme);
 
                 form.Close();
             });

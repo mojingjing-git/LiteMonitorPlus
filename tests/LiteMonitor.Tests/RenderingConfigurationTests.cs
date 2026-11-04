@@ -112,8 +112,9 @@ public sealed class RenderingConfigurationTests
             WdaCapturePolicyAccepted: true,
             SafeMode: false));
 
-        Assert.Equal(RenderingRoute.Legacy, decision.Route);
+        Assert.Equal(RenderingRoute.GpuUnavailable, decision.Route);
         Assert.Equal("gpu_effects_opt_in_required", decision.FallbackCode);
+        Assert.False(decision.GpuPresentationRequested);
     }
 
     [Fact]
@@ -184,9 +185,9 @@ public sealed class RenderingConfigurationTests
             WdaCapturePolicyAccepted: true,
             SafeMode: false));
 
-        Assert.Equal(RenderingRoute.Legacy, safeMode.Route);
+        Assert.Equal(RenderingRoute.GpuUnavailable, safeMode.Route);
         Assert.Equal("safe_mode", safeMode.FallbackCode);
-        Assert.Equal(RenderingRoute.Legacy, invalidConfiguration.Route);
+        Assert.Equal(RenderingRoute.GpuUnavailable, invalidConfiguration.Route);
         Assert.Equal("rendering_configuration_invalid", invalidConfiguration.FallbackCode);
         Assert.NotEmpty(invalidConfiguration.Errors);
     }

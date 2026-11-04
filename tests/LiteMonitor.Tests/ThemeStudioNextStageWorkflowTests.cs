@@ -51,9 +51,7 @@ namespace LiteMonitor.Tests
                 "backend": "gpu",
                 "material": "cyber_punk",
                 "parameters": { "liveBackground": false, "primaryCut": 14, "secondaryCut": 9, "outlineWidth": 1, "glow": 12, "ambientRatio": 0.12, "panelOpacity": 0.965 },
-                "motion": { "targetFps": 30, "stateTransitionMs": 140, "scannerPeriodMs": 2800, "motionEnabled": true },
-                "fallback": { "backend": "legacy", "material": "legacy" },
-                "fallbackStyle": { "background": "#0A1017", "panelBackground": "#121B24", "border": "#345064", "text": "#E8F7FA", "mutedText": "#91A7B2", "accent": "#48E6F2" }
+                "motion": { "targetFps": 30, "stateTransitionMs": 140, "scannerPeriodMs": 2800, "motionEnabled": true }
               },
               "layout": { "rowHeight": 40, "padding": 12 },
               "font": { "family": "Microsoft YaHei UI", "value": 14.0 },
@@ -65,7 +63,7 @@ namespace LiteMonitor.Tests
         }
 
         [Fact]
-        public void N03_兼容外观切换_状态区显示真实同源且消除待开发文案()
+        public void N03_编辑目标锁定主效果_状态区显示真实同源且消除待开发文案()
         {
             RunSta(() =>
             {
@@ -79,16 +77,9 @@ namespace LiteMonitor.Tests
                     using var form = new ThemeStudioForm();
                     form.OpenThemeForTesting(themeName);
 
-                    // 1. 默认主效果
-                    Assert.Contains("GPU", form.RouteStatusTextForTesting);
-
-                    // 2. 切换到兼容外观
-                    form.SelectTargetForTesting(ThemeEditTarget.GpuFallback);
-
-                    // 断言：必须显示“兼容外观 · 常规绘制（生产同源）”
-                    Assert.Equal("预览路线：兼容外观 · 常规绘制（生产同源）", form.RouteStatusTextForTesting);
-
-                    // 断言：旧的过渡文案绝对不能再出现
+                    // GPU 主题锁定主效果入口：预览走 GPU 场景（同源）或占位（本机不可用），
+                    // 状态区不再提供"兼容外观"切换文案，旧的过渡文案绝对不能再出现。
+                    Assert.StartsWith("预览路线：GPU", form.RouteStatusTextForTesting);
                     Assert.DoesNotContain("画布仍为主效果", form.RouteStatusTextForTesting);
                     Assert.DoesNotContain("回退预览待 TE04", form.RouteStatusTextForTesting);
                     Assert.DoesNotContain("待 TE04", form.RouteStatusTextForTesting);
@@ -148,23 +139,22 @@ namespace LiteMonitor.Tests
                     using var form = new ThemeStudioForm();
                     form.OpenThemeForTesting(themeName);
 
-                    // 1. 切换到兼容外观，测试回退样式角色映射
-                    form.SelectTargetForTesting(ThemeEditTarget.GpuFallback);
+                    // 1. GPU 主题锁定主效果目标：PanelBackground → rendering.parameters.panelOpacity。
+                    bool focusedPanel = form.SelectPropertyByRole(ThemePropertyCatalog.SemanticElementRole.PanelBackground);
+                    Assert.True(focusedPanel, "PanelBackground 角色应聚焦到 rendering.parameters.panelOpacity");
+                    Assert.Contains("rendering.parameters.panelOpacity", form.SavedStatusTextForTesting);
 
-                    bool focusedAccent = form.SelectPropertyByRole(ThemePropertyCatalog.SemanticElementRole.Title);
-                    Assert.True(focusedAccent, "Title 角色应聚焦到 rendering.fallbackStyle.accent");
-                    Assert.Contains("rendering.fallbackStyle.accent", form.SavedStatusTextForTesting);
+                    // 2. GPU 主效果的进度条颜色由材质着色器决定：诚实告知无可编辑字段，
+                    //    绝不指到虚构路径（fallbackStyle 六槽已删除）。
+                    bool focusedBar = form.SelectPropertyByRole(ThemePropertyCatalog.SemanticElementRole.ProgressBar);
+                    Assert.False(focusedBar, "GPU 主效果下 ProgressBar 角色没有可编辑字段，必须诚实返回 false");
 
-                    bool focusedText = form.SelectPropertyByRole(ThemePropertyCatalog.SemanticElementRole.ItemValue);
-                    Assert.True(focusedText, "ItemValue 角色应聚焦到 rendering.fallbackStyle.text");
-                    Assert.Contains("rendering.fallbackStyle.text", form.SavedStatusTextForTesting);
-
-                    // 2. 纯函数映射断言（覆盖经典与兼容外观）
+                    // 3. 纯函数映射断言（覆盖经典与 GPU 两个锁定入口）
                     string classicBg = ThemePropertyCatalog.ResolvePropertyPath(ThemePropertyCatalog.SemanticElementRole.PanelBackground, ThemeEditTarget.Classic);
                     Assert.Equal("color.background", classicBg);
 
-                    string fallbackBg = ThemePropertyCatalog.ResolvePropertyPath(ThemePropertyCatalog.SemanticElementRole.PanelBackground, ThemeEditTarget.GpuFallback);
-                    Assert.Equal("rendering.fallbackStyle.background", fallbackBg);
+                    string gpuBar = ThemePropertyCatalog.ResolvePropertyPath(ThemePropertyCatalog.SemanticElementRole.ProgressBar, ThemeEditTarget.GpuMain);
+                    Assert.Equal(string.Empty, gpuBar);
                 }
                 finally
                 {
@@ -291,19 +281,41 @@ namespace LiteMonitor.Tests
                     string content = File.ReadAllText(jsonOut);
                     Assert.Contains(themeName, content);
 
-                    // 2. 导出效果图
+                    // 2. 导出效果图：GPU 路线诚实语义 —— 本机 GPU 可用时产出真实 GPU 图；
+                    //    不可用时导出失败且不落文件（没有"兼容外观回退图"可降级）。
+                    bool gpuAvailable =
+                        LiteMonitor.Rendering.Gpu.Device.GpuAvailability.Available ==
+                        LiteMonitor.Rendering.Gpu.Device.GpuCapabilityProbe.Probe().Availability;
                     string pngOut = Path.Combine(outDir, "preview.png");
                     form.ExportEffectImageForTesting(pngOut);
-                    Assert.True(File.Exists(pngOut), "效果图 PNG 文件必须存在");
-                    Assert.True(new FileInfo(pngOut).Length > 0, "效果图文件不能为 0 字节");
+                    if (gpuAvailable)
+                    {
+                        Assert.True(File.Exists(pngOut), "GPU 可用时效果图 PNG 文件必须存在");
+                        Assert.True(new FileInfo(pngOut).Length > 0, "效果图文件不能为 0 字节");
+                    }
+                    else
+                    {
+                        Assert.False(File.Exists(pngOut), "GPU 不可用时 GPU 主题效果图必须失败且不产图（不得派生兼容外观图）");
+                    }
 
-                    // 3. 准备投稿资料
+                    // 3. 准备投稿资料：GPU 主题效果图失败 = 显式阻断（不产出投稿摘要与效果图）。
                     string subDir = Path.Combine(outDir, "submission");
                     form.PrepareSubmissionForTesting(subDir);
                     Assert.True(File.Exists(Path.Combine(subDir, "theme.json")), "投稿 theme.json 必须存在");
-                    Assert.True(File.Exists(Path.Combine(subDir, "submission.json")), "投稿 submission.json 必须存在");
-                    Assert.True(File.Exists(Path.Combine(subDir, "README.txt")), "投稿 README.txt 必须存在");
-                    Assert.True(File.Exists(Path.Combine(subDir, "preview.png")), "投稿 preview.png 必须存在");
+                    if (gpuAvailable)
+                    {
+                        Assert.True(File.Exists(Path.Combine(subDir, "submission.json")), "投稿 submission.json 必须存在");
+                        Assert.True(File.Exists(Path.Combine(subDir, "preview.png")), "投稿 preview.png 必须存在");
+                    }
+                    else
+                    {
+                        Assert.False(
+                            File.Exists(Path.Combine(subDir, "submission.json")),
+                            "GPU 不可用时投稿资料必须被效果图阻断：submission.json 不得产出");
+                        Assert.False(
+                            File.Exists(Path.Combine(subDir, "preview.png")),
+                            "GPU 不可用时投稿资料必须被效果图阻断：preview.png 不得产出");
+                    }
                 }
                 finally
                 {

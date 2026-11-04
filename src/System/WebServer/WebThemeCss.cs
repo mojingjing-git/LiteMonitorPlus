@@ -3,6 +3,7 @@ using System.Drawing;
 using System.Globalization;
 using System.Text;
 using System.Threading;
+using LiteMonitor.Rendering;
 using LiteMonitor.src.Core;
 
 namespace LiteMonitor.src.WebServer
@@ -135,6 +136,20 @@ namespace LiteMonitor.src.WebServer
                 ParseOrFallback(cfg?.ValueWarn, FallbackValueWarn),
                 ParseOrFallback(cfg?.ValueCrit, FallbackValueCrit));
         }
+
+        /// <summary>
+        /// GPU 主题"本机不可用"占位态的快照：中性配色，与面板占位一致
+        /// （不暴露 GPU 主题的 <c>color.*</c>）。
+        /// </summary>
+        public static WebThemeColorSnapshot FromPlaceholder() => new(
+            ParseOrFallback(LegacyFallbackStyleResolver.DefaultBackground, FallbackBackground),
+            ParseOrFallback(LegacyFallbackStyleResolver.DefaultPanelBackground, FallbackGroupBackground),
+            ParseOrFallback(LegacyFallbackStyleResolver.DefaultBorder, FallbackBorder),
+            ParseOrFallback(LegacyFallbackStyleResolver.DefaultText, FallbackTextPrimary),
+            ParseOrFallback(LegacyFallbackStyleResolver.DefaultMutedText, FallbackTextSecondary),
+            FallbackValueSafe,
+            FallbackValueWarn,
+            FallbackValueCrit);
 
         // ============================================================
         // 颜色解析（严格；非法即失败，绝不原文回传）
@@ -387,6 +402,12 @@ namespace LiteMonitor.src.WebServer
         {
             Publish(WebThemeColorSnapshot.FromTheme(theme));
         }
+
+        /// <summary>
+        /// GPU 主题"本机不可用"占位态的快照：中性配色，与面板占位一致
+        /// （不暴露 GPU 主题的 <c>color.*</c>）。
+        /// </summary>
+        public static void PublishPlaceholder() => Publish(WebThemeColorSnapshot.FromPlaceholder());
 
         /// <summary>撤销发布（回到全回退配色）。</summary>
         public static void Clear()

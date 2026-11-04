@@ -74,6 +74,23 @@ namespace LiteMonitor.ThemeEditor
         private float _layoutDpiScale;
         private int _lastLayoutWidth = -1;
         private int _lastLayoutHeight;
+        private Size _naturalContentSize;
+        private float _naturalDpiScale;
+        private int _naturalPanelWidth;
+        private float _displayScale = 1f;
+        private bool _isApplyingGeometry;
+        private bool _geometryUpdatePending;
+        private Control? _geometryParent;
+        private long _previewUpdateVersion;
+
+        internal Size NaturalContentSizeForTesting => _naturalContentSize;
+        internal float DisplayScaleForTesting => _displayScale;
+        internal Rectangle DisplayContentBoundsForTesting => PreviewContentBounds;
+
+        private Rectangle PreviewContentBounds => new(
+            Padding.Left, Padding.Top,
+            Math.Max(1, ClientSize.Width - Padding.Horizontal),
+            Math.Max(1, ClientSize.Height - Padding.Vertical));
 
         /// <summary>控件是否已释放（释放后不再触碰运行时）。</summary>
         private bool _disposed;
@@ -122,6 +139,12 @@ namespace LiteMonitor.ThemeEditor
         /// <summary>当前 GPU 预览调度器目标帧率；无 GPU 会话时为 0。</summary>
         public int TargetFramesPerSecond => _gpuPreview?.TargetFramesPerSecond ?? 0;
 
+        /// <summary>
+        /// 测试注入：强制 GPU 预览路线判定为不可用（预览区显示占位）。
+        /// 仅供测试模拟"本机无 GPU"；生产代码不得设置。
+        /// </summary>
+        internal static bool ForceGpuUnavailableForTesting { get; set; }
+
         /// <summary>GPU 子控件最后成功保留的主题；仅供测试与 GDI 回退状态独立比较。</summary>
         internal Theme? CommittedGpuThemeForTesting => _gpuPreview?.CommittedThemeForTesting;
         internal bool TryCaptureOnceForTesting(string pngPath) => _gpuPreview?.TryCaptureOnce(pngPath) == true;
@@ -150,11 +173,7 @@ namespace LiteMonitor.ThemeEditor
         /// <summary>GPU 预览运行期不可用时触发，宿主应切换到同形态的 GDI 回退。</summary>
         public event EventHandler? GpuPreviewUnavailable;
 
-        /// <summary>
-        /// 当前画布**实际渲染**的主题副本（R1 整改新增可观测量）。
-        /// 回退目标下是 <c>LegacyFallbackStyleResolver.BuildDerivedTheme</c> 的派生主题，
-        /// 与 <c>_rawTheme</c> 不同 —— 这正是「目标切换后画布没跟着变」的可观测证据。
-        /// </summary>
+        /// <summary>当前画布**实际渲染**的主题副本（单路径：恒为原始主题或 null）。</summary>
         internal Theme? RenderedTheme => _theme;
 
         /// <summary>当前画布实际渲染的编辑目标（R1 整改新增可观测量）。</summary>
@@ -173,44 +192,43 @@ namespace LiteMonitor.ThemeEditor
         {
             if (theme == null) throw new ArgumentNullException(nameof(theme));
 
-            ThemeEditTarget effectiveTarget = target;
-            if (effectiveTarget == ThemeEditTarget.Classic && theme.Rendering?.IsGpuRequested == true)
-            {
-                effectiveTarget = ThemeEditTarget.GpuMain;
-            }
-
             _rawTheme = theme;
-            _target = effectiveTarget;
+            _target = target;
             _shape = shape;
             _dpiScale = GetDpiScale();
 
-            // mock 场景输入是 GPU 与 GDI 两条预览路径共用的（轻量对象构建 + 一次布局），
-            // 必须在 GPU 分支之前完成——否则 GPU 场景拿到空组，预览只剩材质层。
-            BuildMockData();
-
-            // 编辑目标是“用户想编辑哪条路线”，实际绘制主题还要看 GPU 是否真的可用。
-            // F04：主效果目标在 GPU 关闭/安全模式/初始化失败时也必须走同一份
-            // legacy fallback 派生主题，不能继续用主效果原始 Color 画 GDI 兜底。
+            _previewUpdateVersion++;
+            _placeholderNotifyVersion = -1;
+            _naturalContentSize = Size.Empty;
+            _previewTheme = null;
+            _previewThemeSource = null;
+            ApplyPreviewGeometry(updateGpu: false);
             UpdateGpuPreview();
 
-            if (_gpuPreview is { IsActive: true, Visible: true })
+            // 渲染路径由**主题类型**唯一决定：GPU 文档只有 GPU 预览与占位两条出口，
+            // 任何调用方（含未显式传 target 的市场页实时预览）都不可能让它退回 GDI 绘制。
+            if (IsGpuDocument(theme))
             {
-                // GPU 预览已接管画布：GDI 兜底层保持轻量——不做主题深拷贝、布局与
-                // mock 构建，也不触发重绘（重绘结果完全被 GPU 表面盖住，纯浪费）。
-                // GPU 失败回退时 UpdateGpuPreview 会立即走 BuildGdiPreview。
-                // 场景刚按当前客户区重建：同步真实内容高并适配面板尺寸
-                // （首次 SetTheme 时控件还是默认 200×100，必须在这里触发 fit）。
-                if (_gpuPreview.LastBuiltContentHeight > 0)
+                if (IsGpuPreviewActive)
                 {
-                    _lastLayoutHeight = _gpuPreview.LastBuiltContentHeight;
+                    return;
                 }
 
-                UpdatePanelFitBounds();
+                if (_gpuPreview?.Error is not null)
+                {
+                    EnterGpuPlaceholder("gpu_preview_runtime_failed: " + _gpuPreview.Error);
+                }
+                else if (_gpuPlaceholderReason is null)
+                {
+                    EnterGpuPlaceholder(ResolveGpuUnavailableReason());
+                }
+
+                Invalidate();
                 return;
             }
 
+            _gpuPlaceholderReason = null;
             BuildGdiPreview();
-            UpdatePanelFitBounds();
         }
 
         /// <summary>
@@ -224,8 +242,8 @@ namespace LiteMonitor.ThemeEditor
                 return;
             }
 
-            Theme themeToRender = ResolveGdiTheme(_target);
-            _theme = themeToRender;
+            // 单路径：GDI 绘制只服务经典主题，绘制对象就是草稿本体。
+            _theme = _rawTheme;
 
             // ★ 主题可能是**就地修改**的（编辑器改一个字段就会调一次 SetTheme），
             //   所以每次都强制重建预览副本 —— 不能按引用复用，否则改动的字段不会进预览。
@@ -233,7 +251,7 @@ namespace LiteMonitor.ThemeEditor
             _previewThemeSource = null;
 
             // 创建 DPI 缩放后的主题副本用于预览（独立布局副本，见类注释合同）
-            _layout = new UILayout(CreatePreviewTheme(themeToRender, _dpiScale));
+            _layout = new UILayout(CreatePreviewTheme(_theme, _dpiScale));
 
             BuildMockData();
 
@@ -246,54 +264,93 @@ namespace LiteMonitor.ThemeEditor
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            ApplyPreviewGeometry(updateGpu: false);
             UpdateGpuPreview();
         }
 
-        /// <summary>
-        /// 解析 GDI 实际应绘制的主题。编辑目标与运行路线分开：
-        /// 主效果目标只有在 GPU 真正可用时才用原主题，否则用兼容派生主题。
-        /// </summary>
-        private Theme ResolveGdiTheme(ThemeEditTarget target)
-        {
-            if (_rawTheme is null) throw new InvalidOperationException("Theme is not set.");
+        /// <summary>GPU 预览占位原因（非空 = 预览区显示占位，不派生经典外观）。</summary>
+        private string? _gpuPlaceholderReason;
 
-            if (target == ThemeEditTarget.GpuFallback)
-            {
-                return LegacyFallbackStyleResolver.BuildDerivedTheme(_rawTheme);
-            }
+        /// <summary>占位原因的可观测面（测试与宿主状态行用）。</summary>
+        internal string? GpuPlaceholderReason => _gpuPlaceholderReason;
 
-            if (target == ThemeEditTarget.GpuMain && !IsGpuRouteUsable())
-            {
-                return LegacyFallbackStyleResolver.BuildDerivedTheme(_rawTheme);
-            }
+        /// <summary>预览渲染路径的唯一判据：主题是否声明 GPU（与编辑目标无关）。</summary>
+        private static bool IsGpuDocument(Theme theme) =>
+            LiteMonitor.Rendering.Configuration.ThemeKindClassifier.FromTheme(theme)
+                == LiteMonitor.Rendering.Configuration.ThemeKind.Gpu;
 
-            return _rawTheme;
-        }
+        /// <summary>占位原因：优先用路线判定，其次用能力预探测结论。</summary>
+        private string ResolveGpuUnavailableReason() =>
+            ResolveGpuRoute().FallbackCode
+            ?? LiteMonitor.Rendering.Gpu.Device.GpuCapabilityProbe.Probe().ReasonCode
+            ?? "gpu_unavailable";
 
         private bool IsGpuRouteUsable()
         {
-            // 预览跟随生产路线（所见即所得）：生产的 GPU opt-in 关闭时，主面板实际
-            // 显示兼容派生外观，预览也必须显示同一份外观，否则用户会以为主面板长那样。
-            // 工作室路线状态行会明示"主面板已关闭 GPU 效果，实际显示兼容外观"。
-            return _rawTheme?.Rendering?.IsGpuRequested == true
-                && !Program.SafeMode
-                && Settings.Load().GpuThemeEffectsEnabled;
+            // 预览不跟随生产 GPU opt-in（D8），但尊重 SafeMode 与机器能力。
+            if (ForceGpuUnavailableForTesting)
+            {
+                return false;
+            }
+
+            var probe = LiteMonitor.Rendering.Gpu.Device.GpuCapabilityProbe.Probe();
+            if (probe.Availability == LiteMonitor.Rendering.Gpu.Device.GpuAvailability.Unavailable)
+            {
+                return false;
+            }
+
+            return ResolveGpuRoute().GpuPresentationRequested;
         }
 
-        private void UseGdiFallbackTheme()
+        private LiteMonitor.Rendering.Configuration.RenderingRouteDecision ResolveGpuRoute() =>
+            LiteMonitor.Rendering.Configuration.RenderingRoutePolicy.Decide(new(
+                _rawTheme?.Rendering,
+                GpuEffectsEnabled: true,
+                LiveBackgroundEnabled: false,
+                WdaCapturePolicyAccepted: false,
+                SafeMode: Program.SafeMode));
+
+        private void EnterGpuPlaceholder(string reason)
         {
-            if (_rawTheme is null || ReferenceEquals(_theme, _rawTheme) == false)
+            _gpuPlaceholderReason = reason;
+            if (_gpuPreview is not null) _gpuPreview.Visible = false;
+
+            // 同一次预览更新只通知宿主一次：SetTheme 尾部与 OnPaint 都可能命中占位，
+            // 重复通知会让状态栏/测试计数虚高（原实现的 _fallbackVersion 幂等语义）。
+            if (_placeholderNotifyVersion == _previewUpdateVersion)
             {
                 return;
             }
 
-            Theme fallback = LegacyFallbackStyleResolver.BuildDerivedTheme(_rawTheme);
-            _theme = fallback;
-            _previewTheme = null;
-            _previewThemeSource = null;
-            _layout = new UILayout(CreatePreviewTheme(fallback, _dpiScale));
-            Invalidate();
+            _placeholderNotifyVersion = _previewUpdateVersion;
             NotifyGpuUnavailable();
+        }
+
+        private long _placeholderNotifyVersion = -1;
+
+        private Theme CreateGpuPreviewTheme()
+        {
+            Theme preview = CreatePreviewTheme(_rawTheme!, GetDpiScale());
+            if (_shape == PreviewShape.Vertical)
+            {
+                preview.Layout.Width = _naturalContentSize.Width;
+                preview.Layout.Scale(_displayScale);
+                preview.Layout.LayoutScale *= _displayScale;
+            }
+            return preview;
+        }
+
+        private List<GroupLayoutInfo> CreateGpuGroups()
+        {
+            if (_shape != PreviewShape.Vertical) return _groups;
+            var groups = new List<GroupLayoutInfo>(_groups.Count);
+            foreach (GroupLayoutInfo group in _groups)
+                groups.Add(new GroupLayoutInfo(group.GroupName, group.Items)
+                {
+                    Label = group.Label,
+                    Bounds = PreviewGeometry.Scale(group.Bounds, _displayScale)
+                });
+            return groups;
         }
 
         private void NotifyGpuUnavailable()
@@ -305,7 +362,12 @@ namespace LiteMonitor.ThemeEditor
 
             try
             {
-                BeginInvoke(new Action(() => GpuPreviewUnavailable?.Invoke(this, EventArgs.Empty)));
+                long version = _previewUpdateVersion;
+                BeginInvoke(new Action(() =>
+                {
+                    if (!_disposed && version == _previewUpdateVersion)
+                        GpuPreviewUnavailable?.Invoke(this, EventArgs.Empty);
+                }));
             }
             catch
             {
@@ -321,26 +383,15 @@ namespace LiteMonitor.ThemeEditor
                 return;
             }
 
-            if (_target == ThemeEditTarget.GpuFallback)
-            {
-                if (_gpuPreview != null)
-                {
-                    _gpuPreview.Visible = false;
-                }
-                return;
-            }
-
             if (_target == ThemeEditTarget.GpuMain && _rawTheme.Rendering?.IsGpuRequested == true)
             {
-                if (!Settings.Load().GpuThemeEffectsEnabled || Program.SafeMode)
+                var route = ResolveGpuRoute();
+                if (!IsGpuRouteUsable() && route.FallbackCode != "rendering_configuration_invalid")
                 {
-                    // GPU 路线不可用：与生产同一份兼容派生外观（也把 GDI 绘制路径
-                    // 建起来，否则回退后画布会保留上一个主题的内容）。
-                    BuildGdiPreview();
-                    if (_gpuPreview != null)
-                    {
-                        _gpuPreview.Visible = false;
-                    }
+                    // GPU 主题本机不可用 ⇒ 占位（原因来自预探测或路线判定）。
+                    EnterGpuPlaceholder(route.FallbackCode
+                        ?? LiteMonitor.Rendering.Gpu.Device.GpuCapabilityProbe.Probe().ReasonCode
+                        ?? "gpu_unavailable");
                     return;
                 }
 
@@ -349,20 +400,18 @@ namespace LiteMonitor.ThemeEditor
                     return;
                 }
 
-                Rectangle targetBounds = new(
-                    Padding.Left,
-                    Padding.Top,
-                    Math.Max(1, Width - Padding.Horizontal),
-                    Math.Max(1, Height - Padding.Vertical));
+                Rectangle targetBounds = PreviewContentBounds;
+                List<GroupLayoutInfo> gpuGroups = CreateGpuGroups();
 
                 if (_gpuPreview == null)
                 {
                     // GPU 预览消费原始主题的 DPI 副本——不经过 _theme（那是 GDI
                     // 绘制路径的状态，GPU 激活时 BuildGdiPreview 尚未执行）。
                     _gpuPreview = new GpuThemePreviewControl(
-                        CreatePreviewTheme(_rawTheme, GetDpiScale()),
-                        _groups,
-                        shape: _shape)
+                        CreateGpuPreviewTheme(),
+                        gpuGroups,
+                        shape: _shape,
+                        preserveGroupLayout: _shape == PreviewShape.Vertical)
                     {
                         Bounds = targetBounds
                     };
@@ -370,6 +419,7 @@ namespace LiteMonitor.ThemeEditor
                 }
                 else
                 {
+                    _gpuPreview.PreserveGroupLayout = _shape == PreviewShape.Vertical;
                     _gpuPreview.Bounds = targetBounds;
 
                     // ★ R6 整改（计划 §5.1 A-3）：必须消费 UpdateTheme 的返回值 ——
@@ -378,18 +428,18 @@ namespace LiteMonitor.ThemeEditor
                     //   失败时隐藏 GPU 预览并保留 GpuThemePreviewControl.Error 以便 UI 提示。
                     //   传给 UpdateTheme 的同样基于 _rawTheme（GPU 分支不依赖 _theme）。
                     if (!_gpuPreview.UpdateTheme(
-                            CreatePreviewTheme(_rawTheme, GetDpiScale()),
-                            _groups,
+                            CreateGpuPreviewTheme(),
+                            gpuGroups,
                             _shape))
                     {
-                        BuildGdiPreview();
-                        _gpuPreview.Visible = false;
+                        EnterGpuPlaceholder("gpu_preview_update_failed");
                         return;
                     }
                 }
 
                 _gpuPreview.Visible = true;
                 _gpuPreview.BringToFront();
+                _gpuPlaceholderReason = null;
             }
             else
             {
@@ -664,22 +714,62 @@ namespace LiteMonitor.ThemeEditor
                 _layout.Build(_groups);
         }
 
+        // 与生产面板占位共用同一套中性常量，避免两处各自抄一遍色值。
+        private static readonly Color PlaceholderBackground =
+            ThemeManager.ParseColor(LiteMonitor.Rendering.LegacyFallbackStyleResolver.DefaultBackground);
+        private static readonly Color PlaceholderText =
+            ThemeManager.ParseColor(LiteMonitor.Rendering.LegacyFallbackStyleResolver.DefaultText);
+        private static readonly Color PlaceholderMuted =
+            ThemeManager.ParseColor(LiteMonitor.Rendering.LegacyFallbackStyleResolver.DefaultMutedText);
+        private static readonly Color PlaceholderAccent =
+            ThemeManager.ParseColor(LiteMonitor.Rendering.LegacyFallbackStyleResolver.DefaultAccent);
+
+        /// <summary>GPU 主题"本机不可用"的中性占位（配色与生产面板占位一致）。</summary>
+        private void DrawGpuUnavailablePlaceholder(Graphics g)
+        {
+            Rectangle bounds = ClientRectangle;
+            g.Clear(PlaceholderBackground);
+            if (bounds.Width <= 0 || bounds.Height <= 0) return;
+
+            using var titleBrush = new SolidBrush(PlaceholderAccent);
+            using var textBrush = new SolidBrush(PlaceholderText);
+            using var mutedBrush = new SolidBrush(PlaceholderMuted);
+            using var center = new StringFormat
+            {
+                Alignment = StringAlignment.Center,
+                LineAlignment = StringAlignment.Center
+            };
+            using var titleFont = new Font(SystemFonts.DialogFont, FontStyle.Bold);
+            using var textFont = new Font(SystemFonts.DialogFont, FontStyle.Regular);
+
+            var titleRect = new RectangleF(8, bounds.Height * 0.38f, bounds.Width - 16, 26);
+            g.DrawString("该主题需要 GPU 渲染", titleFont, titleBrush, titleRect, center);
+
+            string reason = _gpuPlaceholderReason ?? "gpu_unavailable";
+            var reasonRect = new RectangleF(8, titleRect.Bottom + 2, bounds.Width - 16, 16);
+            g.DrawString($"本机不可用 [{reason}]", textFont, textBrush, reasonRect, center);
+
+            var guideRect = new RectangleF(10, reasonRect.Bottom + 4, bounds.Width - 20, 30);
+            g.DrawString(
+                "预览区不可用；编辑与 JSON 导出仍可继续",
+                textFont, mutedBrush, guideRect, center);
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
 
-            if (_gpuPreview?.Error is not null)
+            if (_target == ThemeEditTarget.GpuMain && _gpuPlaceholderReason is not null)
             {
-                bool wasVisible = _gpuPreview.Visible;
-                // 首次构造失败时 SetTheme 仍持有 raw 主效果主题；这里必须在
-                // 同一修订上切到 fallback 派生配色，不能只隐藏 GPU 子控件。
-                UseGdiFallbackTheme();
-                _gpuPreview.Visible = false;
-                AccessibleDescription = "GPU preview unavailable; showing GDI+ fallback preview.";
-                if (wasVisible)
-                {
-                    NotifyGpuUnavailable();
-                }
+                DrawGpuUnavailablePlaceholder(e.Graphics);
+                return;
+            }
+
+            if (_gpuPreview?.Error is not null && _target == ThemeEditTarget.GpuMain)
+            {
+                EnterGpuPlaceholder("gpu_preview_runtime_failed: " + _gpuPreview.Error);
+                DrawGpuUnavailablePlaceholder(e.Graphics);
+                return;
             }
 
             if (_theme == null || _layout == null || _disposed)
@@ -692,12 +782,7 @@ namespace LiteMonitor.ThemeEditor
 
             e.Graphics.Clear(Color.FromArgb(245, 245, 245));
 
-            Rectangle content = new Rectangle(
-                Padding.Left,
-                Padding.Top,
-                Width - Padding.Left - Padding.Right,
-                Height - Padding.Top - Padding.Bottom
-            );
+            Rectangle content = PreviewContentBounds;
 
             if (content.Width <= 0 || content.Height <= 0) return;
 
@@ -711,18 +796,18 @@ namespace LiteMonitor.ThemeEditor
                 // 已经对同一主题构建过布局并写入 _groups，这里重复 Build 是每帧全量字体测量。
                 bool layoutDirty = _themeChanged ||
                     Math.Abs(_layoutDpiScale - dpiScale) > 0.01f ||
-                    _lastLayoutWidth != content.Width;
+                    _lastLayoutWidth != _naturalContentSize.Width;
                 if (layoutDirty && _theme is not null)
                 {
                     _layoutDpiScale = dpiScale;
-                    _lastLayoutWidth = content.Width;
+                    _lastLayoutWidth = _naturalContentSize.Width;
 
                     // 生产同源：布局宽度 = 画布客户区像素宽（面板宽度随窗口变化）。
                     // UILayout 构建于自己的主题副本，必须带着新宽度重建，改 _theme 无效。
                     Theme layoutTheme = CreatePreviewTheme(_theme, dpiScale);
                     if (layoutTheme.Layout is not null)
                     {
-                        layoutTheme.Layout.Width = Math.Max(1, content.Width);
+                        layoutTheme.Layout.Width = Math.Max(1, _naturalContentSize.Width);
                     }
                     _layout = new UILayout(layoutTheme);
                     int builtHeight = _layout.Build(_groups);
@@ -730,37 +815,16 @@ namespace LiteMonitor.ThemeEditor
                     // 顶部保护：首组面板从布局 Y=Padding 起，面板描边/圆角向上溢出的
                     // 1-2px 会被位图上缘裁掉（"上半部分吞一点"）。所有组整体下移
                     // 2×DPI，位图与场景同高——GPU/GDI 共用同一份 groups，两路一致。
-                    int topPad = (int)Math.Ceiling(2 * dpiScale);
-                    if (topPad > 0)
-                    {
-                        foreach (GroupLayoutInfo group in _groups)
-                        {
-                            Rectangle b = group.Bounds;
-                            group.Bounds = new Rectangle(b.X, b.Y + topPad, b.Width, b.Height);
-                        }
-                        builtHeight += topPad;
-                    }
-
-                    _lastLayoutHeight = Math.Max(1, builtHeight);
-
-                    // 布局真高与线性估算的差在这里暴露：延迟一拍重算面板适配尺寸。
-                    if (!_disposed && IsHandleCreated)
-                    {
-                        BeginInvoke(new Action(() =>
-                        {
-                            if (!_disposed)
-                            {
-                                UpdatePanelFitBounds();
-                            }
-                        }));
-                    }
+                    int topPad = PreviewGeometry.Round(2 * dpiScale);
+                    PreviewGeometry.OffsetGroups(_groups, topPad);
+                    _lastLayoutHeight = Math.Max(1, builtHeight + topPad);
                 }
 
                 // 预览副本：主题或 DPI 变化时才重建（复用时运行时快照才能保持稳定）
                 Theme previewTheme = GetPreviewTheme(dpiScale);
 
                 int bmpH = Math.Max(1, _lastLayoutHeight);
-                var requiredSize = new Size(Math.Max(1, content.Width), bmpH);
+                var requiredSize = new Size(Math.Max(1, _naturalContentSize.Width), bmpH);
 
                 // ★★★ 核心优化：复用 Bitmap 而非每次新建 ★★★
                 if (_cachedBitmap == null || _lastSize != requiredSize)
@@ -803,7 +867,8 @@ namespace LiteMonitor.ThemeEditor
                         dpiScale);
                 }
 
-                e.Graphics.DrawImageUnscaled(_cachedBitmap, content.X, content.Y);
+                e.Graphics.DrawImage(_cachedBitmap, content,
+                    new Rectangle(Point.Empty, _cachedBitmap.Size), GraphicsUnit.Pixel);
             }
             catch (Exception ex)
             {
@@ -836,6 +901,7 @@ namespace LiteMonitor.ThemeEditor
             _previewThemeSource = _theme;
             _previewDpiScale = dpiScale;
             _previewTheme = CreatePreviewTheme(_theme!, dpiScale);
+            _previewTheme.Layout.Width = Math.Max(1, _naturalContentSize.Width);
 
             return _previewTheme;
         }
@@ -877,6 +943,10 @@ namespace LiteMonitor.ThemeEditor
             if (disposing && !_disposed)
             {
                 _disposed = true;
+                _geometryUpdatePending = false;
+                if (_geometryParent is not null)
+                    _geometryParent.SizeChanged -= OnGeometryParentSizeChanged;
+                _geometryParent = null;
 
                 _cachedBitmap?.Dispose();
                 _cachedBitmap = null;
@@ -896,97 +966,112 @@ namespace LiteMonitor.ThemeEditor
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
+            if (!_isApplyingGeometry) ApplyPreviewGeometry();
+        }
 
-            if (_layout != null)
+        protected override void OnParentChanged(EventArgs e)
+        {
+            if (_geometryParent is not null)
+                _geometryParent.SizeChanged -= OnGeometryParentSizeChanged;
+            base.OnParentChanged(e);
+            _geometryUpdatePending = false;
+            _geometryParent = Parent;
+            if (_geometryParent is not null)
+                _geometryParent.SizeChanged += OnGeometryParentSizeChanged;
+            QueueGeometryUpdate();
+        }
+
+        protected override void OnDpiChangedAfterParent(EventArgs e)
+        {
+            base.OnDpiChangedAfterParent(e);
+            _naturalContentSize = Size.Empty;
+            _previewTheme = null;
+            QueueGeometryUpdate();
+        }
+
+        private void OnGeometryParentSizeChanged(object? sender, EventArgs e) => QueueGeometryUpdate();
+
+        private void QueueGeometryUpdate()
+        {
+            if (_disposed || !IsHandleCreated || _geometryUpdatePending) return;
+            _geometryUpdatePending = true;
+            Control? expectedParent = Parent;
+            BeginInvoke(new Action(() =>
             {
-                _layout.Build(_groups);
+                _geometryUpdatePending = false;
+                if (!_disposed && IsHandleCreated && ReferenceEquals(Parent, expectedParent))
+                    ApplyPreviewGeometry();
+            }));
+        }
 
-                // 尺寸变化：槽位尺寸不再复用，让各层缓存全量失效
-                if (!_disposed)
-                    _appearance.OnSizeChanged();
-
-                if (_gpuPreview is not null)
+        private void ApplyPreviewGeometry(bool updateGpu = true)
+        {
+            if (_disposed || _rawTheme is null || _isApplyingGeometry) return;
+            _isApplyingGeometry = true;
+            try
+            {
+                float dpi = GetDpiScale();
+                int panelWidth = Math.Max(1, PreviewGeometry.Round(Settings.Load().PanelWidth * dpi));
+                float previousScale = _displayScale;
+                bool naturalChanged = _naturalContentSize.IsEmpty || _naturalDpiScale != dpi ||
+                    _naturalPanelWidth != panelWidth;
+                if (naturalChanged)
                 {
-                    _gpuPreview.Bounds = new Rectangle(
-                        Padding.Left,
-                        Padding.Top,
-                        Math.Max(1, Width - Padding.Horizontal),
-                        Math.Max(1, Height - Padding.Vertical));
+                    _dpiScale = dpi;
+                    _naturalDpiScale = dpi;
+                    _naturalPanelWidth = panelWidth;
+                    Padding = new Padding(PreviewGeometry.Round(5 * dpi));
+                    Theme naturalTheme = CreatePreviewTheme(_rawTheme, dpi);
+                    naturalTheme.Layout.Width = panelWidth;
+                    _groups.Clear();
+                    _groups.AddRange(CreateMockGroups());
+                    int height = new UILayout(naturalTheme).Build(_groups);
+                    int topPad = PreviewGeometry.Round(2 * dpi);
+                    PreviewGeometry.OffsetGroups(_groups, topPad);
+                    _naturalContentSize = new Size(panelWidth, Math.Max(1, height + topPad));
+                    _themeChanged = true;
+                    _previewTheme = null;
                 }
 
+                if (Parent is not null && IsHandleCreated)
+                {
+                    Rectangle avail = Parent.ClientRectangle;
+                    avail = Rectangle.FromLTRB(avail.Left + Parent.Padding.Left,
+                        avail.Top + Parent.Padding.Top, avail.Right - Parent.Padding.Right,
+                        avail.Bottom - Parent.Padding.Bottom);
+                    if (avail.Width > 0 && avail.Height > 0)
+                    {
+                        Rectangle desired;
+                        if (_shape != PreviewShape.Vertical)
+                        {
+                            _displayScale = 1f;
+                            desired = avail;
+                        }
+                        else
+                        {
+                            int chromeW = Width - ClientSize.Width + Padding.Horizontal;
+                            int chromeH = Height - ClientSize.Height + Padding.Vertical;
+                            _displayScale = Math.Max(PreviewGeometry.MinimumScale, (float)Math.Min(1d,
+                                Math.Min(Math.Max(1, avail.Width - chromeW) / (double)_naturalContentSize.Width,
+                                    Math.Max(1, avail.Height - chromeH) / (double)_naturalContentSize.Height)));
+                            int width = Math.Max(1, PreviewGeometry.Round(_naturalContentSize.Width * _displayScale)) + chromeW;
+                            int height = Math.Max(1, PreviewGeometry.Round(_naturalContentSize.Height * _displayScale)) + chromeH;
+                            desired = new Rectangle(avail.Left + (avail.Width - width) / 2,
+                                avail.Top + (avail.Height - height) / 2, width, height);
+                        }
+                        if (Bounds != desired) Bounds = desired;
+                    }
+                }
+
+                bool childChanged = _gpuPreview is not null && _gpuPreview.Bounds != PreviewContentBounds;
+                if (_gpuPreview is not null) _gpuPreview.Bounds = PreviewContentBounds;
+                if (updateGpu && _gpuPreview is { IsActive: true, Error: null } &&
+                    (naturalChanged || previousScale != _displayScale || childChanged))
+                    UpdateGpuPreview();
+                _appearance.OnSizeChanged();
                 Invalidate();
             }
-
-            UpdatePanelFitBounds();
-        }
-
-        /// <summary>
-        /// 竖向预览的面板尺寸自适配：宽度取"设置面板宽度 × DPI"（生产同源，
-        /// 见 UIController 布局前对 Layout.Width 的赋值），高度取该宽度下的内容
-        /// 自然高；超出宿主可用区域时等比缩小，并在宿主内居中。
-        /// 横向/任务栏形态不走此逻辑（保持填满宿主）。
-        /// </summary>
-        private void UpdatePanelFitBounds()
-        {
-            if (_disposed || _rawTheme is null || Parent is null || !IsHandleCreated)
-            {
-                return;
-            }
-
-            Rectangle avail = Parent.ClientRectangle;
-            if (avail.Width < 40 || avail.Height < 40)
-            {
-                return;
-            }
-
-            if (_shape != PreviewShape.Vertical)
-            {
-                var fill = new Rectangle(Point.Empty, avail.Size);
-                if (Bounds != fill)
-                {
-                    Bounds = fill;
-                }
-                return;
-            }
-
-            float dpi = GetDpiScale();
-            int naturalWidth = Math.Max(80, (int)(Settings.Load().PanelWidth * dpi));
-            int naturalHeight = EstimatePanelHeight(naturalWidth);
-
-            double scale = Math.Min(1.0, Math.Min(
-                avail.Width / (double)naturalWidth,
-                avail.Height / (double)naturalHeight));
-            int width = Math.Max(60, (int)(naturalWidth * scale));
-            int height = Math.Max(60, (int)(naturalHeight * scale));
-            var desired = new Rectangle(
-                avail.Left + Math.Max(0, (avail.Width - width) / 2),
-                avail.Top + Math.Max(0, (avail.Height - height) / 2),
-                width,
-                height);
-
-            // 高度给 2px 容差：布局真高与线性估算的小差不再触发重排，防抖动循环。
-            bool sizeClose = Math.Abs(Bounds.Width - desired.Width) <= 1 &&
-                Math.Abs(Bounds.Height - desired.Height) <= 2;
-            if (sizeClose)
-            {
-                desired = new Rectangle(Bounds.Location, desired.Size);
-            }
-
-            if (Bounds != desired)
-            {
-                Bounds = desired;
-            }
-        }
-
-        /// <summary>按当前布局结果线性外推目标宽度下的内容高（宽度变化后下一轮修正）。</summary>
-        private int EstimatePanelHeight(int naturalWidth)
-        {
-            int currentWidth = _lastLayoutWidth > 0 ? _lastLayoutWidth : naturalWidth;
-            int currentHeight = _lastLayoutHeight > 0
-                ? _lastLayoutHeight
-                : (int)(420 * _dpiScale);
-            return Math.Max(120,
-                (int)(currentHeight * (naturalWidth / (double)Math.Max(1, currentWidth))));
+            finally { _isApplyingGeometry = false; }
         }
 
         /// <summary>

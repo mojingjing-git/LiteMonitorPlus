@@ -6,6 +6,47 @@ namespace LiteMonitor.Tests;
 
 public class TestTierCatalogTests
 {
+    [Theory]
+    [InlineData(4, false, "Desktop,Gpu,Hardware")]
+    [InlineData(4, true, "Desktop,Gpu,Hardware,Network")]
+    [InlineData(5, false, "Desktop,Gpu")]
+    [InlineData(5, true, "Desktop,Gpu")]
+    public async Task ExtendedCapabilitiesMatchRealTierInventory(int tier, bool network, string expectedRequired)
+    {
+        string root = AppContext.BaseDirectory;
+        while (!File.Exists(Path.Combine(root, "tests", "test-tiers.json")))
+            root = Directory.GetParent(root)!.FullName;
+        var start = new System.Diagnostics.ProcessStartInfo("pwsh")
+        {
+            UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        foreach (string arg in new[] { "-NoProfile", "-File", Path.Combine(root, "scripts", "Resolve-ExtendedTestCapabilities.ps1"),
+                     "-Tier", tier.ToString(), "-AsJson" }) start.ArgumentList.Add(arg);
+        if (network) start.ArgumentList.Add("-Network");
+        using var process = System.Diagnostics.Process.Start(start)!;
+        var output = process.StandardOutput.ReadToEndAsync();
+        var error = process.StandardError.ReadToEndAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await process.WaitForExitAsync(timeout.Token);
+        Assert.True(process.ExitCode == 0, await error);
+        using var json = System.Text.Json.JsonDocument.Parse(await output);
+        string[] enabled = json.RootElement.GetProperty("Capabilities").EnumerateArray().Select(x => x.GetString()!).ToArray();
+        string[] required = json.RootElement.GetProperty("RequiredCapabilities").EnumerateArray().Select(x => x.GetString()!).ToArray();
+        Assert.Equal(expectedRequired, string.Join(",", required));
+        Assert.Equal(network, enabled.Contains("Network"));
+        TierManifest manifest = Catalog.Read<TierManifest>(Path.Combine(root, "tests", "test-tiers.json"));
+        var baseline = Catalog.Read<Dictionary<string, int>>(Path.Combine(root, "tests", "test-tier-baseline.json"));
+        var discovered = baseline.Keys.Select(key =>
+        {
+            int pipe = key.IndexOf('|'), dot = key.LastIndexOf('.');
+            return new DiscoveredTest(key[..pipe], key[(pipe + 1)..dot], key[(dot + 1)..], key, key, null);
+        }).ToList();
+        var selected = Catalog.Select(Catalog.Classify(manifest, discovered), tier, true, enabled, required);
+        Assert.Contains(selected, test => test.Selected);
+        Assert.All(required, cap => Assert.Contains(selected, test => test.Selected && test.Capabilities.Contains(cap)));
+    }
+
     private static DiscoveredTest Case(string method = "M", string display = "C.M", string skip = null) =>
         new("A.Tests", "C", method, display, method + ":" + display, skip);
     private static TierManifest Manifest(int tier = 2) => new()

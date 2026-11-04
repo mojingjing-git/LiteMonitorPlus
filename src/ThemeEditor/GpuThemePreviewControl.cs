@@ -85,6 +85,7 @@ public sealed class GpuThemePreviewControl : Control
     private RenderGenerations _generations;
     private bool _disposed;
     private bool _hasStartedOnce;
+    internal bool PreserveGroupLayout { get; set; }
     private bool _wasRenderEligible;
     private string? _error;
 
@@ -98,8 +99,10 @@ public sealed class GpuThemePreviewControl : Control
         List<GroupLayoutInfo> groups,
         GpuStartupGuard? startupGuard = null,
         PreviewShape shape = PreviewShape.Vertical,
-        IReadOnlyList<Column>? horizontalCols = null)
+        IReadOnlyList<Column>? horizontalCols = null,
+        bool preserveGroupLayout = false)
     {
+        PreserveGroupLayout = preserveGroupLayout;
         _theme = theme ?? throw new ArgumentNullException(nameof(theme));
         _groups = groups ?? throw new ArgumentNullException(nameof(groups));
         _startupGuard = startupGuard ?? PreviewGuard;
@@ -259,8 +262,8 @@ public sealed class GpuThemePreviewControl : Control
         try
         {
             float dpiScale = Math.Max(1, DeviceDpi) / 96f;
-            float layoutScale = Math.Max(0.1f, _theme.Layout.LayoutScale);
-            float userScale = Math.Max(0.1f, layoutScale / dpiScale);
+            float layoutScale = Math.Max(PreviewGeometry.MinimumScale, _theme.Layout.LayoutScale);
+            float userScale = layoutScale / dpiScale;
 
             RenderGenerations nextGenerations =
                 _generations with { Theme = _generations.Theme + 1 };
@@ -368,7 +371,7 @@ public sealed class GpuThemePreviewControl : Control
 
         _startupAttempt = startupAttempt;
         float dpiScale = Math.Max(1, DeviceDpi) / 96f;
-        float layoutScale = Math.Max(0.1f, _theme.Layout.LayoutScale);
+        float layoutScale = Math.Max(PreviewGeometry.MinimumScale, _theme.Layout.LayoutScale);
         if (!GpuSceneRenderer.TryCreate(
                 Handle,
                 _generations,
@@ -378,11 +381,12 @@ public sealed class GpuThemePreviewControl : Control
                 _ledger,
                 _runtimeSettings,
                 DeviceDpi,
-                Math.Max(0.1f, layoutScale / dpiScale),
+                layoutScale / dpiScale,
                 initializationHook: null,
                 out GpuSceneRenderer? renderer,
                 out string? errorCode,
-                out string? errorMessage))
+                out string? errorMessage,
+                minimumFontScale: PreserveGroupLayout ? PreviewGeometry.MinimumScale : 0.5f))
         {
             _startupAttempt?.Dispose();
             _startupAttempt = null;
@@ -466,6 +470,12 @@ public sealed class GpuThemePreviewControl : Control
                 DeviceDpi,
                 [new SceneNotice("gpu-preview", "GPU PREVIEW / HORIZONTAL", MetricStatus.Normal)]);
         }
+        else if (PreserveGroupLayout)
+        {
+            LastBuiltContentHeight = _groups.Count == 0 ? 1 : _groups.Max(group => group.Bounds.Bottom);
+            _scene = UiSceneSnapshotAdapter.Build(_groups, _generations, ClientRectangle, DeviceDpi,
+                groupTitleOffset: _theme.Layout?.GroupTitleOffset ?? 6);
+        }
         else
         {
             // 生产同源（UIController 布局前设置 Layout.Width = 面板实际宽度）：
@@ -482,15 +492,9 @@ public sealed class GpuThemePreviewControl : Control
             // 顶部保护：与 GDI 路径（ThemePreviewControl.OnPaint）一致——首组面板
             // 描边向上溢出的 1-2px 不被表面裁掉；两路共用同一份 groups，行为统一。
             int topPad = (int)Math.Ceiling(2 * Math.Max(1f, DeviceDpi / 96f));
-            if (topPad > 0)
-            {
-                foreach (GroupLayoutInfo group in _groups)
-                {
-                    Rectangle b = group.Bounds;
-                    group.Bounds = new Rectangle(b.X, b.Y + topPad, b.Width, b.Height);
-                }
-                builtHeight += topPad;
-            }
+            // 前景几何现在直接来自 item 矩形：必须与组框一起平移，否则导出/预览内容整体上移。
+            PreviewGeometry.OffsetGroups(_groups, topPad);
+            builtHeight += topPad;
 
             LastBuiltContentHeight = Math.Max(1, builtHeight);
 
@@ -499,6 +503,7 @@ public sealed class GpuThemePreviewControl : Control
                 _generations,
                 ClientRectangle,
                 DeviceDpi,
+                groupTitleOffset: _theme.Layout?.GroupTitleOffset ?? 6,
                 notices:
                 [
                     new SceneNotice(
@@ -518,17 +523,14 @@ public sealed class GpuThemePreviewControl : Control
     }
 
     private static MaterialKind ResolveMaterial(Theme? theme) =>
-        theme?.Rendering?.Material switch
-        {
-            ThemeRenderingConfig.LiquidGlassMaterial => MaterialKind.LiquidGlass,
-            ThemeRenderingConfig.CyberPunkMaterial => MaterialKind.CyberPunk,
-            _ => MaterialKind.Legacy
-        };
+        RenderingRoutePolicy.Decide(new(theme?.Rendering,
+            GpuEffectsEnabled: true, LiveBackgroundEnabled: false,
+            WdaCapturePolicyAccepted: false, SafeMode: false)).EffectiveMaterial;
 
     private void OnTick(object? sender, EventArgs e)
     {
         // ★ D-1 整改（计划 §5.4 D-1）：隐藏时不再出帧 ——
-        //   切到经典外观/兼容外观时 ThemePreviewControl 会把 _gpuPreview.Visible 置 false，
+        //   切到经典主题或显示不可用占位时 ThemePreviewControl 会把 _gpuPreview.Visible 置 false，
         //   但定时器仍在跑、GPU 仍在出帧（验收实测隐藏期间 framesWhileHidden=6）。
         //   这里按"自身与整条祖先链都可见"判定可见性，隐藏即跳过本次帧。
         if (!IsEffectivelyVisible())

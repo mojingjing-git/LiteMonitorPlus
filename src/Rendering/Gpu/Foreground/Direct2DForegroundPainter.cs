@@ -26,7 +26,6 @@ public sealed class Direct2DForegroundPainter : IDisposable
     private readonly IDWriteTextFormat _caption;
     private readonly Dictionary<ForegroundTone, ID2D1SolidColorBrush> _brushes;
     private readonly ID2D1SolidColorBrush _shadow;
-    private readonly ID2D1SolidColorBrush _rule;
     private readonly ID2D1SolidColorBrush _track;
     private readonly ID2D1SolidColorBrush? _groupTitle;
     private readonly Dictionary<ForegroundTone, ID2D1SolidColorBrush> _barBrushes;
@@ -39,7 +38,8 @@ public sealed class Direct2DForegroundPainter : IDisposable
         ID2D1RenderTarget target,
         MaterialKind material,
         float dpiScale,
-        ForegroundThemeStyle style)
+        ForegroundThemeStyle style,
+        float minimumFontScale)
     {
         if (!style.IsValid)
         {
@@ -54,7 +54,7 @@ public sealed class Direct2DForegroundPainter : IDisposable
         _target.TextAntialiasMode =
             Vortice.Direct2D1.TextAntialiasMode.Grayscale;
 
-        float scale = Math.Clamp(dpiScale, 0.5f, 4.0f);
+        float scale = Math.Clamp(dpiScale, minimumFontScale, 4.0f);
         FontWeight emphasis =
             style.BoldText ? FontWeight.SemiBold : FontWeight.Normal;
         _display = CreateTextFormat(
@@ -84,7 +84,6 @@ public sealed class Direct2DForegroundPainter : IDisposable
             [ForegroundTone.Accent] = Brush(style.Accent)
         };
         _shadow = Brush(style.Shadow);
-        _rule = Brush(style.Rule);
         _track = Brush(style.TrackColor ?? style.Rule);
         _groupTitle = style.GroupTitleColor is RgbaColor groupTitle ? Brush(groupTitle) : null;
         _barBrushes = new()
@@ -103,9 +102,12 @@ public sealed class Direct2DForegroundPainter : IDisposable
         ID3D11Texture2D texture,
         MaterialKind material,
         float dpiScale,
-        ForegroundThemeStyle? foregroundTheme = null)
+        ForegroundThemeStyle? foregroundTheme = null,
+        float minimumFontScale = 0.5f)
     {
         ArgumentNullException.ThrowIfNull(texture);
+        if (!float.IsFinite(minimumFontScale) || minimumFontScale <= 0 || minimumFontScale > 4)
+            throw new ArgumentOutOfRangeException(nameof(minimumFontScale));
         using IDXGISurface surface = texture.QueryInterface<IDXGISurface>();
         ID2D1Factory7? factory = null;
         IDWriteFactory? writeFactory = null;
@@ -135,7 +137,8 @@ public sealed class Direct2DForegroundPainter : IDisposable
                 material,
                 dpiScale,
                 foregroundTheme ??
-                    ForegroundThemeStyle.Default(material));
+                    ForegroundThemeStyle.Default(material),
+                minimumFontScale);
             factory = null;
             writeFactory = null;
             target = null;
@@ -150,7 +153,7 @@ public sealed class Direct2DForegroundPainter : IDisposable
         }
     }
 
-    public static float ResolveFontScale(int dpi, float userScale)
+    public static float ResolveFontScale(int dpi, float userScale, float minimumFontScale = 0.5f)
     {
         if (dpi <= 0)
         {
@@ -159,7 +162,7 @@ public sealed class Direct2DForegroundPainter : IDisposable
 
         float normalizedUserScale =
             float.IsFinite(userScale) && userScale > 0 ? userScale : 1f;
-        return Math.Clamp((dpi / 96f) * normalizedUserScale, 0.5f, 4f);
+        return Math.Clamp((dpi / 96f) * normalizedUserScale, minimumFontScale, 4f);
     }
 
     public void Paint(ForegroundDrawList drawList, bool force = false)
@@ -202,20 +205,22 @@ public sealed class Direct2DForegroundPainter : IDisposable
             case ForegroundCommandKind.Text:
                 if (command.TextRole == ForegroundTextRole.Title && _groupTitle is not null) tone = _groupTitle;
                 IDWriteTextFormat format = FormatFor(command.TextRole);
-                Rect shadowBounds = new(
-                    command.Bounds.X + 0.8f,
-                    command.Bounds.Y + 1.1f,
-                    command.Bounds.Width,
-                    command.Bounds.Height);
-                _target.DrawText(command.Text, format, shadowBounds, _shadow);
-                _target.DrawText(command.Text, format, bounds, tone);
-                break;
-            case ForegroundCommandKind.Rule:
-                _target.DrawLine(
-                    new Vector2(command.Bounds.X, command.Bounds.Y),
-                    new Vector2(command.Bounds.Right, command.Bounds.Y),
-                    _rule,
-                    Math.Max(0.5f, command.StrokeWidth));
+                TextAlignment previousAlignment = format.TextAlignment;
+                if (command.AlignRight) format.TextAlignment = TextAlignment.Trailing;
+                try
+                {
+                    Rect shadowBounds = new(
+                        command.Bounds.X + 0.8f,
+                        command.Bounds.Y + 1.1f,
+                        command.Bounds.Width,
+                        command.Bounds.Height);
+                    _target.DrawText(command.Text, format, shadowBounds, _shadow);
+                    _target.DrawText(command.Text, format, bounds, tone);
+                }
+                finally
+                {
+                    format.TextAlignment = previousAlignment;
+                }
                 break;
             case ForegroundCommandKind.ProgressTrack:
                 _target.FillRectangle(bounds, _track);
@@ -307,7 +312,6 @@ public sealed class Direct2DForegroundPainter : IDisposable
             brush.Dispose();
         }
 
-        _rule.Dispose();
         _track.Dispose();
         _groupTitle?.Dispose();
         foreach (var brush in _barBrushes.Values) brush.Dispose();

@@ -20,18 +20,6 @@
       "stateTransitionMs": 100,
       "scannerPeriodMs": 2000,
       "motionEnabled": true
-    },
-    "fallback": {
-      "backend": "legacy",
-      "material": "legacy"
-    },
-    "fallbackStyle": {
-      "background": "#040D05",
-      "panelBackground": "#081A0B",
-      "border": "#1A5E24",
-      "text": "#33FF66",
-      "mutedText": "#1FA842",
-      "accent": "#33FF66"
     }
   },
   "layout": {

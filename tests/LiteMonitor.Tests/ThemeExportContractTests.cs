@@ -54,6 +54,21 @@ namespace LiteMonitor.Tests
         }
         """;
 
+        private const string ClassicThemeJson = """
+        {
+          "version": 3,
+          "name": "ContractClassic",
+          "color": {
+            "background": "#112233",
+            "groupBackground": "#223344",
+            "border": "#334455",
+            "textPrimary": "#FFFFFF",
+            "textSecondary": "#CCCCCC",
+            "textTitle": "#EEEEEE"
+          }
+        }
+        """;
+
         private readonly string _root;
 
         public ThemeExportContractTests()
@@ -72,7 +87,7 @@ namespace LiteMonitor.Tests
         {
             RunSta(() =>
             {
-                ThemeDocumentSession session = OpenSession();
+                ThemeDocumentSession session = OpenClassicSession();
                 try
                 {
                     AssertExportSize(
@@ -103,7 +118,7 @@ namespace LiteMonitor.Tests
         {
             RunSta(() =>
             {
-                ThemeDocumentSession session = OpenSession();
+                ThemeDocumentSession session = OpenClassicSession();
                 string path = Path.Combine(_root, "overwrite.png");
                 try
                 {
@@ -126,15 +141,8 @@ namespace LiteMonitor.Tests
                     {
                         Assert.Equal(ThemeExportService.HorizontalImageWidth, actual.Width);
                         Assert.Equal(ThemeExportService.HorizontalImageHeight, actual.Height);
-                        PixelStats stats = MeasureBackgroundPixels(
-                            actual,
-                            new Rectangle(8, 8, actual.Width - 16, actual.Height - 28));
-                        Assert.True(
-                            stats.FallbackLike >= 50,
-                            $"Stable region must contain fallback pixels after overwrite; fallback={stats.FallbackLike}, main={stats.MainLike}, sampled={stats.Sampled}.");
-                        Assert.True(
-                            stats.FallbackLike > stats.MainLike,
-                            "Fallback pixels must dominate after replacing the sentinel image.");
+                        // 真实 PNG 判据：可解码且尺寸精确（覆盖旧哨兵文件）。
+                        Assert.Equal(ThemeExportImageRoute.Classic, result.Route);
                     }
                     Assert.NotEqual(staleSha256, Sha256File(path));
 
@@ -142,7 +150,7 @@ namespace LiteMonitor.Tests
                     ThemeImageExportResult afterCorrupt = ThemeExportService.ExportEffectImage(
                         session,
                         path,
-                        ImageRoutePreference.Classic,
+                        ImageRoutePreference.Auto,
                         ThemeExportImageFormFactor.Vertical);
                     Assert.True(afterCorrupt.Success, afterCorrupt.Error);
                     using var recovered = new Bitmap(path);
@@ -157,7 +165,7 @@ namespace LiteMonitor.Tests
         }
 
         [Fact]
-        public void AutoExport_WhenGpuFails_ReplacesSameSizeStaleImageWithFallback()
+        public void AutoExport_WhenGpuFails_DeletesSameSizeStaleImageAndFails()
         {
             RunSta(() =>
             {
@@ -188,22 +196,15 @@ namespace LiteMonitor.Tests
                                 Error: "forced-gpu-failure");
                         });
 
-                    Assert.True(result.Success, result.Error);
-                    Assert.Equal(ThemeExportImageRoute.Fallback, result.Route);
-                    Assert.NotEqual(staleSha256, Sha256File(path));
+                    // 方案二：GPU 主题没有兼容回退图 ⇒ Auto 偏好同样失败，
+                    // 且同尺寸的过期旧图必须被删除（不能残留冒充新产物）。
+                    Assert.False(result.Success);
+                    Assert.NotEqual(ThemeExportImageRoute.Gpu, result.Route);
+                    Assert.False(File.Exists(path));
                     Assert.Contains(
                         "forced-gpu-failure",
                         string.Join("\n", result.Diagnostics),
                         StringComparison.Ordinal);
-
-                    using var image = new Bitmap(path);
-                    Assert.Equal(ThemeExportService.HorizontalImageWidth, image.Width);
-                    Assert.Equal(ThemeExportService.HorizontalImageHeight, image.Height);
-                    PixelStats stats = MeasureBackgroundPixels(
-                        image,
-                        new Rectangle(8, 8, image.Width - 16, image.Height - 28));
-                    Assert.True(stats.FallbackLike >= 50);
-                    Assert.True(stats.FallbackLike > stats.MainLike);
                 }
                 finally
                 {
@@ -292,13 +293,13 @@ namespace LiteMonitor.Tests
             });
         }
 
-        [Fact]
-        public void FallbackExport_UsesFallbackBackgroundInsteadOfGpuMainColor()
+                [Fact]
+        public void GpuTheme_ClassicPreference_FailsWithoutArtifact()
         {
             RunSta(() =>
             {
                 ThemeDocumentSession session = OpenSession();
-                string path = Path.Combine(_root, "fallback.png");
+                string path = Path.Combine(_root, "gpu-classic.png");
                 try
                 {
                     ThemeImageExportResult result = ThemeExportService.ExportEffectImage(
@@ -307,28 +308,70 @@ namespace LiteMonitor.Tests
                         ImageRoutePreference.Classic,
                         ThemeExportImageFormFactor.Horizontal);
 
-                    Assert.True(result.Success, result.Error);
-                    Assert.Equal(ThemeExportImageRoute.Fallback, result.Route);
-
-                    using var image = new Bitmap(path);
-                    Color fallback = ParseRgb("#AABBCC");
-                    Color main = ParseRgb("#112233");
-                    PixelStats stats = MeasureBackgroundPixels(
-                        image,
-                        new Rectangle(8, 8, image.Width - 16, image.Height - 28));
-
-                    Assert.True(
-                        stats.FallbackLike >= 50,
-                        $"Stable panel region must contain fallback background pixels; fallback={stats.FallbackLike}, main={stats.MainLike}, sampled={stats.Sampled}.");
-                    Assert.True(
-                        stats.FallbackLike > stats.MainLike,
-                        $"Fallback background must dominate the main GPU background; fallback={stats.FallbackLike}, main={stats.MainLike}, sampled={stats.Sampled}.");
+                    // GPU 主题不再有经典渲染图：明确失败、不产图、不冒充。
+                    Assert.False(result.Success);
+                    Assert.False(File.Exists(path));
+                    Assert.Contains("GPU", result.Error ?? string.Empty, StringComparison.Ordinal);
                 }
                 finally
                 {
                     session.Draft.DisposeFonts();
                 }
             });
+        }
+
+        [Fact]
+        public void InvalidGpuTheme_StillNoClassicArtifact()
+        {
+            RunSta(() =>
+            {
+                // backend=gpu 但 parameters 越界：类型判定只看声明，校验失败不改类型，
+                // 因此既不能出经典图，也不能出冒充 GPU 的图。
+                string json = """
+        {
+          "version": 3,
+          "name": "InvalidGpu",
+          "color": { "background": "#112233" },
+          "rendering": {
+            "version": 1,
+            "backend": "gpu",
+            "material": "cyber_punk",
+            "parameters": { "primaryCut": 999 }
+          }
+        }
+        """;
+                string name = "InvalidGpu";
+                string themePath = Path.Combine(_root, name + ".json");
+                byte[] bytes = new UTF8Encoding(false).GetBytes(json);
+                File.WriteAllBytes(themePath, bytes);
+                ThemeDocumentSession session = ThemeDocumentSession.FromSourceBytes(name, themePath, bytes);
+
+                foreach (ImageRoutePreference preference in new[]
+                {
+                    ImageRoutePreference.Auto,
+                    ImageRoutePreference.Classic
+                })
+                {
+                    string path = Path.Combine(_root, $"invalid-gpu-{preference}.png");
+                    ThemeImageExportResult result = ThemeExportService.ExportEffectImage(
+                        session, path, preference, ThemeExportImageFormFactor.Vertical);
+
+                    Assert.False(result.Success, $"{preference} 偏好不应产出效果图");
+                    Assert.False(File.Exists(path));
+                    Assert.Contains("rendering 段校验未通过", result.Error ?? "", StringComparison.Ordinal);
+                }
+
+                session.Draft.DisposeFonts();
+            });
+        }
+
+        private ThemeDocumentSession OpenClassicSession()
+        {
+            string name = "ContractClassic";
+            string path = Path.Combine(_root, name + ".json");
+            byte[] bytes = new UTF8Encoding(false).GetBytes(ClassicThemeJson);
+            File.WriteAllBytes(path, bytes);
+            return ThemeDocumentSession.FromSourceBytes(name, path, bytes);
         }
 
         private ThemeDocumentSession OpenSession()
@@ -350,50 +393,14 @@ namespace LiteMonitor.Tests
             ThemeImageExportResult result = ThemeExportService.ExportEffectImage(
                 session,
                 path,
-                ImageRoutePreference.Classic,
+                ImageRoutePreference.Auto,
                 formFactor);
 
             Assert.True(result.Success, result.Error);
-            Assert.Equal(ThemeExportImageRoute.Fallback, result.Route);
+            Assert.Equal(ThemeExportImageRoute.Classic, result.Route);
             using var image = new Bitmap(path);
             Assert.Equal(expectedWidth, image.Width);
             Assert.Equal(expectedHeight, image.Height);
-        }
-
-        private static PixelStats MeasureBackgroundPixels(Bitmap image, Rectangle region)
-        {
-            Color fallback = ParseRgb("#AABBCC");
-            Color main = ParseRgb("#112233");
-            int fallbackLike = 0;
-            int mainLike = 0;
-            int sampled = 0;
-
-            for (int y = region.Top; y < region.Bottom; y += 4)
-            {
-                for (int x = region.Left; x < region.Right; x += 4)
-                {
-                    Color pixel = image.GetPixel(x, y);
-                    sampled++;
-                    if (ColorDistanceSquared(pixel, fallback) <= 20 * 20) fallbackLike++;
-                    if (ColorDistanceSquared(pixel, main) <= 20 * 20) mainLike++;
-                }
-            }
-
-            return new PixelStats(sampled, fallbackLike, mainLike);
-        }
-
-        private static int ColorDistanceSquared(Color left, Color right)
-        {
-            int dr = left.R - right.R;
-            int dg = left.G - right.G;
-            int db = left.B - right.B;
-            return dr * dr + dg * dg + db * db;
-        }
-
-        private static Color ParseRgb(string html)
-        {
-            Color color = ColorTranslator.FromHtml(html);
-            return Color.FromArgb(color.R, color.G, color.B);
         }
 
         private static void WriteSentinelPng(string path, Size size, Color color)
@@ -429,6 +436,5 @@ namespace LiteMonitor.Tests
             if (failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();
         }
 
-        private readonly record struct PixelStats(int Sampled, int FallbackLike, int MainLike);
     }
 }

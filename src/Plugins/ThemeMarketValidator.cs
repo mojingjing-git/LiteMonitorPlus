@@ -120,10 +120,8 @@ namespace LiteMonitor.src.Plugins
                 }
 
                 // [S04] 已知颜色字段统一校验（与运行时/工作室同一校验器）：
-                // 只校验 color / backdrop / rendering.fallbackStyle 内的已知字段，
-                // 未知扩展字段不按颜色解析（计划 §6.2.4）。
-                // CLI 共享编译不做本项（依赖 src.Core 的 ThemeColorParser；与
-                // fallbackStyle 诊断项在 CLI 缺席的既有取舍一致）。
+                // 只校验 color / backdrop 内的已知字段，未知扩展字段不按颜色解析。
+                // CLI 共享编译不做本项（依赖 src.Core 的 ThemeColorParser）。
 #if !THEME_MARKET_CLI
                 IReadOnlyList<string> colorFailures = ThemeColorParser.ValidateThemeJson(root);
                 if (colorFailures.Count > 0)

@@ -319,17 +319,8 @@ namespace LiteMonitor
                         () => _ui.HardwareClient.GetLatestSnapshot(),
                         _ui.HardwareSamplingStatistics),
                     new RenderingDiagnosticProvider(
-                        () => new RenderingRouteStatusSnapshot(
-                            ThemeUsesGpuMaterial: ThemeManager.Current.Rendering is { } rendering &&
-                                string.Equals(rendering.Backend?.Trim(), ThemeRenderingConfig.GpuBackend,
-                                    StringComparison.OrdinalIgnoreCase),
-                            GpuEffectsEnabled: _cfg.GpuThemeEffectsEnabled,
-                            PresentationActive: _ui.IsGpuPresentationActive,
-                            LiveBackgroundActive: _ui.IsGpuLiveBackgroundActive,
-                            LiveBackgroundRequested: _ui.IsGpuLiveBackgroundRequested,
-                            RuntimeFailure: _ui.GpuRuntimeFailure,
-                            FallbackCode: _ui.GpuFallbackCode,
-                            WindowIsLayered: _winHelper.IsWindowLayered())),
+                        () => LiteMonitor.src.UI.SettingsPage.RenderingRouteStatusView.ComposeSnapshot(
+                            _cfg, _ui, _winHelper.IsWindowLayered())),
                     new WebDiagnosticProvider(
                         () => _cfg.WebServerEnabled,
                         () => LiteWebServer.Instance),
@@ -723,6 +714,11 @@ namespace LiteMonitor
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
+
+            // GPU 能力预探测后台预热：避免"第一次打开托盘菜单/设置页"时
+            // 在 UI 线程同步创建 D3D11 设备（驱动环境差时会看到菜单卡一下）。
+            _ = System.Threading.Tasks.Task.Run(
+                () => LiteMonitor.Rendering.Gpu.Device.GpuCapabilityProbe.Probe());
             // HandleCreated owns GPU-host creation. Rebuilding the host here
             // would replace the session that VisibleChanged just resumed and
             // turn every show into an unnecessary device/capture teardown.

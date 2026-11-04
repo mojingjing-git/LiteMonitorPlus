@@ -16,7 +16,7 @@ namespace LiteMonitor.Tests
     /// C-1a / C-1b：语义角色 → JSON 路径的映射**必须是该编辑目标下真实存在的描述符**。
     ///   旧实现对 GPU 主效果返回 <c>rendering.parameters.panel_color</c> /
     ///   <c>card_color</c> —— 这两个路径在主题模型里根本不存在（虚构路径），
-    ///   且 GPU 两个目标下不存在任何 <c>color.*</c> 描述符（配色项 Scope=Classic，不共享）。
+    ///   且 GPU 主效果目标下不存在任何 <c>color.*</c> 描述符（配色项 Scope=Classic，不共享）。
     /// </para>
     /// <para>
     /// C-2：点选定位的焦点必须落在**可编辑控件**上（旧实现取行首显示名 Label，不可聚焦）。
@@ -27,8 +27,7 @@ namespace LiteMonitor.Tests
         private static readonly ThemeEditTarget[] AllTargets =
         [
             ThemeEditTarget.Classic,
-            ThemeEditTarget.GpuMain,
-            ThemeEditTarget.GpuFallback
+            ThemeEditTarget.GpuMain
         ];
 
         private static readonly ThemePropertyCatalog.SemanticElementRole[] AllRoles =
@@ -78,7 +77,7 @@ namespace LiteMonitor.Tests
         }
 
         /// <summary>
-        /// C-1a 自检：GPU 两个目标下不得解析出经典作用域的配色路径
+        /// C-1a 自检：GPU 主效果目标下不得解析出经典作用域的配色路径
         /// （GPU 目标的配色由材质着色器决定，没有 color.* 描述符）。
         /// </summary>
         [Fact]
@@ -86,17 +85,15 @@ namespace LiteMonitor.Tests
         {
             Theme gpuTheme = CreateGpuTheme(ThemeRenderingConfig.CyberPunkMaterial);
 
-            foreach (ThemeEditTarget target in new[] { ThemeEditTarget.GpuMain, ThemeEditTarget.GpuFallback })
+            foreach (ThemePropertyCatalog.SemanticElementRole role in AllRoles)
             {
-                foreach (ThemePropertyCatalog.SemanticElementRole role in AllRoles)
-                {
-                    string path = ThemePropertyCatalog.ResolvePropertyPath(gpuTheme, role, target);
-                    if (path.Length == 0) continue;
+                string path = ThemePropertyCatalog.ResolvePropertyPath(
+                    gpuTheme, role, ThemeEditTarget.GpuMain);
+                if (path.Length == 0) continue;
 
-                    Assert.False(
-                        path.StartsWith("color.", StringComparison.Ordinal),
-                        $"GPU 目标 {target} 的角色 {role} 解析到了经典作用域路径 {path}");
-                }
+                Assert.False(
+                    path.StartsWith("color.", StringComparison.Ordinal),
+                    $"GPU 目标 {ThemeEditTarget.GpuMain} 的角色 {role} 解析到了经典作用域路径 {path}");
             }
         }
 
@@ -134,9 +131,9 @@ namespace LiteMonitor.Tests
             Assert.StartsWith("rendering.parameters.", panel, StringComparison.Ordinal);
             Assert.True(ThemePropertyCatalog.HasDescriptor(gpuTheme, panel, ThemeEditTarget.GpuMain));
 
-            // 兼容外观只有六槽：进度条颜色没有可编辑字段 ⇒ 必须诚实地返回空。
+            // GPU 主效果的进度条颜色由材质着色器决定，没有可编辑字段 ⇒ 必须诚实地返回空。
             string bar = ThemePropertyCatalog.ResolvePropertyPath(
-                gpuTheme, ThemePropertyCatalog.SemanticElementRole.ProgressBar, ThemeEditTarget.GpuFallback);
+                gpuTheme, ThemePropertyCatalog.SemanticElementRole.ProgressBar, ThemeEditTarget.GpuMain);
 
             Assert.Empty(bar);
         }
@@ -151,8 +148,8 @@ namespace LiteMonitor.Tests
             {
                 string dir = Path.Combine(Path.GetTempPath(), "LiteMonitor_Remediation_" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(dir);
-                string themeName = "整改GPU";
-                File.WriteAllText(Path.Combine(dir, themeName + ".json"), GpuThemeJson(themeName));
+                string themeName = "整改经典";
+                File.WriteAllText(Path.Combine(dir, themeName + ".json"), ClassicThemeJson(themeName));
 
                 ThemeDocumentStore.SetThemeDirForTests(dir);
                 ThemeDocumentStore.SetRecoveryDirForTests(Path.Combine(dir, "drafts"));
@@ -163,9 +160,7 @@ namespace LiteMonitor.Tests
                     form.Show();
                     form.OpenThemeForTesting(themeName);
 
-                    // 切到兼容外观目标（该目标下 ItemValue → rendering.fallbackStyle.text）
-                    form.SelectTargetForTesting(ThemeEditTarget.GpuFallback);
-
+                    // 经典主题锁定 Classic 单项目标（选择器禁用），ItemValue → color.textPrimary。
                     Assert.True(form.SelectPropertyByRole(ThemePropertyCatalog.SemanticElementRole.ItemValue));
 
                     Control? editor = form.InspectorForTesting.LastFocusedEditor;
@@ -173,6 +168,49 @@ namespace LiteMonitor.Tests
                     Assert.IsNotType<Label>(editor);
                     // 编辑器必须是真正的输入控件（TextBox / ComboBox / CheckBox 家族），不是展示控件。
                     Assert.IsAssignableFrom<TextBoxBase>(editor);
+                }
+                finally
+                {
+                    ThemeDocumentStore.SetThemeDirForTests(null);
+                    ThemeDocumentStore.ResetRecoveryDir();
+                    try { Directory.Delete(dir, true); } catch { }
+                }
+            });
+        }
+
+        /// <summary>
+        /// 两锁定入口（方案二）：目标选择器按文档类型给出单项且禁用 ——
+        /// 经典主题锁定"经典外观"，GPU 主题锁定"主效果（GPU）"，不再提供可切换的兼容外观视图。
+        /// </summary>
+        [Fact]
+        public void 目标选择器按文档类型锁定为单项且禁用()
+        {
+            RunSta(() =>
+            {
+                string dir = Path.Combine(Path.GetTempPath(), "LiteMonitor_Remediation_" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(dir);
+                File.WriteAllText(Path.Combine(dir, "整改经典.json"), ClassicThemeJson("整改经典"));
+                File.WriteAllText(Path.Combine(dir, "整改GPU.json"), GpuThemeJson("整改GPU"));
+
+                ThemeDocumentStore.SetThemeDirForTests(dir);
+                ThemeDocumentStore.SetRecoveryDirForTests(Path.Combine(dir, "drafts"));
+
+                try
+                {
+                    using var form = new ThemeStudioForm();
+                    form.Show();
+
+                    form.OpenThemeForTesting("整改经典");
+                    Assert.Equal(1, form.TargetComboForTesting.Items.Count);
+                    Assert.Equal("经典外观", form.TargetComboForTesting.Items[0]);
+                    Assert.False(form.TargetComboForTesting.Enabled);
+                    Assert.Equal(ThemeEditTarget.Classic, form.InspectorForTesting.Target);
+
+                    form.OpenThemeForTesting("整改GPU");
+                    Assert.Equal(1, form.TargetComboForTesting.Items.Count);
+                    Assert.Equal("主效果（GPU）", form.TargetComboForTesting.Items[0]);
+                    Assert.False(form.TargetComboForTesting.Enabled);
+                    Assert.Equal(ThemeEditTarget.GpuMain, form.InspectorForTesting.Target);
                 }
                 finally
                 {
@@ -227,13 +265,29 @@ namespace LiteMonitor.Tests
             "backend": "gpu",
             "material": "cyber_punk",
             "parameters": { "liveBackground": false, "primaryCut": 14, "secondaryCut": 9, "outlineWidth": 1, "glow": 12, "ambientRatio": 0.12, "panelOpacity": 0.965 },
-            "motion": { "targetFps": 30, "stateTransitionMs": 140, "scannerPeriodMs": 2800, "motionEnabled": true },
-            "fallback": { "backend": "legacy", "material": "legacy" },
-            "fallbackStyle": { "background": "#0A1017", "panelBackground": "#121B24", "border": "#345064", "text": "#E8F7FA", "mutedText": "#91A7B2", "accent": "#48E6F2" }
+            "motion": { "targetFps": 30, "stateTransitionMs": 140, "scannerPeriodMs": 2800, "motionEnabled": true }
           },
           "layout": { "rowHeight": 40, "padding": 12 },
           "font": { "family": "Microsoft YaHei UI", "value": 14.0 },
           "color": { "background": "#0A1017", "textTitle": "#E8F7FA", "textPrimary": "#FFFFFF" }
+        }
+        """;
+
+        private static string ClassicThemeJson(string name) => $$"""
+        {
+          "version": 3,
+          "name": "{{name}}",
+          "layout": { "rowHeight": 40, "padding": 12 },
+          "font": { "family": "Microsoft YaHei UI", "value": 14.0 },
+          "color": {
+            "background": "#0A1017",
+            "groupBackground": "#121B24",
+            "border": "#345064",
+            "textTitle": "#E8F7FA",
+            "textPrimary": "#FFFFFF",
+            "textSecondary": "#91A7B2",
+            "barLow": "#3D6B7D"
+          }
         }
         """;
 

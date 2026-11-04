@@ -189,17 +189,12 @@ namespace LiteMonitor.Tests
         }
 
         [Fact]
-        public void ValidateTheme_BackdropAndFallbackFields_AreValidated()
+        public void ValidateTheme_BackdropFields_AreValidated()
         {
             var theme = MakeTheme(configureBackdrop: b => b.GradientEnd = "notacolor");
-            theme.Rendering = new ThemeRenderingConfig
-            {
-                FallbackStyle = new ThemeFallbackStyle { Text = "#XYZXYZ" }
-            };
             var failures = ThemeColorParser.ValidateTheme(theme);
-            Assert.Equal(2, failures.Count);
+            Assert.Single(failures);
             Assert.Contains(failures, f => f.StartsWith("backdrop.GradientEnd", StringComparison.Ordinal));
-            Assert.Contains(failures, f => f.StartsWith("rendering.fallbackStyle.Text", StringComparison.Ordinal));
         }
 
         [Fact]
@@ -240,12 +235,13 @@ namespace LiteMonitor.Tests
         }
 
         [Fact]
-        public void ValidateThemeJson_FallbackStyleKnownFields_AreValidated()
+        public void ValidateThemeJson_LegacyFallbackStyleKeys_AreNotParsedAsColors()
         {
+            // 方案二：fallbackStyle 已退出模型，旧字段作为未知扩展键保留，
+            // 市场载荷校验不再按颜色解析它们（未知键一律跳过）。
             var root = ParseJson("{\"rendering\":{\"fallbackStyle\":{\"text\":\"notacolor\",\"accent\":\"#FF0000\"}}}");
             var failures = ThemeColorParser.ValidateThemeJson(root);
-            Assert.Single(failures);
-            Assert.Contains("rendering.fallbackStyle.text", failures[0], StringComparison.Ordinal);
+            Assert.Empty(failures);
         }
 
         [Fact]

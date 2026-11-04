@@ -268,13 +268,6 @@
     },
     {
       "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.DerivedThemeRuntimeFontTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.DeviceDiskSelectionTests",
       "tier": 2,
       "capabilities": [],
@@ -690,13 +683,6 @@
     {
       "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.LanguagePackTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.LegacyFallbackThemeRoutingTests",
       "tier": 2,
       "capabilities": [],
       "methods": []
@@ -1341,13 +1327,6 @@
     },
     {
       "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ThemeFallbackStyleTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.ThemeMarketContractTests",
       "tier": 2,
       "capabilities": [],
@@ -1429,7 +1408,7 @@
     },
     {
       "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ThemeStudioGpuSessionAndFallbackTests",
+      "class": "LiteMonitor.Tests.ThemeStudioGpuSessionTests",
       "tier": 4,
       "capabilities": [
         "Desktop"
@@ -1715,6 +1694,60 @@
         "Desktop"
       ],
       "methods": []
+    },
+    {
+      "assembly": "LiteMonitor.Tests",
+      "class": "LiteMonitor.Tests.GeometryForegroundTests",
+      "tier": 2,
+      "capabilities": [],
+      "methods": []
+    },
+    {
+      "assembly": "LiteMonitor.Tests",
+      "class": "LiteMonitor.Tests.GpuUnavailablePlaceholderTests",
+      "tier": 4,
+      "capabilities": [
+        "Desktop"
+      ],
+      "methods": []
+    },
+    {
+      "assembly": "LiteMonitor.Tests",
+      "class": "LiteMonitor.Tests.ThemeKindExclusionGateTests",
+      "tier": 2,
+      "capabilities": [],
+      "methods": []
+    },
+    {
+      "assembly": "LiteMonitor.Tests",
+      "class": "LiteMonitor.Tests.ThemeKindClassifierTests",
+      "tier": 2,
+      "capabilities": [],
+      "methods": []
+    },
+    {
+      "assembly": "LiteMonitor.Tests",
+      "class": "LiteMonitor.Tests.GpuCapabilityProbeTests",
+      "tier": 2,
+      "capabilities": [],
+      "methods": []
+    },
+    {
+      "assembly": "LiteMonitor.Tests",
+      "class": "LiteMonitor.Tests.PreviewViewportRegressionTests",
+      "tier": 4,
+      "capabilities": [
+        "Desktop"
+      ],
+      "methods": [
+        {
+          "method": "FirstGpuViewportAndVersionedFailureUseTheCurrentTheme",
+          "capabilities": [
+            "Desktop",
+            "Gpu"
+          ]
+        }
+      ]
     }
   ]
 }

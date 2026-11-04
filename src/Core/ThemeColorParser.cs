@@ -78,17 +78,6 @@ namespace LiteMonitor.src.Core
             nameof(BackdropConfig.GradientEnd)
         };
 
-        /// <summary>rendering.fallbackStyle 节点内的已知颜色字段。</summary>
-        internal static readonly string[] KnownFallbackColorFieldNames =
-        {
-            nameof(ThemeFallbackStyle.Background),
-            nameof(ThemeFallbackStyle.PanelBackground),
-            nameof(ThemeFallbackStyle.Border),
-            nameof(ThemeFallbackStyle.Text),
-            nameof(ThemeFallbackStyle.MutedText),
-            nameof(ThemeFallbackStyle.Accent)
-        };
-
         /// <summary>
         /// 统一解析入口。成功时返回解析后的颜色；失败时返回独立失败状态与诊断。
         /// 结果缓存区分成功与失败，同一输入结论稳定。
@@ -215,8 +204,8 @@ namespace LiteMonitor.src.Core
         }
 
         /// <summary>
-        /// 校验主题对象内的全部已知颜色字段（color 节点 + backdrop 节点 +
-        /// rendering.fallbackStyle 节点）。返回 "字段路径: 诊断" 列表；空列表 = 全部合法。
+        /// 校验主题对象内的全部已知颜色字段（color 节点 + backdrop 节点）。
+        /// 返回 "字段路径: 诊断" 列表；空列表 = 全部合法。
         /// 未知扩展字段一律跳过，不按颜色解析。
         /// </summary>
         public static IReadOnlyList<string> ValidateTheme(Theme? theme)
@@ -228,11 +217,6 @@ namespace LiteMonitor.src.Core
 
             if (theme.Backdrop != null)
                 CollectColorFields(theme.Backdrop, "backdrop", KnownBackdropColorFieldNames, failures);
-
-            if (theme.Rendering?.FallbackStyle != null)
-                CollectColorFields(
-                    theme.Rendering.FallbackStyle, "rendering.fallbackStyle",
-                    KnownFallbackColorFieldNames, failures);
 
             return failures;
         }
@@ -252,8 +236,8 @@ namespace LiteMonitor.src.Core
         }
 
         /// <summary>
-        /// [S04] 主题市场载荷校验：只校验 color / backdrop / rendering.fallbackStyle
-        /// 节点内的**已知**字段；节点缺失或字段缺失不报错；未知扩展字段不按颜色解析。
+        /// [S04] 主题市场载荷校验：只校验 color / backdrop 节点内的**已知**字段；
+        /// 节点缺失或字段缺失不报错；未知扩展字段不按颜色解析。
         /// 返回空列表 = 通过。
         /// </summary>
         public static IReadOnlyList<string> ValidateThemeJson(JsonElement root)
@@ -263,28 +247,6 @@ namespace LiteMonitor.src.Core
 
             ValidateSection(root, "color", KnownColorFieldNames, failures);
             ValidateSection(root, "backdrop", KnownBackdropColorFieldNames, failures);
-
-            if (root.TryGetProperty("rendering", out JsonElement rendering) &&
-                rendering.ValueKind == JsonValueKind.Object &&
-                rendering.TryGetProperty("fallbackStyle", out JsonElement fallbackStyle) &&
-                fallbackStyle.ValueKind == JsonValueKind.Object)
-            {
-                foreach (string field in KnownFallbackColorFieldNames)
-                {
-                    string camel = char.ToLowerInvariant(field[0]) + field[1..];
-                    if (fallbackStyle.TryGetProperty(camel, out JsonElement value) &&
-                        value.ValueKind == JsonValueKind.String)
-                    {
-                        string raw = value.GetString() ?? "";
-                        if (!string.IsNullOrWhiteSpace(raw))
-                        {
-                            var parsed = TryParse(raw);
-                            if (!parsed.Success)
-                                failures.Add($"rendering.fallbackStyle.{camel}: {parsed.Diagnostic}");
-                        }
-                    }
-                }
-            }
 
             return failures;
         }

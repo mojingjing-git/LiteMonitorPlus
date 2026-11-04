@@ -23,8 +23,8 @@ namespace LiteMonitor.Tests;
 /// 覆盖门禁 G-TH1 ~ G-TH4：
 /// a) 文件存在性与反序列化 (version == 5, backend == "gpu", rendering.material 为有效枚举)。
 /// b) rendering.Validate() 必须产出 0 个错误，非致命诊断为 0。
-/// c) fallbackStyle 6 色齐备且均为不透明色 (A == 255)，满足 WCAG AA 可读性。
-/// d) LegacyFallbackStyleResolver.BuildDerivedTheme(theme) 派生纯 CLR Legacy 主题强一致性。
+/// c) GPU 主题"本机不可用"占位配色为不透明中性色，满足 WCAG AA 可读性。
+/// d) 内置 GPU 主题不再携带经典回退着装字段（rendering.fallback / fallbackStyle 已退出模型）。
 /// e) ThemeExportService.ExportEffectImage / ThemeDocumentStore / Session 读写与往返保存。
 /// f) Layout、Font、Color 结构与字段符合 ThemeConfig 契约。
 /// </summary>
@@ -165,91 +165,51 @@ public sealed class FlagshipGpuThemeTests : IDisposable
     }
 
     // ================================================================
-    // C. fallbackStyle 6 色齐备且均为不透明色 (A == 255)，满足 WCAG AA
+    // C. 占位呈现的中性配色：不透明 + WCAG AA 可读
     // ================================================================
 
-    [Theory]
-    [InlineData("NixieTube_Brass_GPU")]
-    [InlineData("CosmicAurora_Nebula_GPU")]
-    [InlineData("RetroCRT_Phosphor_GPU")]
-    public void Theme_FallbackStyle_CompleteOpaqueAndReadable(string themeName)
+    [Fact]
+    public void GpuUnavailablePlaceholderColorsAreOpaqueAndReadable()
     {
-        Theme theme = LoadThemeFromFile(themeName);
-        Assert.NotNull(theme.Rendering);
-        ThemeFallbackStyle? style = theme.Rendering.FallbackStyle;
+        string background = LegacyFallbackStyleResolver.DefaultBackground;
+        Color[] palette =
+        [
+            ThemeManager.ParseColor(background),
+            ThemeManager.ParseColor(LegacyFallbackStyleResolver.DefaultPanelBackground),
+            ThemeManager.ParseColor(LegacyFallbackStyleResolver.DefaultBorder),
+            ThemeManager.ParseColor(LegacyFallbackStyleResolver.DefaultText),
+            ThemeManager.ParseColor(LegacyFallbackStyleResolver.DefaultMutedText),
+            ThemeManager.ParseColor(LegacyFallbackStyleResolver.DefaultAccent),
+        ];
 
-        Assert.NotNull(style);
-        Assert.False(string.IsNullOrWhiteSpace(style.Background), "fallbackStyle.background 不能为空");
-        Assert.False(string.IsNullOrWhiteSpace(style.PanelBackground), "fallbackStyle.panelBackground 不能为空");
-        Assert.False(string.IsNullOrWhiteSpace(style.Border), "fallbackStyle.border 不能为空");
-        Assert.False(string.IsNullOrWhiteSpace(style.Text), "fallbackStyle.text 不能为空");
-        Assert.False(string.IsNullOrWhiteSpace(style.MutedText), "fallbackStyle.mutedText 不能为空");
-        Assert.False(string.IsNullOrWhiteSpace(style.Accent), "fallbackStyle.accent 不能为空");
+        foreach (Color color in palette)
+        {
+            Assert.Equal(255, color.A);
+        }
 
-        // 验证支持的颜色文本格式
-        Assert.True(LegacyFallbackStyleResolver.IsSupportedColorText(style.Background));
-        Assert.True(LegacyFallbackStyleResolver.IsSupportedColorText(style.PanelBackground));
-        Assert.True(LegacyFallbackStyleResolver.IsSupportedColorText(style.Border));
-        Assert.True(LegacyFallbackStyleResolver.IsSupportedColorText(style.Text));
-        Assert.True(LegacyFallbackStyleResolver.IsSupportedColorText(style.MutedText));
-        Assert.True(LegacyFallbackStyleResolver.IsSupportedColorText(style.Accent));
-
-        // 验证全部为不透明色 (A == 255)
-        Color bg = ThemeManager.ParseColor(style.Background);
-        Color pbg = ThemeManager.ParseColor(style.PanelBackground);
-        Color border = ThemeManager.ParseColor(style.Border);
-        Color text = ThemeManager.ParseColor(style.Text);
-        Color muted = ThemeManager.ParseColor(style.MutedText);
-        Color accent = ThemeManager.ParseColor(style.Accent);
-
-        Assert.Equal(255, bg.A);
-        Assert.Equal(255, pbg.A);
-        Assert.Equal(255, border.A);
-        Assert.Equal(255, text.A);
-        Assert.Equal(255, muted.A);
-        Assert.Equal(255, accent.A);
-
-        // WCAG AA 可读性断言：正文对比度 >= 4.5，次要文字 >= 3.0
-        double textContrast = ContrastRatio(style.Text, style.Background);
-        double mutedContrast = ContrastRatio(style.MutedText, style.Background);
-
-        Assert.True(textContrast >= 4.5d, $"主题 {themeName} 正文对比度不足 4.5: 实测 {textContrast:F2}");
-        Assert.True(mutedContrast >= 3.0d, $"主题 {themeName} 次要文字对比度不足 3.0: 实测 {mutedContrast:F2}");
+        Assert.True(
+            ContrastRatio(LegacyFallbackStyleResolver.DefaultText, background) >= 4.5d,
+            "占位正文对比度不足 4.5");
+        Assert.True(
+            ContrastRatio(LegacyFallbackStyleResolver.DefaultMutedText, background) >= 3.0d,
+            "占位次要文字对比度不足 3.0");
     }
 
-    // ================================================================
-    // D. LegacyFallbackStyleResolver.BuildDerivedTheme 强一致性
-    // ================================================================
-
     [Theory]
     [InlineData("NixieTube_Brass_GPU")]
     [InlineData("CosmicAurora_Nebula_GPU")]
     [InlineData("RetroCRT_Phosphor_GPU")]
-    public void Theme_BuildDerivedTheme_MatchesFallbackStyleAndSharesFonts(string themeName)
+    [InlineData("CyberPunk_GPU")]
+    [InlineData("LiquidGlass_GPU")]
+    [InlineData("LiquidGlass_Toolbar_GPU")]
+    public void PackagedGpuThemesCarryNoClassicFallbackDressing(string themeName)
     {
-        Theme theme = LoadThemeFromFile(themeName);
-        Assert.NotNull(theme.Rendering?.FallbackStyle);
-        ThemeFallbackStyle fallback = theme.Rendering.FallbackStyle;
-
-        Theme derived = LegacyFallbackStyleResolver.BuildDerivedTheme(theme);
-
-        Assert.NotNull(derived);
-        Assert.NotNull(derived.Color);
-
-        // 强一致性映射验证
-        Assert.Equal(fallback.Background, derived.Color.Background);
-        Assert.Equal(fallback.PanelBackground, derived.Color.GroupBackground);
-        Assert.Equal(fallback.Border, derived.Color.Border);
-        Assert.Equal(fallback.Text, derived.Color.TextPrimary);
-        Assert.Equal(fallback.MutedText, derived.Color.TextSecondary);
-        Assert.Equal(fallback.Accent, derived.Color.TextTitle);
-
-        // 共享源主题 5 个 Font 实例所有权合同
-        Assert.Same(theme.FontTitle, derived.FontTitle);
-        Assert.Same(theme.FontGroup, derived.FontGroup);
-        Assert.Same(theme.FontItem, derived.FontItem);
-        Assert.Same(theme.FontValue, derived.FontValue);
-        Assert.Same(theme.FontTaskbar, derived.FontTaskbar);
+        // 方案二：经典回退着装字段已退出模型，主题文件不再声明它们。
+        string path = Path.Combine(ResolveThemesDirectory(), themeName + ".json");
+        using JsonDocument document = JsonDocument.Parse(File.ReadAllText(path));
+        JsonElement rendering = document.RootElement.GetProperty("rendering");
+        Assert.False(rendering.TryGetProperty("fallback", out _));
+        Assert.False(rendering.TryGetProperty("fallbackStyle", out _));
     }
 
     // ================================================================
@@ -306,32 +266,23 @@ public sealed class FlagshipGpuThemeTests : IDisposable
             Assert.NotNull(reopened.Draft.Rendering);
             Assert.Equal(originalMaterial, reopened.Draft.Rendering.Material);
 
-            // 4. 导出效果图验证 (竖向与横向)
+            // 4. 效果图导出语义验证（方案二：GPU 主题没有经典渲染图，竖向与横向都拒绝出图）
             RunSta(() =>
             {
-                string verticalPng = Path.Combine(_tempDir, $"{themeName}_vert.png");
-                var vertResult = ThemeExportService.ExportEffectImage(
-                    session,
-                    verticalPng,
-                    ImageRoutePreference.Classic,
-                    ThemeExportImageOrientation.Vertical);
+                foreach (ThemeExportImageOrientation orientation in new[]
+                {
+                    ThemeExportImageOrientation.Vertical,
+                    ThemeExportImageOrientation.Horizontal
+                })
+                {
+                    string png = Path.Combine(_tempDir, $"{themeName}_{orientation}.png");
+                    var result = ThemeExportService.ExportEffectImage(
+                        session, png, ImageRoutePreference.Classic, orientation);
 
-                Assert.True(vertResult.Success, vertResult.Error);
-                Assert.True(File.Exists(verticalPng));
-                Assert.True(new FileInfo(verticalPng).Length > 0);
-                Assert.Equal(ThemeExportImageRoute.Fallback, vertResult.Route);
-
-                string horizontalPng = Path.Combine(_tempDir, $"{themeName}_horiz.png");
-                var horizResult = ThemeExportService.ExportEffectImage(
-                    session,
-                    horizontalPng,
-                    ImageRoutePreference.Classic,
-                    ThemeExportImageOrientation.Horizontal);
-
-                Assert.True(horizResult.Success, horizResult.Error);
-                Assert.True(File.Exists(horizontalPng));
-                Assert.True(new FileInfo(horizontalPng).Length > 0);
-                Assert.Equal(ThemeExportImageRoute.Fallback, horizResult.Route);
+                    Assert.False(result.Success, $"{orientation} 方向不应产出经典图");
+                    Assert.Contains("经典渲染图", result.Error ?? string.Empty, StringComparison.Ordinal);
+                    Assert.False(File.Exists(png));
+                }
             });
         }
         finally

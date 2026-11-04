@@ -21,7 +21,9 @@ namespace LiteMonitor.Tests
             string? fallbackCode = null,
             bool layered = false,
             bool guardConservative = false,
-            string? guardCode = null) => new(
+            string? guardCode = null,
+            bool themeUnavailable = false,
+            bool retryPending = false) => new(
                 ThemeUsesGpuMaterial: themeUsesGpuMaterial,
                 GpuEffectsEnabled: gpuEffects,
                 PresentationActive: presenting,
@@ -31,7 +33,9 @@ namespace LiteMonitor.Tests
                 FallbackCode: fallbackCode,
                 WindowIsLayered: layered,
                 GpuGuardConservative: guardConservative,
-                GpuGuardStatusCode: guardCode);
+                GpuGuardStatusCode: guardCode,
+                ThemeUnavailable: themeUnavailable,
+                GpuRetryPending: retryPending);
 
         [Fact]
         public void LegacyThemeWithoutGpuSwitchReportsLegacyOnly()
@@ -54,13 +58,29 @@ namespace LiteMonitor.Tests
         }
 
         [Fact]
-        public void GpuThemeWithEffectsOffReportsOptInReason()
+        public void GpuThemeWithEffectsOffReportsUnavailableKind()
         {
-            var lines = RenderingRouteStatusBuilder.Build(Snap(gpuEffects: false));
+            // 生产链路：Decide 产出 GpuUnavailable(reason) ⇒ FallbackCode 携带原因。
+            var lines = RenderingRouteStatusBuilder.Build(Snap(
+                presenting: false,
+                gpuEffects: false,
+                fallbackCode: "gpu_effects_opt_in_required",
+                themeUnavailable: true));
 
             Assert.Single(lines);
-            Assert.Equal(RenderingRouteStatusKind.NotStarted, lines[0].Kind);
+            Assert.Equal(RenderingRouteStatusKind.GpuThemeUnavailable, lines[0].Kind);
             Assert.Equal("gpu_effects_opt_in_required", lines[0].Detail);
+        }
+
+        [Fact]
+        public void GpuThemeRetryPendingReportsRetryingKind()
+        {
+            var lines = RenderingRouteStatusBuilder.Build(
+                Snap(themeUnavailable: true, retryPending: true, fallbackCode: "gpu_device_initialization_failed"));
+
+            Assert.Single(lines);
+            Assert.Equal(RenderingRouteStatusKind.GpuThemeRetrying, lines[0].Kind);
+            Assert.Equal("gpu_device_initialization_failed", lines[0].Detail);
         }
 
         [Fact]
@@ -204,15 +224,18 @@ namespace LiteMonitor.Tests
         }
 
         [Fact]
-        public void GuardLineAbsentWhenEffectsAreOff()
+        public void GuardLineAbsentWhenThemeUnavailable()
         {
-            // 普通未启用 GPU（opt-in）是独立原因，守卫行不与之混叠。
-            var lines = RenderingRouteStatusBuilder.Build(
-                Snap(presenting: false, gpuEffects: false, guardConservative: true));
+            // 占位态（安全模式/特效关闭/设备失败）是独立原因，守卫行不与之混叠。
+            var lines = RenderingRouteStatusBuilder.Build(Snap(
+                presenting: false,
+                fallbackCode: "safe_mode",
+                guardConservative: true,
+                themeUnavailable: true));
 
             var line = Assert.Single(lines);
-            Assert.Equal(RenderingRouteStatusKind.NotStarted, line.Kind);
-            Assert.Equal("gpu_effects_opt_in_required", line.Detail);
+            Assert.Equal(RenderingRouteStatusKind.GpuThemeUnavailable, line.Kind);
+            Assert.Equal("safe_mode", line.Detail);
         }
     }
 }

@@ -96,6 +96,20 @@ namespace LiteMonitor.src.UI.SettingsPage
             AddGroupToPage(group);
         }
 
+        /// <summary>主题条目的路线后缀：GPU 主题在本机不可用时直接标注（预探测事实源）。</summary>
+        private static string ThemeRouteSuffix(string name)
+        {
+            if (!ThemeManager.IsGpuTheme(name))
+            {
+                return LanguageManager.T("Menu.RouteSuffixGdi");
+            }
+
+            return Rendering.Gpu.Device.GpuCapabilityProbe.Probe().Availability
+                == Rendering.Gpu.Device.GpuAvailability.Available
+                ? LanguageManager.T("Menu.RouteSuffixGpu")
+                : LanguageManager.T("Menu.RouteSuffixGpuUnavailable");
+        }
+
         private void CreateAppearanceCard()
         {
             var group = new LiteSettingsGroup(LanguageManager.T("Menu.Appearance"));
@@ -105,9 +119,7 @@ namespace LiteMonitor.src.UI.SettingsPage
             group.AddComboPair(this, LanguageManager.T("Menu.Theme"),
                 ThemeManager.GetAvailableThemes().Select(n => (object)new
                 {
-                    Label = n + (ThemeManager.IsGpuTheme(n)
-                        ? LanguageManager.T("Menu.RouteSuffixGpu")
-                        : LanguageManager.T("Menu.RouteSuffixGdi")),
+                    Label = n + ThemeRouteSuffix(n),
                     Value = n
                 }),
                 () => Config.Skin,

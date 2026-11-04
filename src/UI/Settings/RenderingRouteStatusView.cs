@@ -38,21 +38,33 @@ namespace LiteMonitor.src.UI.SettingsPage
             return ZH(chinese, $"GPU 材质（{material}）", $"GPU material ({material})");
         }
 
+        /// <summary>
+        /// 状态行取数的唯一入口：设置页、诊断中心与诊断包共用，避免两处字段漂移
+        /// （漏传一个字段就会让诊断包看不到"本机不可用"）。
+        /// </summary>
+        public static RenderingRouteStatusSnapshot ComposeSnapshot(
+            Settings config, UIController? ui, bool windowIsLayered) => new(
+            ThemeUsesGpuMaterial: IsGpuTheme(ThemeManager.Current.Rendering),
+            GpuEffectsEnabled: config.GpuThemeEffectsEnabled,
+            PresentationActive: ui?.IsGpuPresentationActive == true,
+            LiveBackgroundActive: ui?.IsGpuLiveBackgroundActive == true,
+            LiveBackgroundRequested: ui?.IsGpuLiveBackgroundRequested == true,
+            RuntimeFailure: ui?.GpuRuntimeFailure,
+            FallbackCode: ui?.GpuFallbackCode,
+            WindowIsLayered: windowIsLayered,
+            GpuGuardConservative: GpuStartupGuard.Shared.ConservativeForThisProcess,
+            GpuGuardStatusCode: GpuStartupGuard.Shared.StatusCode,
+            ThemeUnavailable: ui?.IsGpuThemeUnavailable == true,
+            GpuRetryPending: ui?.IsGpuStartRetryPending == true);
+
         /// <summary>状态行聚合（取数自 Config / UI / MainForm；null 传播安全）。</summary>
         public static IReadOnlyList<string> ComposeStatusLines(
             Settings config, UIController? ui, MainForm? mainForm, bool chinese)
         {
-            var snapshot = new RenderingRouteStatusSnapshot(
-                ThemeUsesGpuMaterial: IsGpuTheme(ThemeManager.Current.Rendering),
-                GpuEffectsEnabled: config.GpuThemeEffectsEnabled,
-                PresentationActive: ui?.IsGpuPresentationActive == true,
-                LiveBackgroundActive: ui?.IsGpuLiveBackgroundActive == true,
-                LiveBackgroundRequested: ui?.IsGpuLiveBackgroundRequested == true,
-                RuntimeFailure: ui?.GpuRuntimeFailure,
-                FallbackCode: ui?.GpuFallbackCode,
-                WindowIsLayered: mainForm is { IsHandleCreated: true } && mainForm.IsWindowLayered(),
-                GpuGuardConservative: GpuStartupGuard.Shared.ConservativeForThisProcess,
-                GpuGuardStatusCode: GpuStartupGuard.Shared.StatusCode);
+            var snapshot = ComposeSnapshot(
+                config,
+                ui,
+                mainForm is { IsHandleCreated: true } && mainForm.IsWindowLayered());
 
             var lines = new List<string>();
             foreach (RenderingRouteStatusLine line in RenderingRouteStatusBuilder.Build(snapshot))
@@ -72,6 +84,8 @@ namespace LiteMonitor.src.UI.SettingsPage
                         StringComparison.Ordinal)
                         ? "Menu.RouteStatus.GpuGuardStorage"
                         : "Menu.RouteStatus.GpuGuardUnclean",
+                    RenderingRouteStatusKind.GpuThemeUnavailable => "Menu.RouteStatus.GpuUnavailable",
+                    RenderingRouteStatusKind.GpuThemeRetrying => "Menu.RouteStatus.Retrying",
                     RenderingRouteStatusKind.LayeredDiagnostic => "Menu.RouteStatus.LayeredNote",
                     _ => "Menu.RouteStatus.NotStarted"
                 };
