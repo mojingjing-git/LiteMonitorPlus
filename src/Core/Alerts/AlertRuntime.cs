@@ -27,6 +27,32 @@ namespace LiteMonitor.src.Core.Alerts
 
         public long CurrentBatchId => _batchId;
 
+        // ★ 样本字典按 (SessionEpoch, BatchId) 缓存：快照不可变，同一批次的重复 UI Tick
+        //   内容完全相同，重建字典是纯重复分配（进程内快照含全部目录传感器样本）。
+        //   ★ 只缓存字典、不短路评估：规则集的变更检测与评估仍按原路径每 tick 执行，
+        //   否则设置页就地修改规则（引用不变）时会漏评新阈值。
+        private readonly Dictionary<string, MetricSample> _samplesCache = new(StringComparer.Ordinal);
+        private (int Epoch, long Batch)? _samplesCacheKey;
+
+        private Dictionary<string, MetricSample> ResolveSamples(HardwareSnapshot snapshot)
+        {
+            if (_samplesCacheKey is { } key &&
+                key.Epoch == snapshot.SessionEpoch &&
+                key.Batch == snapshot.BatchId)
+            {
+                return _samplesCache;
+            }
+
+            _samplesCache.Clear();
+            foreach (MetricSample sample in snapshot.Samples)
+            {
+                // 同一 Key 可能因设备/来源重复；保留第一条稳定身份样本。
+                if (!_samplesCache.ContainsKey(sample.Key)) _samplesCache[sample.Key] = sample;
+            }
+            _samplesCacheKey = (snapshot.SessionEpoch, snapshot.BatchId);
+            return _samplesCache;
+        }
+
         /// <summary>
         /// R07：生产入口必须消费已发布的 HardwareSnapshot，不能再用 UI 缓存读数
         /// 伪造批次/采样时刻。同一 snapshot.BatchId 的重复 UI Tick 会被评估器丢弃。
@@ -45,12 +71,7 @@ namespace LiteMonitor.src.Core.Alerts
                 _sourceOriginMonoMs = null;
             }
 
-            Dictionary<string, MetricSample> samples = new(StringComparer.Ordinal);
-            foreach (MetricSample sample in snapshot.Samples)
-            {
-                // 同一 Key 可能因设备/来源重复；保留第一条稳定身份样本。
-                if (!samples.ContainsKey(sample.Key)) samples[sample.Key] = sample;
-            }
+            Dictionary<string, MetricSample> samples = ResolveSamples(snapshot);
 
             ApplyRuleSetChange(rules);
             long batchId = snapshot.BatchId;

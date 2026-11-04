@@ -90,6 +90,14 @@ namespace LiteMonitor
         /// <summary>上一次写入排障日志的状态快照（用于只在状态变化时落一行）。</summary>
         private string? _lastGpuDiagnosticSnapshot;
 
+        /// <summary>
+        /// 诊断写入的**廉价哨兵**：只含真正的状态字段（屏幕、路线、捕获、回退原因码、
+        /// 窗口位置/尺寸/状态）。刻意**不含**呈现帧数——它每帧增长但不是状态变化，
+        /// 若纳入哨兵会让 GPU 激活时每个 tick 都拼字符串并写盘。
+        /// </summary>
+        private (string Screen, string Route, bool Capture, string Fallback,
+            Point Location, Size Size, FormWindowState State) _lastGpuDiagnosticSentinel;
+
         /// <summary>上一次采样到的已呈现帧数（用于判定"呈现停滞"）。</summary>
         private int _lastPresentedFrameCount;
 
@@ -142,12 +150,23 @@ namespace LiteMonitor
         // ================================================================
         // 【GPU T03 / 合同 §4.6 / GPU T05】legacy 回退样式的**派生**覆盖值
         // ================================================================
-        // ★ GPU→legacy 过渡时，用 resolver 的输出派生一份 legacy 外观样式，
-        //   驱动 legacy 渲染。
-        // ★ **绝不**修改 theme.Color、**绝不**修改 ThemeManager.Current ——
-        //   派生值是一份**独立副本**（见 BuildLegacyFallbackTheme）。
-        // ★ **绝不**新增任何写盘路径（不改原主题 JSON、不保存/覆盖原文件）。
-        private Theme? _legacyFallbackTheme;
+        // ★ GPU 主题在本机不可用时的**占位态**：非空 = 面板显示固定中性占位
+        //   （含原因码），不派生经典外观、不渲染指标。用户选择保留为期望路由。
+        private string? _gpuUnavailableReason;
+
+        // 启动延迟重试窗口内同样按"不可用"呈现（否则这段时间会用 GPU 主题的
+        // color.* 走经典管线画指标，与占位规范不符）。
+        private volatile bool _gpuStartupRetrying;
+
+        /// <summary>面板当前应显示占位（含重试窗口）。</summary>
+        private bool IsGpuPlaceholderActive =>
+            _gpuUnavailableReason is not null
+            || (_gpuStartupRetrying
+                && ThemeManager.Current.Rendering?.IsGpuRequested == true);
+
+        /// <summary>占位画面显示的原因码。</summary>
+        private string PlaceholderReasonCode =>
+            _gpuUnavailableReason ?? (_gpuStartupRetrying ? "gpu_startup_retrying" : "gpu_unavailable");
 
         /// <summary>
         /// 外观上下文变化事件（换肤 / DPI 变化 / 布局重建后触发）。
@@ -173,6 +192,15 @@ namespace LiteMonitor
 
         public List<Column> GetTaskbarColumns() => _hxColsTaskbar;
         public List<GroupLayoutInfo> GetMainGroups() => _groups;
+
+        /// <summary>GPU 主题在本机不可用（占位呈现态）。供渲染路线状态行取数。</summary>
+        public bool IsGpuThemeUnavailable =>
+            _gpuUnavailableReason is not null
+            || _gpuStartupRetrying
+            || _gpuRoute?.Route == RenderingRoute.GpuUnavailable;
+
+        /// <summary>GPU 启动延迟重试窗口进行中。供渲染路线状态行取数。</summary>
+        public bool IsGpuStartRetryPending => _gpuStartRetryTimer?.Enabled == true;
 
         public bool IsGpuPresentationActive =>
             _gpuPresentation?.IsActive == true;
@@ -204,7 +232,7 @@ namespace LiteMonitor
             try
             {
                 if (_disposed || _form.IsDisposed) return;
-                if (_gpuRoute?.IsGpu != true || _gpuPresentation is null) return;
+                if (_gpuRoute?.GpuPresentationRequested != true || _gpuPresentation is null) return;
                 if (!_gpuPresentation.IsActive) return;
                 if (_gpuPresentation.IsSuspended) return;
                 if (!_form.Visible || _form.WindowState == FormWindowState.Minimized) return;
@@ -262,11 +290,29 @@ namespace LiteMonitor
                     // 取不到屏幕信息不影响日志本身。
                 }
 
+                // ★ 先用廉价哨兵比较：拼接诊断文本要跑 GpuPresentationDiagnosticText()
+                //   （内部含 Diagnostics() 的数组拷贝/排序），每 tick 无条件构建属于
+                //   纯浪费——状态字段没变时结果必然不变。
+                var sentinel = (
+                    Screen: screen,
+                    Route: _gpuRoute?.Route.ToString() ?? "none",
+                    Capture: _gpuRoute?.CaptureRequested == true,
+                    Fallback: _gpuFallbackCode ?? "none",
+                    Location: _form.Location,
+                    Size: _form.Size,
+                    State: _form.WindowState);
+                if (sentinel.Equals(_lastGpuDiagnosticSentinel))
+                {
+                    return;
+                }
+                _lastGpuDiagnosticSentinel = sentinel;
+
                 string snapshot = string.Join(
                     " | ",
                     "screen=" + screen,
                     "loc=" + _form.Location.X + "," + _form.Location.Y,
                     "size=" + _form.Width + "x" + _form.Height,
+                    "state=" + _form.WindowState,
                     "route=" + (_gpuRoute?.Route.ToString() ?? "none"),
                     "capture=" + (_gpuRoute?.CaptureRequested == true ? "on" : "off"),
                     "fallback=" + (_gpuFallbackCode ?? "none"),
@@ -405,6 +451,8 @@ namespace LiteMonitor
 
             // Web 端颜色快照：启动时与每次换肤各发布一次
             // （网页端刻意不推送、不轮询 —— 浏览器刷新后取到新配色）
+            // 换肤时先按主题本体发布；若随后落入"本机不可用"占位，
+            // EnterGpuUnavailablePresentation 会用中性配色覆盖（顺序在 ApplyGpuRenderingRoute）。
             WebThemeColorPublisher.PublishFromTheme(t);
 
             TaskbarRenderer.ReloadStyle(_cfg);
@@ -432,21 +480,16 @@ namespace LiteMonitor
             
             _layoutDirty = true;
 
-            // ★【合同 §4.6 / GPU T05】主题被重新加载 ⇒ 派生回退样式必须跟着重算
-            //   （否则派生副本会持有旧主题的 Layout / Rendering）。
-            RefreshLegacyFallbackTheme(t);
-
             // 4. 安全释放旧主题的字体
-            //   ★【LM-071 / R07】必须**晚于** RefreshLegacyFallbackTheme(t)：
-            //     派生主题与源主题**共享同一批 Font 实例**（见 LegacyFallbackStyleBridge.BuildDerivedTheme），
-            //     先释放旧主题的字体 ⇒ 派生主题仍引用它们 ⇒ 悬垂引用。
-            //   此时 Current 已经是新主题、派生覆盖也已重算或清空 ⇒ 释放旧的是安全的。
+            //   （此时 Current 已经是新主题 ⇒ 释放旧的是安全的。）
             if (oldTheme != null && oldTheme != t)
             {
                 oldTheme.DisposeFonts();
             }
 
-            _form.BackColor = ThemeManager.ParseColor(CurrentRenderTheme.Color.Background);
+            _form.BackColor = IsGpuPlaceholderActive
+                ? GpuUnavailablePlaceholderBackground
+                : ThemeManager.ParseColor(ThemeManager.Current.Color.Background);
 
             _timer.Interval = ComputeUiRefreshIntervalMs(_cfg.RefreshMs);
             _form.Invalidate();
@@ -532,18 +575,18 @@ namespace LiteMonitor
 
             if (!_transition.CanStartGpuPresentation)
             {
-                // 合同 §8.4：只有 Phase == Stable 且 ExpectedRoute.IsGpu 才允许拉起 GPU。
+                // 合同 §8.4：只有 Phase == Stable 且 ExpectedRoute 要求 GPU 呈现 才允许拉起 GPU。
                 return;
             }
 
-            if (_gpuRoute?.IsGpu != true)
+            if (_gpuRoute?.GpuPresentationRequested != true)
             {
                 return;
             }
 
             StopGpuPresentation();
             if (_gpuPresentation is not null) return;
-            if (_form.IsHandleCreated && _gpuRoute?.IsGpu == true)
+            if (_form.IsHandleCreated && _gpuRoute?.GpuPresentationRequested == true)
             {
                 // ★ 宿主会话代次 +1（合同 §2 维度 5 的 HostGeneration）。
                 _transition.NextHostGeneration();
@@ -597,7 +640,7 @@ namespace LiteMonitor
         /// </summary>
         public void EnsureGpuPresentationStarted()
         {
-            if (_gpuRoute?.IsGpu != true) return;
+            if (_gpuRoute?.GpuPresentationRequested != true) return;
             if (_gpuPresentation is not null) return;
             if (!_form.IsHandleCreated) return;
             // ★ 宿主会话代次 +1（合同 §2 维度 5 的 HostGeneration）。
@@ -782,6 +825,7 @@ namespace LiteMonitor
             if (_gpuStartRetryTimer is not null && _gpuStartRetryTimer.Enabled) return false;
 
             _gpuStartRetryBudget--;
+            _gpuStartupRetrying = true;
             _gpuStartRetryTimer ??= new System.Windows.Forms.Timer { Interval = 400 };
             _gpuStartRetryTimer.Tick -= OnGpuStartRetryTick;
             _gpuStartRetryTimer.Tick += OnGpuStartRetryTick;
@@ -797,8 +841,9 @@ namespace LiteMonitor
         private void OnGpuStartRetryTick(object? sender, EventArgs e)
         {
             _gpuStartRetryTimer?.Stop();
+            _gpuStartupRetrying = false;
             if (_disposed || _form.IsDisposed) return;
-            if (_gpuRoute?.IsGpu != true) return;
+            if (_gpuRoute?.GpuPresentationRequested != true) return;
 
             // 旧宿主已不可用 ⇒ 重新走一遍"停止 → 建宿主 → 启动"。
             // 此时上一台设备的释放通常已经完成，不再撞瞬态错误。
@@ -829,7 +874,7 @@ namespace LiteMonitor
         {
             if (_disposed || _form.IsDisposed) return false;
             RenderingRouteDecision? route = _gpuRoute;
-            if (route is null || !route.IsGpu) return false;
+            if (route is null || !route.GpuPresentationRequested) return false;
 
             StopGpuPresentation();
             _transition.NextHostGeneration();
@@ -1007,6 +1052,9 @@ namespace LiteMonitor
             //   此后普通 Tick 才允许再次尝试启动 GPU。
             _transition.ClearGpuRecoveryExhausted();
 
+            // 显式重试 ⇒ 清除能力负缓存：本轮重新探测（驱动恢复/换显示器后可能可用）。
+            LiteMonitor.Rendering.Gpu.Device.GpuCapabilityProbe.ClearCachedResult();
+
             return GpuStartupGuard.Shared.AllowExplicitManualRetry(
                 out _,
                 out _);
@@ -1042,9 +1090,15 @@ namespace LiteMonitor
                 return;
             }
 
-            // ★【合同 §4.6】GPU→legacy 过渡期间用**派生**主题（回退样式已代入）；
-            //   其余时间是 ThemeManager.Current（原对象，不被修改）。
-            var t = CurrentRenderTheme;
+            // ★ GPU 主题本机不可用（含启动重试窗口）⇒ 固定中性占位：
+            //   不渲染指标、不用 GPU 主题的 color.* 走经典管线。
+            if (IsGpuPlaceholderActive)
+            {
+                DrawGpuUnavailablePlaceholder(g);
+                return;
+            }
+
+            var t = ThemeManager.Current;
             _layout ??= new UILayout(t);
 
             // ★ A16：绘制**开始前**完成帧的租约交接 ——
@@ -1113,6 +1167,68 @@ namespace LiteMonitor
 
             // ★ 配置未保存提示（托盘菜单里的改动在配置读不出来时也存不下去）。
             DrawConfigWriteBlockedNotice(g, t);
+        }
+
+        private static Font? _placeholderTitleFont;
+        private static Font? _placeholderTextFont;
+
+        private static string PlaceholderText(string key, string fallback)
+        {
+            string text = LanguageManager.T(key);
+            return string.IsNullOrEmpty(text) ? fallback : text;
+        }
+
+        /// <summary>
+        /// GPU 主题"本机不可用"的固定中性占位面板：中性底色 + 居中标题 + 原因码 + 指引。
+        /// <para>★ 配色取自 <see cref="LegacyFallbackStyleResolver"/> 的中性默认值常量，
+        /// **不**取自 GPU 主题的 <c>color.*</c>（GPU 场景配色在普通 GDI 底色上不保证可读）。</para>
+        /// </summary>
+        private void DrawGpuUnavailablePlaceholder(Graphics g)
+        {
+            Rectangle bounds = _form.ClientRectangle;
+            g.Clear(GpuUnavailablePlaceholderBackground);
+            if (bounds.Width <= 0 || bounds.Height <= 0) return;
+
+            _placeholderTitleFont ??= new Font(SystemFonts.DialogFont, FontStyle.Bold);
+            _placeholderTextFont ??= new Font(SystemFonts.DialogFont, FontStyle.Regular);
+
+            using var titleBrush = new SolidBrush(
+                ThemeManager.ParseColor(LegacyFallbackStyleResolver.DefaultAccent));
+            using var textBrush = new SolidBrush(
+                ThemeManager.ParseColor(LegacyFallbackStyleResolver.DefaultText));
+            using var mutedBrush = new SolidBrush(
+                ThemeManager.ParseColor(LegacyFallbackStyleResolver.DefaultMutedText));
+
+            float centerX = bounds.Width / 2f;
+            var center = new StringFormat
+            {
+                Alignment = StringAlignment.Center,
+                LineAlignment = StringAlignment.Center
+            };
+
+            var titleRect = new RectangleF(8, bounds.Height * 0.36f, bounds.Width - 16, 30);
+            g.DrawString(
+                PlaceholderText("Menu.GpuThemePlaceholder.Title", "该主题需要 GPU 渲染"),
+                _placeholderTitleFont, titleBrush, titleRect, center);
+
+            string reason = PlaceholderReasonCode;
+            var reasonRect = new RectangleF(8, titleRect.Bottom + 4, bounds.Width - 16, 18);
+            g.DrawString(
+                PlaceholderText("Menu.GpuThemePlaceholder.Unavailable", "本机不可用") + $" [{reason}]",
+                _placeholderTextFont, textBrush, reasonRect, center);
+
+            // 指引只在"用户自己关掉了开关"这一种原因下成立；
+            // 安全模式与设备缺失给出的是另一条出路，不能误导。
+            string guidance = reason.StartsWith("gpu_effects_opt_in_required", StringComparison.Ordinal)
+                ? PlaceholderText(
+                    "Menu.GpuThemePlaceholder.Guidance",
+                    "可在 设置 → 主面板 开启 GPU 材质渲染，或选择经典主题")
+                : PlaceholderText(
+                    "Menu.GpuThemePlaceholder.GuidanceDevice",
+                    "本机不具备 GPU 渲染条件，可改选经典主题");
+
+            var guideRect = new RectangleF(12, reasonRect.Bottom + 6, bounds.Width - 24, 34);
+            g.DrawString(guidance, _placeholderTextFont, mutedBrush, guideRect, center);
         }
 
         /// <summary>
@@ -1265,7 +1381,7 @@ namespace LiteMonitor
         public ThemeAppearanceOptions? SyncAppearanceContext()
         {
             if (_appearance == null) return null;
-            UpdateAppearanceContext(CurrentRenderTheme);
+            UpdateAppearanceContext(ThemeManager.Current);
             return _appearance.Options;
         }
 
@@ -1322,8 +1438,8 @@ namespace LiteMonitor
                 RecoverStalledGpuPresentation();
 
                 // ★★【GPU T03 / 合同 §8.4 / §4.4 / U11】Tick 兜底的**启动守卫** ★★
-                //   既有口径是 `_gpuRoute?.IsGpu == true`（只看期望路由）⇒ 普通 Tick 会把 GPU
-                //   重新拉起来。合同要求收紧为：Phase == Stable 且 ExpectedRoute.IsGpu，
+                //   启动条件 = Phase == Stable 且 ExpectedRoute 要求 GPU 呈现（GpuUnavailable
+                //   占位态不得自动拉起 GPU），
                 //   且没有未终结的 gpu_presentation_recovery_exhausted 记录。
                 //   ★ 这**不改变** src/UI/UIController.cs:951 的期望路由口径（合同 D8 / §13 自检），
                 //   只收紧**启动**条件。
@@ -1349,7 +1465,13 @@ namespace LiteMonitor
                 try
                 {
                     snapshot = _hwClient.GetLatestSnapshot();
-                    _snapshotIndex = new HardwareSnapshotValueIndex(snapshot);
+                    // ★ 快照不可变：引用相同时索引内容必然相同，复用可省下整份
+                    //   Dictionary/HashSet 重建；会话与趋势仍走原路径（epoch 变化
+                    //   清理与批次去重是它们自己的职责）。
+                    if (!ReferenceEquals(_snapshotIndex.Snapshot, snapshot))
+                    {
+                        _snapshotIndex = new HardwareSnapshotValueIndex(snapshot);
+                    }
                     ApplySnapshotSession(snapshot);
                     _trendBuffer.Ingest(snapshot, DateTimeOffset.UtcNow);
                     snapshotReadSucceeded = true;
@@ -1557,7 +1679,10 @@ namespace LiteMonitor
             try
             {
                 LiteMonitor.Contracts.HardwareSnapshot snapshot = _hwClient.GetLatestSnapshot();
-                _snapshotIndex = new HardwareSnapshotValueIndex(snapshot);
+                if (!ReferenceEquals(_snapshotIndex.Snapshot, snapshot))
+                {
+                    _snapshotIndex = new HardwareSnapshotValueIndex(snapshot);
+                }
                 ApplySnapshotSession(snapshot);
             }
             catch
@@ -1574,7 +1699,8 @@ namespace LiteMonitor
             _currentSessionEpoch = snapshot.SessionEpoch;
             _lastGpuCatalogVersion = -1;
             _gpuLegacyLabelMigrated = false;
-            GpuRegistry.Clear();
+            if (_hardwareRuntime.HostRequested)
+                GpuRegistry.Clear();
             _alertRuntime.Reset();
         }
 
@@ -1788,13 +1914,32 @@ namespace LiteMonitor
             // ApplyTheme may synchronously paint the old GDI route before
             // reaching this decision. Do not let that desktop-DC layout leak
             // into the GPU route (or retain its window-DC layout on fallback).
-            if (decision.IsGpu || _gpuRoute?.IsGpu == true)
+            if (decision.GpuPresentationRequested || _gpuRoute?.GpuPresentationRequested == true)
                 _hxLayout = null;
 
-            if (!decision.IsGpu)
+            if (decision.Route == RenderingRoute.GpuUnavailable)
             {
-                // ★【合同 §4 步 2–9】GPU → legacy 的固定顺序（只在**确实从 GPU 退出**时走）。
-                bool wasGpu = _gpuRoute?.IsGpu == true || _gpuPresentation is not null;
+                // ★ GPU 主题在本机不可用（安全模式 / 特效开关关闭 / 配置非法）⇒ 占位呈现：
+                //   不派生经典外观，期望路由保留占位语义（用户选择不被改写）。
+                bool wasGpuPresenting = _gpuRoute?.GpuPresentationRequested == true || _gpuPresentation is not null;
+                if (wasGpuPresenting)
+                {
+                    RunGpuToLegacyTransition(decision, theme);
+                    return;
+                }
+
+                StopGpuPresentation();
+                _gpuRoute = decision;
+                _gpuFallbackCode = decision.FallbackCode;
+                EnterGpuUnavailablePresentation(decision.FallbackCode);
+                _transition.PublishLegacyFallback();
+                return;
+            }
+
+            if (!decision.GpuPresentationRequested)
+            {
+                // ★ 经典主题：GPU → legacy 的固定顺序（只在**确实从 GPU 退出**时走）。
+                bool wasGpu = _gpuRoute?.GpuPresentationRequested == true || _gpuPresentation is not null;
                 if (wasGpu)
                 {
                     RunGpuToLegacyTransition(decision, theme);
@@ -1803,13 +1948,26 @@ namespace LiteMonitor
 
                 StopGpuPresentation();
                 _gpuRoute = decision;
+                if (_gpuUnavailableReason is not null)
+                {
+                    _gpuUnavailableReason = null;
+                    WebThemeColorPublisher.PublishFromTheme(theme);
+                }
+
                 if (_gpuPresentation is null) _gpuFallbackCode = decision.FallbackCode;
                 _transition.PublishLegacyFallback();
                 return;
             }
 
-            // ★【合同 §4.6】回到 GPU 路线 ⇒ 派生回退样式**不再**参与渲染（legacy 外观恢复原样）。
-            _legacyFallbackTheme = null;
+            // ★ 进入 GPU 呈现 ⇒ 清除"本机不可用"占位态：窗口底色回到主题自身配色，
+            //   Web 端颜色快照同步重新发布（占位期发布的是中性配色，不能残留）。
+            if (_gpuUnavailableReason is not null)
+            {
+                _gpuUnavailableReason = null;
+                WebThemeColorPublisher.PublishFromTheme(theme);
+            }
+
+            _form.BackColor = ThemeManager.ParseColor(theme.Color.Background);
 
             // ★ 用户主动切到 GPU 主题 ⇒ 给一次延迟重试预算
             //   （切主题时旧设备未释放干净导致的瞬态启动失败，可延迟重试一次）。
@@ -1964,36 +2122,21 @@ namespace LiteMonitor
         }
 
         /// <summary>
-        /// 【GPU T03 / 合同 §4.6 / GPU T05】legacy 渲染当前应使用的**主题快照**。
-        /// <para>★ GPU→legacy 过渡期间是**派生**副本（回退样式已代入）；
-        /// 其余时间是 <see cref="ThemeManager.Current"/>（原对象，不做任何修改）。</para>
+        /// GPU 主题在本机不可用时的占位呈现状态与中性配色。
         /// </summary>
-        private Theme CurrentRenderTheme => _legacyFallbackTheme ?? ThemeManager.Current;
+        private static readonly Color GpuUnavailablePlaceholderBackground =
+            ThemeManager.ParseColor(LegacyFallbackStyleResolver.DefaultBackground);
 
         /// <summary>
-        /// 【GPU T03 / 合同 §4.6 / GPU T05】主题重新加载后重算**派生**回退样式。
-        /// <para>★ 未处于 legacy 回退态（<c>_legacyFallbackTheme == null</c>）⇒ **不**引入派生样式，
-        /// 保持"只有从 GPU 退出到 legacy 时才用回退样式"的产品语义。</para>
-        /// <para>★【LM-070 / R06】重载进来的主题**本身**不是 GPU 主题（原生 legacy 主题）
-        /// ⇒ **不得**套用任何回退配色 ⇒ **清空**派生覆盖并返回。
-        /// R06 说的"覆盖一直挂到重新进入 GPU 或重启"就修在这里：原实现只要
-        /// <c>_legacyFallbackTheme != null</c> 就会拿新主题重算覆盖，而原生旧主题的
-        /// <c>fallbackStyle</c> 解析结果是**中性默认值** ⇒ 旧主题自身配色被整组盖掉。</para>
+        /// 进入（或维持）GPU 主题"本机不可用"的占位呈现：面板由
+        /// <see cref="DrawGpuUnavailablePlaceholder"/> 绘制，不渲染指标、不派生经典外观。
         /// </summary>
-        private void RefreshLegacyFallbackTheme(Theme theme)
+        private void EnterGpuUnavailablePresentation(string? reasonCode)
         {
-            // ★【LM-070 / R06】目标主题**本身**不是 GPU 主题 ⇒ 不套回退配色。
-            if (!LegacyFallbackStyleBridge.IsGpuTheme(theme))
-            {
-                _legacyFallbackTheme = null;
-                return;
-            }
-
-            if (_legacyFallbackTheme is null) return;
-
-            LegacyFallbackStyle style = LegacyFallbackStyleBridge.Resolve(
-                theme.Rendering, out _);
-            _legacyFallbackTheme = LegacyFallbackStyleBridge.BuildDerivedTheme(theme, style);
+            _gpuUnavailableReason = reasonCode;
+            _form.BackColor = GpuUnavailablePlaceholderBackground;
+            // 网页端与面板必须同一套配色：占位期对外发布中性常量，而不是 GPU 主题 color.*。
+            WebThemeColorPublisher.PublishPlaceholder();
         }
 
         // ================================================================
@@ -2022,6 +2165,13 @@ namespace LiteMonitor
                 if (!_transition.TryCaptureWindowState(snapshot))
                 {
                     // 合同 §4 步 2 失败语义：Phase=Failed，**不重建**。
+                    // GPU 主题此时既没有呈现也没有派生着装 ⇒ 直接落占位。
+                    if (theme.Rendering?.IsGpuRequested == true)
+                    {
+                        EnterGpuUnavailablePresentation(
+                            _transition.State.FailureCode ?? decision.FallbackCode);
+                    }
+
                     return;
                 }
 
@@ -2062,6 +2212,14 @@ namespace LiteMonitor
                     //   · 句柄仍在、且不在关闭流程中 ⇒ 临时停机的语义依然成立 ⇒ 按配置把实时玻璃拉回来；
                     //   · 否则（句柄已失效 / 正在关闭）⇒ 保持停止，但状态行必须说清楚"重建失败，需手动重开"。
                     _liveGlass?.HandleRecreateFailed(mainForm.IsHandleCreated && !mainForm.IsClosing);
+
+                    // GPU 主题：重建失败后句柄状态未知，同样必须落占位而不是经典管线。
+                    if (theme.Rendering?.IsGpuRequested == true)
+                    {
+                        EnterGpuUnavailablePresentation(
+                            RenderingTransitionCoordinator.HandleRecreateFailedCode);
+                    }
+
                     return;
                 }
 
@@ -2099,35 +2257,35 @@ namespace LiteMonitor
                 _layoutDirty = true;
                 _hxLayout = null;
 
-                // ★【LM-070 / R06】目标主题**本身**不是 GPU 主题（原生 legacy 主题）
-                //   ⇒ **不得**套用任何回退配色 ⇒ 清空派生覆盖，直接用主题自身。
-                if (!LegacyFallbackStyleBridge.IsGpuTheme(theme))
+                if (theme.Rendering?.IsGpuRequested == true)
                 {
-                    _legacyFallbackTheme = null;
-                    _form.BackColor = ThemeManager.ParseColor(theme.Color.Background);
+                    // ★ GPU 主题在本机不可用 ⇒ 固定中性占位（不派生经典外观、不用主题配色）。
+                    EnterGpuUnavailablePresentation(decision.FallbackCode);
                 }
                 else
                 {
-                    // ★【合同 §4.6 / GPU T05】legacy 回退外观：解析 resolver 的输出，生成**派生**样式副本，
-                    //   驱动 legacy 渲染。★ 绝不改 theme.Color / ThemeManager.Current / 任何写盘路径。
-                    LegacyFallbackStyle fallbackStyle = LegacyFallbackStyleBridge.Resolve(
-                        theme.Rendering, out IReadOnlyList<string> fallbackDiagnostics);
-                    foreach (string diagnostic in fallbackDiagnostics)
+                    // 原生 legacy 主题 ⇒ 直接用主题自身配色，无任何回退覆盖。
+                    if (_gpuUnavailableReason is not null)
                     {
-                        // 非致命诊断（合同 §5.3 规则 1：不得进 Validate() 错误列表；
-                        // §5.3 规则 2：不得覆盖既有故障根因）。
-                        _transition.RecordNonFatalDiagnostic(diagnostic);
+                        WebThemeColorPublisher.PublishFromTheme(theme);
                     }
 
-                    _legacyFallbackTheme = LegacyFallbackStyleBridge.BuildDerivedTheme(
-                        theme, fallbackStyle);
-                    _form.BackColor = ThemeManager.ParseColor(_legacyFallbackTheme.Color.Background);
+                    _gpuUnavailableReason = null;
+                    _gpuStartupRetrying = false;
+                    _form.BackColor = ThemeManager.ParseColor(theme.Color.Background);
                 }
             }
             _transition.RecordLayoutRestore(layoutOk);
             if (!layoutOk)
             {
                 // 合同 §4 步 6 失败语义：Phase=Failed，保留快照供重试。
+                // GPU 主题的终点是占位，恢复失败也不能退回经典管线绘制。
+                if (theme.Rendering?.IsGpuRequested == true)
+                {
+                    EnterGpuUnavailablePresentation(
+                        RenderingTransitionCoordinator.LayoutRestoreFailedCode);
+                }
+
                 return;
             }
 
@@ -2267,7 +2425,7 @@ namespace LiteMonitor
         /// <returns><c>true</c> = 宿主已成功启动。</returns>
         private bool StartGpuPresentation()
         {
-            if (_gpuPresentation is null || _gpuRoute?.IsGpu != true)
+            if (_gpuPresentation is null || _gpuRoute?.GpuPresentationRequested != true)
             {
                 return false;
             }
@@ -2290,6 +2448,9 @@ namespace LiteMonitor
                 UpdateGpuScene();
                 if (!_form.Visible || _form.WindowState == FormWindowState.Minimized)
                     _gpuPresentation.Suspend();
+
+                // 宿主启动成功 ⇒ 本机确实可用，清除预探测的负缓存结论。
+                LiteMonitor.Rendering.Gpu.Device.GpuCapabilityProbe.ClearCachedResult();
                 return true;
             }
 
@@ -2374,7 +2535,7 @@ namespace LiteMonitor
                 SceneSnapshot scene;
                 if (_cfg.HorizontalMode)
                 {
-                    _hxLayout ??= CreateHorizontalLayout(CurrentRenderTheme);
+                    _hxLayout ??= CreateHorizontalLayout(ThemeManager.Current);
                     int height = _hxLayout.Build(_hxColsHorizontal);
                     Size target = new(
                         _hxLayout.PanelWidth,
@@ -2396,7 +2557,7 @@ namespace LiteMonitor
                     if (_layoutDirty)
                     {
                         int height = _layout.Build(_groups);
-                        height = Math.Max(height, MinEmptyPanelHeight(CurrentRenderTheme));
+                        height = Math.Max(height, MinEmptyPanelHeight(ThemeManager.Current));
                         Size target = new(_form.ClientSize.Width, height);
                         if (_form.ClientSize != target)
                         {
@@ -2411,7 +2572,8 @@ namespace LiteMonitor
                         _form.ClientRectangle,
                         _form.DeviceDpi,
                         isHorizontal: false,
-                        notices);
+                        notices,
+                        groupTitleOffset: ThemeManager.Current.Layout?.GroupTitleOffset ?? 6);
                 }
 
                 // ClientSize changes above synchronously raise Resize. Its

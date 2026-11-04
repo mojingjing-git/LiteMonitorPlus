@@ -8,6 +8,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Diagnostics;
 using LiteMonitor.Rendering.Configuration;
@@ -476,12 +477,32 @@ namespace LiteMonitor.src.Core
         }
 
         /// <summary>
+        /// 主题 GPU 路线判定的进程内缓存。失效键 = 文件 (LastWriteTimeUtc, Length)，
+        /// 主题被外部编辑后自动重算。<b>读取失败一律不写缓存</b>——文件被占用/坏 JSON
+        /// 时文件本身没变，若把"暂时读不到"缓存成 legacy，托盘会永久标错。
+        /// </summary>
+        private static readonly Dictionary<string, ((DateTime Mtime, long Length) Stamp, bool IsGpu)> s_themeKindCache =
+            new(StringComparer.Ordinal);
+        private static readonly object s_themeKindCacheLock = new();
+
+        /// <summary>清空主题路线判定缓存（主题目录重定向、批量安装/卸载后调用）。</summary>
+        internal static void ClearThemeKindCache()
+        {
+            lock (s_themeKindCacheLock)
+            {
+                s_themeKindCache.Clear();
+            }
+        }
+
+        /// <summary>
         /// 轻量判定主题是否声明了 GPU 渲染路线（读 <c>rendering.backend</c>）。
         /// <para>★ 刻意用 <see cref="JsonDocument"/> 只读 <c>rendering</c> 块，
         /// **不走** <see cref="Load"/>（那会设 <see cref="Current"/>、构建字体、产生全局副作用
         /// ——设置页/托盘逐主题标注绝不能换掉当前主题，R3 §4.2-2.1）。</para>
         /// <para>★ 容错（R3 §4.2-2.2）：缺文件 / 坏 JSON / 缺 rendering 或 backend 键
         /// 一律归类为 legacy（false），不得抛到 UI 层。</para>
+        /// <para>★ 结果按文件戳缓存：托盘每次重建菜单都要逐主题判定，
+        /// 全文件读取 + 解析只为读一个字段，主题多时菜单弹出前可见延迟。</para>
         /// </summary>
         public static bool IsGpuTheme(string name)
         {
@@ -491,21 +512,31 @@ namespace LiteMonitor.src.Core
                 // 防御纵深：主题名来自本机 settings.json，可能被手工改成 "..\.." 这类
                 // 路径拼接形式；先消毒，非法名直接按 legacy 处理（走下方 catch）。
                 LiteMonitor.ThemeEditor.ThemeFileService.ValidateThemeName(name);
-                string path = Path.Combine(ThemeDir, $"{name}.json");
-                if (!File.Exists(path)) return false;
+                string themeDir = ThemeDir;
+                string path = Path.Combine(themeDir, $"{name}.json");
+                var info = new FileInfo(path);
+                if (!info.Exists) return false;
 
-                using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(path));
-                if (!doc.RootElement.TryGetProperty("rendering", out JsonElement rendering))
-                    return false;
-                if (rendering.ValueKind != JsonValueKind.Object) return false;
-                if (!rendering.TryGetProperty("backend", out JsonElement backend))
-                    return false;
-                if (backend.ValueKind != JsonValueKind.String) return false;
+                string cacheKey = themeDir + "|" + name;
+                var stamp = (info.LastWriteTimeUtc, info.Length);
+                lock (s_themeKindCacheLock)
+                {
+                    if (s_themeKindCache.TryGetValue(cacheKey, out var entry) &&
+                        entry.Stamp == stamp)
+                    {
+                        return entry.IsGpu;
+                    }
+                }
 
-                return string.Equals(
-                    backend.GetString()?.Trim(),
-                    ThemeRenderingConfig.GpuBackend,
-                    StringComparison.OrdinalIgnoreCase);
+                // 类型判定唯一入口（与工作室/导出/市场快照同源）。
+                JsonNode? root = JsonNode.Parse(File.ReadAllText(path));
+                bool isGpu = LiteMonitor.Rendering.Configuration.ThemeKindClassifier.FromJsonNode(root)
+                    == LiteMonitor.Rendering.Configuration.ThemeKind.Gpu;
+                lock (s_themeKindCacheLock)
+                {
+                    s_themeKindCache[cacheKey] = (stamp, isGpu);
+                }
+                return isGpu;
             }
             catch
             {
@@ -665,14 +696,6 @@ namespace LiteMonitor.src.Core
             PruneNode(theme.Backdrop, typeof(BackdropConfig));
             PruneNode(theme.Rendering, typeof(ThemeRenderingConfig));
 
-            // 【GPU T05】新增兄弟块 rendering.fallbackStyle 的字段保留路径：
-            //   1. 该块是 ThemeRenderingConfig 的**已声明属性** ⇒ 不会被顶层裁剪丢掉；
-            //   2. 块内未知键同样按"已知属性名"口径清理，避免保存时与已知键同名重复写出；
-            //      未知键本身原样保留（不裁），保存后不丢。
-            if (theme.Rendering?.FallbackStyle != null)
-            {
-                PruneNode(theme.Rendering.FallbackStyle, typeof(ThemeFallbackStyle));
-            }
         }
 
         private static void PruneNode(object? node, Type type)

@@ -9,79 +9,91 @@ using LiteMonitor.src.Core;
 
 namespace LiteMonitor.ThemeEditor
 {
-    /// <summary>编辑目标（重做计划 §4.1）：只切换文档视图，不修改 rendering.backend。</summary>
+    /// <summary>编辑目标：按主题类型在打开时锁定（经典 → Classic，GPU → GpuMain），不互通。</summary>
     public enum ThemeEditTarget
     {
         /// <summary>经典外观（经典主题唯一目标）。</summary>
         Classic = 0,
 
-        /// <summary>GPU 主效果。</summary>
-        GpuMain = 1,
-
-        /// <summary>GPU 兼容外观（回退样式六槽）。</summary>
-        GpuFallback = 2
+        /// <summary>GPU 主效果（GPU 主题唯一目标）。</summary>
+        GpuMain = 1
     }
 
     /// <summary>
-    /// GPU 属性描述符（TE03 GPU 视图，输入以 TE00 能力矩阵 §2.1/§2.2/§2.4 为准）。
+    /// GPU 属性描述符（TE03 GPU 视图，输入以 TE00 能力矩阵 §2.1/§2.2 为准）。
     ///
     /// 可见性规则（合同硬要求）：
     /// - liquid_glass 只显示其运行时消费的参数；cyber_punk 只显示它消费的参数；
     /// - 校验允许但运行时不消费的交叉项不出现（避免"能调但无效果"）；
     /// - 共享字段（字体/布局/阈值）在 GPU 目标下带 Shared 作用域显示；
-    /// - fallbackStyle 六槽独立编辑，accent 显示为"标题强调色"。
-    /// </summary>
+        /// </summary>
     public static partial class ThemePropertyCatalog
     {
+        /// <summary>
+        /// GPU 属性集缓存：属性集只由 (材质, 玻璃工具栏, 命名预设) 三个变量决定
+        /// （GPU 主题与编辑目标无关），而每次 Bind/结构刷新/点选定位都会重建
+        /// 约 40 个描述符 record 与其闭包。描述符本身不可变，可安全共享。
+        /// </summary>
+        private static readonly Dictionary<
+            (string Material, bool Toolbar, bool NamedPreset),
+            IReadOnlyList<ThemePropertyDescriptor>> s_gpuPropertyCache = new();
+
+        private static readonly object s_gpuPropertyCacheLock = new();
+
         /// <summary>按草稿与编辑目标取属性集（UI/预览共用，不各自判断能力）。</summary>
         public static IReadOnlyList<ThemePropertyDescriptor> GetProperties(Theme theme, ThemeEditTarget target)
         {
             ArgumentNullException.ThrowIfNull(theme);
 
-            bool isGpu = theme.Rendering?.IsGpuRequested == true;
-            if (!isGpu)
+            // 类型判定唯一入口；GPU 主题的属性集与编辑目标无关（不存在经典视图）。
+            if (ThemeKindClassifier.FromTheme(theme) != ThemeKind.Gpu)
             {
                 return _classic;
             }
 
-            var list = new List<ThemePropertyDescriptor>();
             string material = NormalizeMaterial(theme.Rendering?.Material);
             bool namedPreset = IsNamedVisualPreset(theme);
             bool toolbar = !namedPreset && IsFloatingToolbar(theme);
-
-            switch (target)
+            var cacheKey = (material, toolbar, namedPreset);
+            lock (s_gpuPropertyCacheLock)
             {
-                case ThemeEditTarget.GpuMain:
-                    list.AddRange(material == ThemeRenderingConfig.CyberPunkMaterial
-                        ? BuildCyberPunkMain()
-                        : BuildLiquidGlassMain(toolbar, namedPreset));
-                    list.Add(VisualPreset(material));
-                    list.AddRange(BuildMotion(material));
-                    break;
-                case ThemeEditTarget.GpuFallback:
-                    list.AddRange(BuildFallbackStyle());
-                    break;
-                default:
-                    return _classic;
+                if (s_gpuPropertyCache.TryGetValue(cacheKey, out IReadOnlyList<ThemePropertyDescriptor>? cached))
+                {
+                    return cached;
+                }
             }
 
-            // 共享设置：布局/阈值始终与主效果、兼容外观共享；字体仅在
+            var list = new List<ThemePropertyDescriptor>();
+
+            list.AddRange(material == ThemeRenderingConfig.CyberPunkMaterial
+                ? BuildCyberPunkMain()
+                : BuildLiquidGlassMain(toolbar, namedPreset));
+            list.Add(VisualPreset(material));
+            list.AddRange(BuildMotion(material));
+
+            // 共享设置：布局/阈值始终与主效果共享；字体仅在
             // floatingToolbar 样式下被 GPU 前景消费（TE00 §2.3），standard/cyber_punk
             // 使用固定前景，不得显示主题字体控件。
             IEnumerable<ThemePropertyDescriptor> shared =
                 _classic.Where(p => p.Scope.HasFlag(ThemePropertyScope.Shared));
-            if (target == ThemeEditTarget.GpuMain && !toolbar && !namedPreset)
+            if (!toolbar && !namedPreset)
             {
                 shared = shared.Where(p => !p.JsonPath.StartsWith("font.", StringComparison.Ordinal));
             }
 
             list.AddRange(shared);
-            if (target == ThemeEditTarget.GpuMain && namedPreset)
+            if (namedPreset)
             {
                 list.AddRange(_classic.Where(
                     p => p.JsonPath.StartsWith("color.", StringComparison.Ordinal)));
             }
-            return list;
+
+            IReadOnlyList<ThemePropertyDescriptor> frozen = list.ToArray();
+            lock (s_gpuPropertyCacheLock)
+            {
+                s_gpuPropertyCache[cacheKey] = frozen;
+            }
+            return frozen;
         }
 
         /// <summary>默认编辑目标：经典主题 → Classic；GPU 主题 → GpuMain。</summary>
@@ -186,29 +198,6 @@ namespace LiteMonitor.ThemeEditor
         }
 
         // ============================================================
-        // 兼容外观六槽（fallbackStyle）
-        // ============================================================
-
-        private static IEnumerable<ThemePropertyDescriptor> BuildFallbackStyle()
-        {
-            yield return Fallback("页面底色", "background", s => s.Background,
-                (s, v) => s.Background = v, LegacyFallbackStyleResolver.DefaultBackground);
-            yield return Fallback("分组底色", "panelBackground", s => s.PanelBackground,
-                (s, v) => s.PanelBackground = v, LegacyFallbackStyleResolver.DefaultPanelBackground);
-            yield return Fallback("边框色", "border", s => s.Border,
-                (s, v) => s.Border = v, LegacyFallbackStyleResolver.DefaultBorder);
-            yield return Fallback("主前景色", "text", s => s.Text,
-                (s, v) => s.Text = v, LegacyFallbackStyleResolver.DefaultText);
-            yield return Fallback("次要前景色", "mutedText", s => s.MutedText,
-                (s, v) => s.MutedText = v, LegacyFallbackStyleResolver.DefaultMutedText);
-            // accent 在生产里派生为 Color.TextTitle（裁决 D-H）：按"标题强调色"呈现，
-            // 不冒充进度条色、不占用告警色（TE00 §2.5）。
-            yield return Fallback("标题强调色", "accent", s => s.Accent,
-                (s, v) => s.Accent = v, LegacyFallbackStyleResolver.DefaultAccent);
-        }
-
-        // ============================================================
-        // 描述符构造
         // ============================================================
 
         private static ThemePropertyDescriptor Param(
@@ -423,29 +412,6 @@ namespace LiteMonitor.ThemeEditor
             };
         }
 
-        private static ThemePropertyDescriptor Fallback(
-            string display,
-            string key,
-            Func<ThemeFallbackStyle, string?> read,
-            Action<ThemeFallbackStyle, string?> write,
-            string modelDefault)
-        {
-            return new ThemePropertyDescriptor
-            {
-                DisplayName = display,
-                JsonPath = "rendering.fallbackStyle." + key,
-                Group = "兼容外观配色",
-                Scope = ThemePropertyScope.GpuFallback,
-                EditorKind = ThemePropertyEditorKind.Color,
-                Invalidation = ThemePropertyInvalidation.Rendering,
-                Getter = theme => read(EnsureFallbackStyle(theme)) ?? modelDefault,
-                Setter = (theme, value) => write(EnsureFallbackStyle(theme), value as string),
-                DefaultGetter = () => modelDefault,
-                // null = 删除显式覆盖，回退到中性默认（LegacyFallbackStyleResolver）
-                ToJson = v => v is string s ? JsonValue.Create(s) : null
-            };
-        }
-
         // ============================================================
         // 读写实现（直接落 ThemeRenderingConfig，未触碰其他字段）
         // ============================================================
@@ -511,12 +477,6 @@ namespace LiteMonitor.ThemeEditor
         {
             theme.Rendering ??= new ThemeRenderingConfig();
             theme.Rendering.Motion[key] = value;
-        }
-
-        private static ThemeFallbackStyle EnsureFallbackStyle(Theme theme)
-        {
-            theme.Rendering ??= new ThemeRenderingConfig();
-            return theme.Rendering.FallbackStyle ??= new ThemeFallbackStyle();
         }
 
         private static double ToDouble(object? value) => value switch
