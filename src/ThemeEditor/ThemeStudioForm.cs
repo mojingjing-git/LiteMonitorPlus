@@ -747,6 +747,7 @@ namespace LiteMonitor.ThemeEditor
                 return;
             }
 
+            ThemeDocumentSession? previous = _session;
             _session = session;
             _selectedTheme = name;
             _inspector.Bind(_session);
@@ -763,6 +764,10 @@ namespace LiteMonitor.ThemeEditor
             }
             UpdateDocumentUi();
             RefreshPreviewNow();
+
+            // ★ 预览此时已切到新草稿，旧会话借出去的 GDI 字体才能安全释放
+            //   （每次换文档省下一组 4 个 Font，否则只等终结器回收）。
+            previous?.Dispose();
         }
 
         private bool ConfirmCloseCurrentDocument()

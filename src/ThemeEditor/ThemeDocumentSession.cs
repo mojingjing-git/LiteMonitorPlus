@@ -44,8 +44,24 @@ namespace LiteMonitor.ThemeEditor
     ///   - "恢复缺省"= 覆盖层删除该键，写回后该键从 JSON 消失，由模型缺省接管。
     ///   最终载荷重新通过现有解析与校验，再交给 <see cref="ThemeFileService"/> 的共用原子写入核心。
     /// </summary>
-    public sealed class ThemeDocumentSession
+    public sealed class ThemeDocumentSession : IDisposable
     {
+        private bool _disposed;
+
+        /// <summary>
+        /// 释放草稿持有的 GDI 字体（每次打开文档建一组，漏掉就只能等终结器）。
+        /// <para>
+        /// ★ 草稿字体被预览控件**借用**（预览不持有所有权，见 <c>ThemePreviewControl</c> 的类型注释），
+        /// 因此只能在预览已经切到别的草稿之后调用；在预览仍引用本会话时释放，
+        /// 下一次绘制会命中已释放的 <see cref="Font"/> 并抛 GDI+ 异常。
+        /// </para>
+        /// </summary>
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            Draft.DisposeFonts();
+        }
 
         private readonly ThemeDocumentHistory _history = new();
         private byte[] _sourceBytes;
