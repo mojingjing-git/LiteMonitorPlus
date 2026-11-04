@@ -233,13 +233,26 @@ namespace LiteMonitor
             {
                 if (_disposed || _form.IsDisposed) return;
                 if (_gpuRoute?.GpuPresentationRequested != true || _gpuPresentation is null) return;
-                if (!_gpuPresentation.IsActive) return;
-                if (_gpuPresentation.IsSuspended) return;
-                if (!_form.Visible || _form.WindowState == FormWindowState.Minimized) return;
+
+                // ★ 以下三种状态下呈现本来就不出帧（宿主未激活 / 挂起 / 窗口不可见或
+                //   最小化），不能算作"停滞证据"：必须把基线推进到当前时刻再退出。
+                //   否则退出期间的时长会全部累积，回到前台后的第一个 tick 必然命中
+                //   「帧数没变 + 间隔超过 2.5 秒」而白拆一次宿主（长最小化还原必现，
+                //   还会烧掉自愈预算）。
+                DateTimeOffset now = DateTimeOffset.UtcNow;
+                if (!_gpuPresentation.IsActive ||
+                    _gpuPresentation.IsSuspended ||
+                    !_form.Visible ||
+                    _form.WindowState == FormWindowState.Minimized)
+                {
+                    _lastPresentedFrameCount = _gpuPresentation.PresentedFrameCount;
+                    _lastPresentProgressUtc = now;
+                    return;
+                }
+
                 if (!_transition.CanStartGpuPresentation) return;
 
                 int frames = _gpuPresentation.PresentedFrameCount;
-                DateTimeOffset now = DateTimeOffset.UtcNow;
                 if (frames != _lastPresentedFrameCount)
                 {
                     _lastPresentedFrameCount = frames;
