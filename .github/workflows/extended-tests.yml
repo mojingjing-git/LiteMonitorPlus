@@ -31,10 +31,6 @@ jobs:
     env:
       TEST_TIER: ${{ inputs.tier || '4' }}
       TEST_NETWORK: ${{ inputs.network || false }}
-      # 逗号分隔字符串直传 -Capabilities/-RequiredCapabilities（run-tests.ps1 按 ',' 拆分）。
-      # 不能用 PowerShell 数组变量传给 pwsh -File：数组会展开成多个独立参数，
-      # 第一个之后的值变成无主位置参数直接报错。
-      TEST_CAPABILITIES: 'Desktop,Gpu,Hardware'
       DOTNET_NOLOGO: 'true'
       DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
       DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 'true'
@@ -48,37 +44,37 @@ jobs:
       - name: Restore
         run: dotnet restore LiteMonitor.sln
 
+      - name: Resolve extended capabilities
+        id: capabilities
+        shell: pwsh
+        run: |
+          $resolved = & ./scripts/Resolve-ExtendedTestCapabilities.ps1 -Tier ([int]$env:TEST_TIER) -Network:([Convert]::ToBoolean($env:TEST_NETWORK))
+          "enabled=$($resolved.Capabilities -join ',')" >> $env:GITHUB_OUTPUT
+          "required=$($resolved.RequiredCapabilities -join ',')" >> $env:GITHUB_OUTPUT
+
       - name: Run exact extended tier
         shell: pwsh
         run: |
-          $capabilities = $env:TEST_CAPABILITIES
-          if ([Convert]::ToBoolean($env:TEST_NETWORK)) {
-            $capabilities = "$capabilities,Network"
-          }
           & pwsh -NoProfile -File 'scripts/run-tests.ps1' `
             -Tier ([int]$env:TEST_TIER) `
             -ExactTier `
             -Configuration Release `
             -BaseOutputPath bin/ `
-            -Capabilities $capabilities `
-            -RequiredCapabilities $capabilities `
+            -Capabilities '${{ steps.capabilities.outputs.enabled }}' `
+            -RequiredCapabilities '${{ steps.capabilities.outputs.required }}' `
             -ResultsDirectory 'ci-artifacts/test-results/Extended'
           if ($LASTEXITCODE -ne 0) { throw "Extended Tier $env:TEST_TIER failed: exit $LASTEXITCODE" }
 
       - name: Verify exact extended tier
         shell: pwsh
         run: |
-          $capabilities = $env:TEST_CAPABILITIES
-          if ([Convert]::ToBoolean($env:TEST_NETWORK)) {
-            $capabilities = "$capabilities,Network"
-          }
           & pwsh -NoProfile -File '.github/workflows/assert-test-tiers.ps1' `
             -ResultsRoot 'ci-artifacts/test-results/Extended' `
             -Configuration Release `
             -Tier ([int]$env:TEST_TIER) `
             -ExactTier `
             -BaseOutputPath bin/ `
-            -RequiredCapabilities $capabilities
+            -RequiredCapabilities '${{ steps.capabilities.outputs.required }}'
           if ($LASTEXITCODE -ne 0) { throw "Extended result verification failed: exit $LASTEXITCODE" }
 
       - name: Upload extended test evidence

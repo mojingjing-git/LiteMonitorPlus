@@ -139,7 +139,10 @@ public sealed class ReviewReleaseValidationGateTests
         Assert.Contains("description: 'Enable network-dependent tests'", text);
         // 能力是逗号分隔字符串（不能用 PowerShell 数组直传 pwsh -File）；
         // 联网勾选时在 job 级能力串上追加 Network。
-        Assert.Contains("$capabilities = \"$capabilities,Network\"", text);
+        Assert.Contains("Resolve-ExtendedTestCapabilities.ps1", text);
+        Assert.Contains("steps.capabilities.outputs.enabled", text);
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(text,
+            "steps\\.capabilities\\.outputs\\.required").Count);
     }
 
     [Theory]
