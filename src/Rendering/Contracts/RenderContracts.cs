@@ -377,6 +377,50 @@ public sealed record ForegroundThemeStyle(
                 Shadow: new RgbaColor(0.005f, 0.012f, 0.018f, 0.78f));
 }
 
+/// <summary>
+/// Theme-owned progress-bar paint contract. Values are immutable runtime
+/// settings; the Direct2D painter resolves them together with each command's
+/// physical-pixel bounds.
+/// </summary>
+public enum ForegroundBarStyle
+{
+    Solid = 0,
+    Gradient = 1,
+    Texture = 2
+}
+
+public enum ForegroundBarShape
+{
+    Round = 0,
+    Square = 1,
+    Chamfer = 2
+}
+
+public sealed record BarPaintSettings(
+    ForegroundBarStyle BarStyle = ForegroundBarStyle.Solid,
+    ForegroundBarShape Shape = ForegroundBarShape.Round,
+    float Highlight = 0,
+    int Segments = 0,
+    float SegmentGapDip = 0,
+    float Glow = 0,
+    float HeightScale = 1)
+{
+    public static BarPaintSettings Default { get; } = new();
+
+    public bool IsValid =>
+        Enum.IsDefined(BarStyle) &&
+        Enum.IsDefined(Shape) &&
+        float.IsFinite(Highlight) &&
+        Highlight is >= 0 and <= 1 &&
+        Segments is >= 0 and <= 64 &&
+        float.IsFinite(SegmentGapDip) &&
+        SegmentGapDip is >= 0 and <= 4 &&
+        float.IsFinite(Glow) &&
+        Glow is >= 0 and <= 100 &&
+        float.IsFinite(HeightScale) &&
+        HeightScale is >= 0.75f and <= 1.35f;
+}
+
 public sealed record BackgroundInputDiagnostics(
     SceneBackgroundMode Mode,
     string SourceId,

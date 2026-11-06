@@ -299,7 +299,9 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
                 _foregroundTexture.Value,
                 material,
                 Direct2DForegroundPainter.ResolveFontScale(dpi, userScale, _minimumFontScale),
-                runtimeSettings.ForegroundTheme, _minimumFontScale);
+                runtimeSettings.ForegroundTheme,
+                _minimumFontScale,
+                runtimeSettings.BarPaint);
         Direct2DForegroundPainter? previous = _foregroundPainter;
         _foregroundPainter = replacement;
         _material = material;
@@ -1014,7 +1016,9 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
             _foregroundTexture.Value,
             _material,
             Direct2DForegroundPainter.ResolveFontScale(_dpi, _userScale, _minimumFontScale),
-            _runtimeSettings.ForegroundTheme, _minimumFontScale);
+            _runtimeSettings.ForegroundTheme,
+            _minimumFontScale,
+            _runtimeSettings.BarPaint);
     }
 
     private void RecordPresentTiming(long renderStartedTimestamp)

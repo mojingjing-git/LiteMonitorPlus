@@ -113,6 +113,22 @@ public sealed class ThemeRenderingConfig
         ValidateNumber(Parameters, "tintStrength", 0, 1, errors);
         ValidateEnumString(
             Parameters,
+            "barShape",
+            ["round", "square", "chamfer"],
+            errors);
+        ValidateNumber(Parameters, "barHighlight", 0, 1, errors);
+        ValidateInteger(
+            Parameters,
+            "rendering.parameters",
+            "barSegments",
+            0,
+            64,
+            errors);
+        ValidateNumber(Parameters, "barSegmentGap", 0, 4, errors);
+        ValidateNumber(Parameters, "barGlow", 0, 100, errors);
+        ValidateNumber(Parameters, "barHeightScale", 0.75, 1.35, errors);
+        ValidateEnumString(
+            Parameters,
             "glassStyle",
             [StandardGlassStyle, FloatingToolbarGlassStyle],
             errors);
@@ -239,6 +255,21 @@ public sealed class ThemeRenderingConfig
         string key,
         int minimum,
         int maximum,
+        List<string> errors) =>
+        ValidateInteger(
+            values,
+            "rendering.motion",
+            key,
+            minimum,
+            maximum,
+            errors);
+
+    private static void ValidateInteger(
+        Dictionary<string, JsonElement>? values,
+        string path,
+        string key,
+        int minimum,
+        int maximum,
         List<string> errors)
     {
         if (values is null || !values.TryGetValue(key, out JsonElement value))
@@ -251,7 +282,7 @@ public sealed class ThemeRenderingConfig
             number < minimum ||
             number > maximum)
         {
-            errors.Add($"rendering.motion.{key} must be an integer in [{minimum}, {maximum}].");
+            errors.Add($"{path}.{key} must be an integer in [{minimum}, {maximum}].");
         }
     }
 

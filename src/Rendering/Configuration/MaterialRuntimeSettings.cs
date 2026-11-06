@@ -42,6 +42,8 @@ public sealed record MaterialRuntimeSettings(
     float ShadowRadius,
     ForegroundThemeStyle ForegroundTheme)
 {
+    public BarPaintSettings BarPaint { get; init; } = BarPaintSettings.Default;
+
     public static MaterialRuntimeSettings Create(
         ThemeRenderingConfig? configuration,
         MaterialKind material,
@@ -177,6 +179,7 @@ public sealed record MaterialRuntimeSettings(
             return settings;
         }
 
+        settings = settings with { BarPaint = ReadBarPaint(theme, configuration) };
         bool namedPreset = settings.VisualPreset != GpuVisualPreset.Default;
         bool floatingToolbar =
             material == MaterialKind.LiquidGlass &&
@@ -203,6 +206,71 @@ public sealed record MaterialRuntimeSettings(
             PaletteAccent = ParseColor(theme.Color.BarLow, settings.PaletteAccent)
         };
     }
+
+    private static BarPaintSettings ReadBarPaint(
+        Theme theme,
+        ThemeRenderingConfig? configuration)
+    {
+        int style = theme.Layout is null
+            ? ThemeAppearanceOptions.BarStyleLegacy
+            : NormalizeBarStyle(theme.Layout.BarStyle);
+        IReadOnlyDictionary<string, JsonElement>? parameters =
+            configuration?.Parameters;
+        ForegroundBarShape shape = parameters is null
+            ? ForegroundBarShape.Round
+            : ReadBarShape(parameters);
+        float highlight = parameters is null
+            ? 0
+            : ReadSingle(parameters, "barHighlight", 0, 0, 1);
+        int segments = parameters is null
+            ? 0
+            : ReadInt32(parameters, "barSegments", 0, 0, 64);
+        float segmentGap = parameters is null
+            ? 0
+            : ReadSingle(parameters, "barSegmentGap", 0, 0, 4);
+        float glow = parameters is null
+            ? 0
+            : ReadSingle(parameters, "barGlow", 0, 0, 100);
+        float heightScale = parameters is null
+            ? 1
+            : ReadSingle(parameters, "barHeightScale", 1, 0.75f, 1.35f);
+        return BarPaintSettings.Default with
+        {
+            BarStyle = (ForegroundBarStyle)style,
+            Shape = shape,
+            Highlight = highlight,
+            Segments = segments,
+            SegmentGapDip = segmentGap,
+            Glow = glow,
+            HeightScale = heightScale
+        };
+    }
+
+    private static ForegroundBarShape ReadBarShape(
+        IReadOnlyDictionary<string, JsonElement> values)
+    {
+        if (!values.TryGetValue("barShape", out JsonElement value) ||
+            value.ValueKind != JsonValueKind.String)
+        {
+            return ForegroundBarShape.Round;
+        }
+
+        return value.GetString()?.Trim().ToLowerInvariant() switch
+        {
+            "square" => ForegroundBarShape.Square,
+            "chamfer" => ForegroundBarShape.Chamfer,
+            _ => ForegroundBarShape.Round
+        };
+    }
+
+    private static int NormalizeBarStyle(int style) => style switch
+    {
+        ThemeAppearanceOptions.BarStyleGradient =>
+            ThemeAppearanceOptions.BarStyleGradient,
+        ThemeAppearanceOptions.BarStyleTexture =>
+            ThemeAppearanceOptions.BarStyleTexture,
+        _ => ThemeAppearanceOptions.BarStyleLegacy
+    };
 
     private static GpuVisualPreset ReadVisualPreset(
         IReadOnlyDictionary<string, JsonElement> values)

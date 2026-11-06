@@ -395,6 +395,183 @@ public sealed class RenderingConfigurationTests
         Assert.Equal(0.965f, cyberSettings.PanelOpacity);
     }
 
+    [Theory]
+    [InlineData("LiquidGlass_GPU.json", MaterialKind.LiquidGlass, ForegroundBarStyle.Gradient)]
+    [InlineData("CyberPunk_GPU.json", MaterialKind.CyberPunk, ForegroundBarStyle.Gradient)]
+    [InlineData("LiquidGlass_Toolbar_GPU.json", MaterialKind.LiquidGlass, ForegroundBarStyle.Gradient)]
+    [InlineData("CosmicAurora_Nebula_GPU.json", MaterialKind.LiquidGlass, ForegroundBarStyle.Gradient)]
+    [InlineData("NixieTube_Brass_GPU.json", MaterialKind.CyberPunk, ForegroundBarStyle.Gradient)]
+    [InlineData("RetroCRT_Phosphor_GPU.json", MaterialKind.CyberPunk, ForegroundBarStyle.Texture)]
+    public void GpuThemesExposeTheirDeclaredBarStyle(
+        string fileName,
+        MaterialKind material,
+        ForegroundBarStyle expected)
+    {
+        Theme theme = JsonSerializer.Deserialize<Theme>(
+            File.ReadAllText(Path.Combine(
+                AppContext.BaseDirectory,
+                "resources",
+                "themes",
+                fileName)),
+            ThemeManager.CreateSerializerOptions())!;
+
+        MaterialRuntimeSettings settings =
+            MaterialRuntimeSettings.Create(theme.Rendering, material, theme);
+
+        Assert.Equal(expected, settings.BarPaint.BarStyle);
+    }
+
+    [Fact]
+    public void TwoArgumentCreateKeepsSolidBarPaint()
+    {
+        ThemeRenderingConfig configuration =
+            CreateGpuConfiguration(ThemeRenderingConfig.LiquidGlassMaterial);
+
+        MaterialRuntimeSettings settings =
+            MaterialRuntimeSettings.Create(configuration, MaterialKind.LiquidGlass);
+
+        Assert.Equal(ForegroundBarStyle.Solid, settings.BarPaint.BarStyle);
+    }
+
+    [Fact]
+    public void BarShapeAndHighlightBindToBarPaint()
+    {
+        ThemeRenderingConfig configuration =
+            CreateGpuConfiguration(ThemeRenderingConfig.LiquidGlassMaterial);
+        configuration.Parameters["barShape"] =
+            JsonSerializer.SerializeToElement("chamfer");
+        configuration.Parameters["barHighlight"] =
+            JsonSerializer.SerializeToElement(0.5);
+        Theme theme = new()
+        {
+            Rendering = configuration
+        };
+
+        MaterialRuntimeSettings settings = MaterialRuntimeSettings.Create(
+            configuration,
+            MaterialKind.LiquidGlass,
+            theme);
+
+        Assert.Equal(ForegroundBarShape.Chamfer, settings.BarPaint.Shape);
+        Assert.Equal(0.5f, settings.BarPaint.Highlight);
+    }
+
+    [Fact]
+    public void BarGlowAndHeightScaleBindToBarPaint()
+    {
+        ThemeRenderingConfig configuration =
+            CreateGpuConfiguration(ThemeRenderingConfig.LiquidGlassMaterial);
+        configuration.Parameters["barGlow"] =
+            JsonSerializer.SerializeToElement(40);
+        configuration.Parameters["barHeightScale"] =
+            JsonSerializer.SerializeToElement(1.2);
+        Theme theme = new()
+        {
+            Rendering = configuration
+        };
+
+        MaterialRuntimeSettings settings = MaterialRuntimeSettings.Create(
+            configuration,
+            MaterialKind.LiquidGlass,
+            theme);
+
+        Assert.Equal(40f, settings.BarPaint.Glow);
+        Assert.Equal(1.2f, settings.BarPaint.HeightScale);
+    }
+
+    [Theory]
+    [InlineData("barShape", "\"diamond\"", "rendering.parameters.barShape")]
+    [InlineData("barHighlight", "1.5", "rendering.parameters.barHighlight")]
+    [InlineData("barGlow", "101", "rendering.parameters.barGlow")]
+    [InlineData("barHeightScale", "1.5", "rendering.parameters.barHeightScale")]
+    public void InvalidBarPaintParametersAreRejected(
+        string key,
+        string json,
+        string expectedPath)
+    {
+        ThemeRenderingConfig configuration =
+            CreateGpuConfiguration(ThemeRenderingConfig.LiquidGlassMaterial);
+        configuration.Parameters[key] =
+            JsonSerializer.Deserialize<JsonElement>(json);
+
+        Assert.Contains(
+            configuration.Validate(),
+            error => error.Contains(expectedPath, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ValidBarPaintParametersPassValidation()
+    {
+        ThemeRenderingConfig configuration =
+            CreateGpuConfiguration(ThemeRenderingConfig.LiquidGlassMaterial);
+        configuration.Parameters["barShape"] =
+            JsonSerializer.SerializeToElement("square");
+        configuration.Parameters["barHighlight"] =
+            JsonSerializer.SerializeToElement(0.25);
+        configuration.Parameters["barGlow"] =
+            JsonSerializer.SerializeToElement(30);
+        configuration.Parameters["barHeightScale"] =
+            JsonSerializer.SerializeToElement(1.1);
+
+        Assert.Empty(configuration.Validate());
+    }
+
+    [Fact]
+    public void BarSegmentsAndGapBindToBarPaint()
+    {
+        ThemeRenderingConfig configuration =
+            CreateGpuConfiguration(ThemeRenderingConfig.LiquidGlassMaterial);
+        configuration.Parameters["barSegments"] =
+            JsonSerializer.SerializeToElement(6);
+        configuration.Parameters["barSegmentGap"] =
+            JsonSerializer.SerializeToElement(2);
+        Theme theme = new()
+        {
+            Rendering = configuration
+        };
+
+        MaterialRuntimeSettings settings = MaterialRuntimeSettings.Create(
+            configuration,
+            MaterialKind.LiquidGlass,
+            theme);
+
+        Assert.Equal(6, settings.BarPaint.Segments);
+        Assert.Equal(2f, settings.BarPaint.SegmentGapDip);
+    }
+
+    [Theory]
+    [InlineData("barSegments", "2.5", "rendering.parameters.barSegments")]
+    [InlineData("barSegmentGap", "5", "rendering.parameters.barSegmentGap")]
+    public void InvalidSegmentParametersAreRejected(
+        string key,
+        string json,
+        string expectedPath)
+    {
+        ThemeRenderingConfig configuration =
+            CreateGpuConfiguration(ThemeRenderingConfig.LiquidGlassMaterial);
+        configuration.Parameters[key] =
+            JsonSerializer.Deserialize<JsonElement>(json);
+
+        Assert.Contains(
+            configuration.Validate(),
+            error => error.Contains(expectedPath, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void MotionIntegerErrorKeepsTheMotionPath()
+    {
+        ThemeRenderingConfig configuration =
+            CreateGpuConfiguration(ThemeRenderingConfig.LiquidGlassMaterial);
+        configuration.Motion["targetFps"] =
+            JsonSerializer.SerializeToElement(0);
+
+        Assert.Contains(
+            configuration.Validate(),
+            error => error.Contains(
+                "rendering.motion.targetFps",
+                StringComparison.Ordinal));
+    }
+
     private static ThemeRenderingConfig CreateGpuConfiguration(
         string material,
         bool liveBackground = false) =>
