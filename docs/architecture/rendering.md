@@ -205,6 +205,7 @@ GPU 主题在本机不可用时，面板进入固定占位呈现，由 `UIContro
 - 绘制由 `Direct2DForegroundPainter` 完成，纹理像素格式为 **premultiplied**，文本抗锯齿模式为 `Grayscale`。
 - 字体与字号来自 `ForegroundThemeStyle`，单位是 DIP；`Direct2DForegroundPainter.ResolveFontScale` 依据 `DeviceDpi / 96 × 用户缩放` 计算缩放系数，**全链路只缩放一次**。
 - 前景样式有两个来源：命名视觉预设（`nebulaAurora`、`nixieBrass`、`crtPhosphor`）或 `glassStyle == "floatingtoolbar"` 使用主题 `font.*` 与 `color.*` 派生样式；其余 `standard` / `cyber_punk` 路径使用 `ForegroundThemeStyle.Default(material)`。缺失或显式 `default` 时保持原默认记录与像素不变。
+- 进度条形态由 `BarPaintSettings` 独立承载，`Direct2DForegroundPainter` 无条件读取主题 `layout.barStyle`，因此默认预设主题（`LiquidGlass_GPU`、`CyberPunk_GPU`）的渐变/纹理声明同样生效。渐变起止点取轨道全宽，填充只绘制左侧 `progress` 段；纹理 tile 以条高 × 2 的正方形为基准，锚定轨道原点。`rendering.parameters.barShape` / `barHighlight` / `barSegments` / `barSegmentGap` / `barGlow` / `barHeightScale` 是可选的文件级形态参数，缺省 `round` / `0` / `0` / `0` / `0` / `1`，工作室检查器不暴露；分段条按轨道宽度夹紧段数，`barSegmentGap` 以 DIP 计。`barGlow` 用 3 层半透明圆角矩形近似静态外发光并裁剪在轨道外 2px 的范围内；`barHeightScale` 以轨道中心缩放条高，范围 `0.75`–`1.35`。GPU 纹理使用亮色底 + 暗斜纹，经典路线保持半透明底 + 亮斜纹。
 - 颜色在前景合同中是**非预乘 sRGB**（`RgbaColor`），预乘转换只在绘制边界发生。
 
 ### 3.5 背景源

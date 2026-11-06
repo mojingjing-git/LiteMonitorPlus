@@ -49,6 +49,8 @@
 
 **控件暴露规则**：检查器只显示该材质实际消费的参数。校验允许但运行时不消费的交叉项不得出现在对应材质的检查器里，避免「能调但无效果」。
 
+**文件级形态参数**：`barShape` / `barHighlight` / `barSegments` / `barSegmentGap` / `barGlow` / `barHeightScale` 属于 GPU 前景进度条的可选参数，校验接受但检查器不暴露；`layout.barStyle` 仍由外观检查器编辑。
+
 ### 2.2 GPU 动效
 
 | 参数 | 取值域 | liquid_glass 默认 | cyber_punk 默认 | 消费 |

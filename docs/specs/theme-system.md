@@ -85,7 +85,7 @@
 }
 ```
 
-一个主题要么是**经典主题**，要么是 **GPU 主题**，二者由 `rendering` 块的 `backend` 声明唯一区分（判定与互斥规则见 4.6）。
+一个主题要么是**经典主题**，要么是 **GPU 主题**，二者由 `rendering` 块的 `backend` 声明唯一区分（判定与互斥规则见 4.6）。应用内主题列表（设置页、托盘菜单、主题工作室）按渲染路线分组：**GPU 主题在前，经典主题在后**；组内按主题名排序，避免两种路线交错。
 
 ---
 
@@ -279,8 +279,16 @@
 | `glow` | number | `0`–`100` | `0` | `0` | `12` |
 | `ambientRatio` | number | `0`–`1` | `0` | `0` | `0.12` |
 | `panelOpacity` | number | `0`–`1` | `1` | `1` | `0.965` |
+| `barShape` | string | `round` / `square` / `chamfer` | `round` | `round` | `round` |
+| `barHighlight` | number | `0`–`1` | `0` | `0` | `0` |
+| `barSegments` | integer | `0`–`64` | `0` | `0` | `0` |
+| `barSegmentGap` | number | `0`–`4` | `0` | `0` | `0` |
+| `barGlow` | number | `0`–`100` | `0` | `0` | `0` |
+| `barHeightScale` | number | `0.75`–`1.35` | `1` | `1` | `1` |
 
 `cyber_punk` 下玻璃族参数（`cornerRadius`、`thickness`、`refraction`、`blurRadius`、`clearCenterRatio`、`fogStrength`、`tintStrength`、`shadowRadius`）固定为 `0`；`legacy` 材质的所有材质参数为中性值，且动效关闭。
+
+`barShape` / `barHighlight` / `barSegments` / `barSegmentGap` / `barGlow` / `barHeightScale` 是 GPU 前景进度条的形态参数，缺省等价于 `round` / `0` / `0` / `0` / `0` / `1`；主题工作室检查器不暴露这些字段，只能通过主题文件配置。`barSegments` 为 `0` 表示连续条；实际段数按轨道宽度与最小段宽夹紧。`barSegmentGap` 单位为 DIP，运行时按 DPI 换算。`barGlow` 是静态假外发光的强度（`0`–`100`），由 3 层半透明圆角矩形近似并裁剪在轨道外 2px 的范围内；`barHeightScale` 以轨道中心缩放条高（`0.75`–`1.35`）。`barStyle` 仍由 `layout.barStyle` 控制（见 3.3）。
 
 ### 4.3.1 `visualPreset`：命名 GPU 视觉预设
 

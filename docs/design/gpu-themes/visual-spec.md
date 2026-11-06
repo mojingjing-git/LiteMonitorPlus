@@ -86,6 +86,28 @@ GPU 主题共用同一套场景、几何、文字与资源合同，但材质、�
 - 圆角片、完整监控分组、真实数值面板三块内容必须同屏出现。
 - 窄面板先隐藏低优先级单位或折行，不整体缩小字体。
 
+### 2.4.1 进度条
+
+- 默认圆端（`barShape = round`）；`square` 直角，`chamfer` 端头切角为条高的一半。
+- `barHighlight` 是填充顶部的高光强度，`0`–`1`，缺省 `0`；高光不改变阈值取色。
+- `barSegments` 取 `0`–`64`，`0` 表示连续条；实际段数按轨道宽度与最小段宽夹紧。`barSegmentGap` 是 DIP（`0`–`4`），运行时按 DPI 换算；进度映射为整段填充加最后一段按比例部分填充。
+- `barGlow` 是静态假外发光强度（`0`–`100`，缺省 `0`），用 3 层半透明圆角矩形近似，裁剪在轨道外 2px 的范围内；`barHeightScale` 以轨道中心缩放条高（`0.75`–`1.35`，缺省 `1`）。
+- `layout.barStyle`：`0` 单色、`1` 渐变、`2` 斜纹纹理。渐变从状态色到同色提亮 30%，覆盖整条轨道，填充只显示左侧进度段；斜纹以条高 × 2 的正方形为 tile，锚定轨道原点，不随进度滑动；纹理使用亮色底 + 暗斜纹。
+- 进度条颜色仍由阈值三档决定，不随进度插值。
+
+**打包主题的形态预设**
+
+| 主题 | 形状 | 高光 | 分段（段数 / gap） | 发光 | 高度缩放 |
+|---|---|---:|---|---:|---:|
+| `LiquidGlass_GPU` | `round` | `0.35` | 无 | `0` | `1.00` |
+| `LiquidGlass_Toolbar_GPU` | `round` | `0.20` | 无 | `0` | `1.00` |
+| `CyberPunk_GPU` | `chamfer` | `0.15` | `8` / `2` | `30` | `1.05` |
+| `CosmicAurora_Nebula_GPU` | `round` | `0.20` | 无 | `30` | `1.00` |
+| `NixieTube_Brass_GPU` | `round` | `0.12` | 无 | `55` | `0.85` |
+| `RetroCRT_Phosphor_GPU` | `square` | `0` | `10` / `1.0` | `0` | `1.10` |
+
+`LiquidGlass_GPU` / `LiquidGlass_Toolbar_GPU` / `CyberPunk_GPU` / `CosmicAurora_Nebula_GPU` / `NixieTube_Brass_GPU` 使用 `layout.barStyle = 1` 渐变；`RetroCRT_Phosphor_GPU` 使用 `barStyle = 2` 纹理。
+
 ### 2.5 动效
 
 | 参数 | 默认值 | 取值域 | 含义 |
