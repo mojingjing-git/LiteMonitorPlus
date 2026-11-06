@@ -12,7 +12,13 @@
       "outlineWidth": 1,
       "glow": 12,
       "ambientRatio": 0.12,
-      "panelOpacity": 0.965
+      "panelOpacity": 0.965,
+      "barShape": "chamfer",
+      "barHighlight": 0.15,
+      "barSegments": 8,
+      "barSegmentGap": 2,
+      "barGlow": 30,
+      "barHeightScale": 1.05
     },
     "motion": {
       "targetFps": 30,

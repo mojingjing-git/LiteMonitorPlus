@@ -19,7 +19,11 @@
       "glassStyle": "floatingToolbar",
       "fogStrength": 0.16,
       "tintStrength": 0.038,
-      "shadowRadius": 30
+      "shadowRadius": 30,
+      "barShape": "round",
+      "barHighlight": 0.20,
+      "barGlow": 0,
+      "barHeightScale": 1.0
     },
     "motion": {
       "targetFps": 30,

@@ -460,21 +460,36 @@ namespace LiteMonitor.src.Core
         }
 
         /// <summary>
-        /// 列出可用主题文件名（不含扩展名）
+        /// 列出可用主题文件名（不含扩展名）。GPU 主题组在前，经典主题组在后；
+        /// 组内按名称排序，避免两种渲染路线在设置页/托盘菜单中交错。
         /// </summary>
         public static IEnumerable<string> GetAvailableThemes()
         {
             try
             {
-                return Directory.EnumerateFiles(ThemeDir, "*.json")
+                string[] names = Directory.EnumerateFiles(ThemeDir, "*.json")
                                 .Select(p => Path.GetFileNameWithoutExtension(p) ?? string.Empty)
-                                .OrderBy(n => n)
                                 .ToArray();
+                return SortThemeNames(names).ToArray();
             }
             catch
             {
                 return Array.Empty<string>();
             }
+        }
+
+        /// <summary>
+        /// 按渲染路线分组排序：GPU 主题在前，经典主题在后；组内按名称排序。
+        /// </summary>
+        public static IEnumerable<string> SortThemeNames(
+            IEnumerable<string> names,
+            string? themeDir = null)
+        {
+            string dir = themeDir ?? ThemeDir;
+            return names
+                .Where(name => !string.IsNullOrWhiteSpace(name))
+                .OrderByDescending(name => IsGpuTheme(dir, name))
+                .ThenBy(name => name, StringComparer.Ordinal);
         }
 
         /// <summary>
@@ -505,7 +520,9 @@ namespace LiteMonitor.src.Core
         /// <para>★ 结果按文件戳缓存：托盘每次重建菜单都要逐主题判定，
         /// 全文件读取 + 解析只为读一个字段，主题多时菜单弹出前可见延迟。</para>
         /// </summary>
-        public static bool IsGpuTheme(string name)
+        public static bool IsGpuTheme(string name) => IsGpuTheme(ThemeDir, name);
+
+        private static bool IsGpuTheme(string themeDir, string name)
         {
             if (string.IsNullOrWhiteSpace(name)) return false;
             try
@@ -513,7 +530,6 @@ namespace LiteMonitor.src.Core
                 // 防御纵深：主题名来自本机 settings.json，可能被手工改成 "..\.." 这类
                 // 路径拼接形式；先消毒，非法名直接按 legacy 处理（走下方 catch）。
                 LiteMonitor.ThemeEditor.ThemeFileService.ValidateThemeName(name);
-                string themeDir = ThemeDir;
                 string path = Path.Combine(themeDir, $"{name}.json");
                 var info = new FileInfo(path);
                 if (!info.Exists) return false;

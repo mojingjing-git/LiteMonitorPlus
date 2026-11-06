@@ -16,7 +16,11 @@
       "surfaceOpacity": 0.07,
       "highlight": 0.95,
       "counterHighlight": 0.85,
-      "shadow": 0.38
+      "shadow": 0.38,
+      "barShape": "round",
+      "barHighlight": 0.20,
+      "barGlow": 30,
+      "barHeightScale": 1.0
     },
     "motion": {
       "targetFps": 30,

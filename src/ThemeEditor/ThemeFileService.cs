@@ -94,8 +94,7 @@ namespace LiteMonitor.ThemeEditor
             foreach (var f in Directory.GetFiles(dir, "*.json"))
                 list.Add(Path.GetFileNameWithoutExtension(f));
 
-            list.Sort();
-            return list;
+            return ThemeManager.SortThemeNames(list, dir).ToList();
         }
 
         /// <summary>
