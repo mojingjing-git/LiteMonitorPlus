@@ -22,13 +22,6 @@
     },
     {
       "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.AlertRuntimeSnapshotTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.AlertRuntimeTests",
       "tier": 2,
       "capabilities": [],
@@ -78,129 +71,23 @@
     },
     {
       "assembly": "LiteMonitor.Tests",
+      "class": "LiteMonitor.Tests.BarGeometryTests",
+      "tier": 2,
+      "capabilities": [],
+      "methods": []
+    },
+    {
+      "assembly": "LiteMonitor.Tests",
+      "class": "LiteMonitor.Tests.BarPaintMathTests",
+      "tier": 2,
+      "capabilities": [],
+      "methods": []
+    },
+    {
+      "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.B4PureRulesGuardTests",
       "tier": 2,
       "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.BatchB1WebSessionCredentialTests",
-      "tier": 3,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.BatchB2PluginHostPolicyTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.BatchCLM080DeclaredHostQueryTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.BatchCLM081RedirectMethodTests",
-      "tier": 3,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.BatchCLM082NativeScopeTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.BatchCLM094DeclaredHostIPv6Tests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.BatchD1MarketRecoveryOrderingTests",
-      "tier": 3,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.BatchD2MarketDownloadDeadlineTests",
-      "tier": 3,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.BatchD3SettingsBackupSanitizeTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.BatchEProbeIsolationGateTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.BatchEProbeScenePumpTests",
-      "tier": 4,
-      "capabilities": [
-        "Desktop"
-      ],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.BatchEProbeSourceHashTests",
-      "tier": 4,
-      "capabilities": [
-        "Desktop"
-      ],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.BatchEReleaseWorkflowGateTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.CapturePolicyCleanupGateTests",
-      "tier": 4,
-      "capabilities": [
-        "Desktop"
-      ],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.CapturePolicyCleanupRegistrationTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.CapturePolicyCleanupUnresolvedGateTests",
-      "tier": 4,
-      "capabilities": [
-        "Desktop"
-      ],
       "methods": []
     },
     {
@@ -219,21 +106,7 @@
     },
     {
       "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.CommittedMemoryWiringTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.ControllerProbePolicyTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ControllerProbeSettingsMigrationTests",
       "tier": 2,
       "capabilities": [],
       "methods": []
@@ -248,13 +121,6 @@
     {
       "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.CpuVoltageResolverTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.CpuVoltageWiringTests",
       "tier": 2,
       "capabilities": [],
       "methods": []
@@ -310,37 +176,7 @@
     },
     {
       "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.DiagnosticPageLifecycleTests",
-      "tier": 4,
-      "capabilities": [
-        "Desktop"
-      ],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.DiagnosticProviderContractTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.DiagnosticRunMarkerTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.DiskProbePolicyTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.DiskProbeSettingsMigrationTests",
       "tier": 2,
       "capabilities": [],
       "methods": []
@@ -355,50 +191,6 @@
     {
       "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.DynamicHostAuthorizationTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.E00Verification20261026Tests",
-      "tier": 3,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.E01AdapterCommandSurfaceTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.E01CatalogDemandTests",
-      "tier": 4,
-      "capabilities": [
-        "Desktop"
-      ],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.E01SnapshotPublishingTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.E02ClientSemanticConsistencyTests",
-      "tier": 3,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.E05ThemeWiringGuardTests",
       "tier": 2,
       "capabilities": [],
       "methods": []
@@ -437,13 +229,6 @@
     },
     {
       "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.FontMeasureSafetyTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.ForegroundDrawListTests",
       "tier": 2,
       "capabilities": [],
@@ -451,7 +236,7 @@
     },
     {
       "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ForegroundScaleTests",
+      "class": "LiteMonitor.Tests.ForegroundPainterSignatureTests",
       "tier": 2,
       "capabilities": [],
       "methods": []
@@ -460,13 +245,6 @@
       "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.FpsStateTests",
       "tier": 3,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.GpuAdapterSelectionGateTests",
-      "tier": 2,
       "capabilities": [],
       "methods": []
     },
@@ -543,27 +321,6 @@
     },
     {
       "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.GpuResizeResilienceGateTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.GpuStartRetryGateTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.GpuStartupGuardAbandonTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.GpuStartupGuardTests",
       "tier": 2,
       "capabilities": [],
@@ -571,21 +328,7 @@
     },
     {
       "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.GpuThemeEditorPreflightRegressionTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.GpuVramTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.GpuWarmupTests",
       "tier": 2,
       "capabilities": [],
       "methods": []
@@ -607,13 +350,6 @@
     {
       "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.HardwareSnapshotValueIndexTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.HardwareWiringTests",
       "tier": 2,
       "capabilities": [],
       "methods": []
@@ -689,39 +425,11 @@
     },
     {
       "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.LiveCaptureRetrySuppressionTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.LiveGlassLifecycleTests",
       "tier": 4,
       "capabilities": [
         "Desktop"
       ],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.LiveGlassRebuildWiringTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.LiveGlassSettingMigrationTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.MainFormStartupOrderTests",
-      "tier": 2,
-      "capabilities": [],
       "methods": []
     },
     {
@@ -809,13 +517,6 @@
     },
     {
       "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.MetricUtilsGpuKeyTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.MetricUtilsMemoryUnitFormatTests",
       "tier": 2,
       "capabilities": [],
@@ -844,13 +545,6 @@
     },
     {
       "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.NetworkExclusionWiringTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.NetworkSampleFreshnessTests",
       "tier": 2,
       "capabilities": [],
@@ -859,13 +553,6 @@
     {
       "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.NetworkTrafficFilterTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.NonPerformanceContractTests",
       "tier": 2,
       "capabilities": [],
       "methods": []
@@ -900,21 +587,7 @@
     },
     {
       "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.PluginMarketInvalidUrlTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.PluginMarketPolicyTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.PluginMarketRecoveryBoundaryTests",
       "tier": 2,
       "capabilities": [],
       "methods": []
@@ -977,53 +650,6 @@
     },
     {
       "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.PresentationSessionTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.R07AlertSnapshotTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.R10GpuFrameGateTests",
-      "tier": 4,
-      "capabilities": [
-        "Desktop",
-        "Gpu"
-      ],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.R15R16AlertTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.R2PreviewExportRegressionTests",
-      "tier": 4,
-      "capabilities": [
-        "Desktop"
-      ],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.R3ThemeLoadContractTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.RenderingConfigurationTests",
       "tier": 2,
       "capabilities": [],
@@ -1066,66 +692,6 @@
     },
     {
       "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ReviewFix20261026Tests",
-      "tier": 4,
-      "capabilities": [
-        "Desktop"
-      ],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ReviewGpuRecoveryRegressionTests",
-      "tier": 4,
-      "capabilities": [
-        "Desktop"
-      ],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ReviewMarketInstallRaceRegressionTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ReviewMarketPersistenceRegressionTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ReviewMetricPresentationRegressionTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ReviewPluginHostNormalizationTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ReviewPluginReloadRegressionTests",
-      "tier": 3,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ReviewReleaseValidationGateTests",
-      "tier": 3,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.RollingTimingWindowTests",
       "tier": 2,
       "capabilities": [],
@@ -1147,28 +713,7 @@
     },
     {
       "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ScenarioApplyCoordinatorTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ScenarioPreflightTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.ScenarioProfileStoreTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ScenarioProjectionTests",
       "tier": 2,
       "capabilities": [],
       "methods": []
@@ -1190,13 +735,6 @@
     {
       "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.SecretPersistenceSafetyTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.SettingsApplyResultGuardTests",
       "tier": 2,
       "capabilities": [],
       "methods": []
@@ -1263,31 +801,6 @@
     },
     {
       "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.TaskbarSiblingZOrderTests",
-      "tier": 4,
-      "capabilities": [
-        "Desktop"
-      ],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.TaskbarTopMostWatchdogTests",
-      "tier": 4,
-      "capabilities": [
-        "Desktop"
-      ],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ThemeCheckScheduleTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.ThemeColorParserTests",
       "tier": 1,
       "capabilities": [],
@@ -1298,15 +811,6 @@
       "class": "LiteMonitor.Tests.ThemeDocumentSessionTests",
       "tier": 2,
       "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ThemeEditorAppearanceTests",
-      "tier": 4,
-      "capabilities": [
-        "Desktop"
-      ],
       "methods": []
     },
     {
@@ -1327,20 +831,6 @@
     },
     {
       "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ThemeMarketContractTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ThemeMarketPolicyTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.ThemeMarketValidatorTests",
       "tier": 2,
       "capabilities": [],
@@ -1357,28 +847,7 @@
     },
     {
       "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ThemePropertyCatalogGpuTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.ThemePropertyCatalogTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ThemeRouteHelperTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ThemeSaveTests",
       "tier": 2,
       "capabilities": [],
       "methods": []
@@ -1392,11 +861,9 @@
     },
     {
       "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ThemeStudioAcceptanceRemediationTests",
-      "tier": 4,
-      "capabilities": [
-        "Desktop"
-      ],
+      "class": "LiteMonitor.Tests.ThemeOrderingTests",
+      "tier": 2,
+      "capabilities": [],
       "methods": []
     },
     {
@@ -1404,34 +871,15 @@
       "class": "LiteMonitor.Tests.ThemeStudioSaveOrchestrationTests",
       "tier": 2,
       "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ThemeStudioGpuSessionTests",
-      "tier": 4,
-      "capabilities": [
-        "Desktop"
-      ],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ThemeStudioNextStageWorkflowTests",
-      "tier": 4,
-      "capabilities": [
-        "Desktop"
-      ],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ThemeStudioPreviewFormsTests",
-      "tier": 4,
-      "capabilities": [
-        "Desktop"
-      ],
-      "methods": []
+      "methods": [
+        {
+          "method": "ApplySession_WhenDocumentSaveIsBlocked_DoesNotInvokeRuntimeGateway",
+          "tier": 4,
+          "capabilities": [
+            "Desktop"
+          ]
+        }
+      ]
     },
     {
       "assembly": "LiteMonitor.Tests",
@@ -1477,36 +925,6 @@
     },
     {
       "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ThemeStudioTaskbarIsolationTests",
-      "tier": 4,
-      "capabilities": [
-        "Desktop"
-      ],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ThemeThresholdsCleanupTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ToolbarNonperformanceContractsTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.ToolbarPreviewSurfaceScalingTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.TrafficDeltaTests",
       "tier": 2,
       "capabilities": [],
@@ -1530,20 +948,6 @@
       "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.UpdateSignatureTests",
       "tier": 1,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.UpdaterLegacyBridgeTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.UpdaterRecoveryTests",
-      "tier": 2,
       "capabilities": [],
       "methods": []
     },
@@ -1578,13 +982,6 @@
     {
       "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.WebReverseProxyPolicyTests",
-      "tier": 3,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.WebSamplingDemandTests",
       "tier": 3,
       "capabilities": [],
       "methods": []
@@ -1660,13 +1057,6 @@
     },
     {
       "assembly": "LiteMonitor.GpuNonperformance.Tests",
-      "class": "LiteMonitor.Tests.GpuThemeEditorPreflightRegressionTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.GpuNonperformance.Tests",
       "class": "LiteMonitor.Tests.PresentationSessionTests",
       "tier": 2,
       "capabilities": [],
@@ -1684,15 +1074,6 @@
       "class": "LiteMonitor.Tests.SettingsEditingTests",
       "tier": 2,
       "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.SettingsEditingDesktopTests",
-      "tier": 4,
-      "capabilities": [
-        "Desktop"
-      ],
       "methods": []
     },
     {
@@ -1731,23 +1112,6 @@
       "tier": 2,
       "capabilities": [],
       "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.PreviewViewportRegressionTests",
-      "tier": 4,
-      "capabilities": [
-        "Desktop"
-      ],
-      "methods": [
-        {
-          "method": "FirstGpuViewportAndVersionedFailureUseTheCurrentTheme",
-          "capabilities": [
-            "Desktop",
-            "Gpu"
-          ]
-        }
-      ]
     }
   ]
 }

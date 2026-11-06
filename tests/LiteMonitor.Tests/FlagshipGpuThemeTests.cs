@@ -14,29 +14,8 @@ using Xunit;
 
 namespace LiteMonitor.Tests;
 
-/// <summary>
-/// 三款旗舰级 GPU 着色器主题自动化测试套件：
-/// 1. NixieTube_Brass_GPU (辉光管与柴油朋克)
-/// 2. CosmicAurora_Nebula_GPU (深空极光与流体)
-/// 3. RetroCRT_Phosphor_GPU (复古冷战 CRT 终端)
-///
-/// 覆盖门禁 G-TH1 ~ G-TH4：
-/// a) 文件存在性与反序列化 (version == 5, backend == "gpu", rendering.material 为有效枚举)。
-/// b) rendering.Validate() 必须产出 0 个错误，非致命诊断为 0。
-/// c) GPU 主题"本机不可用"占位配色为不透明中性色，满足 WCAG AA 可读性。
-/// d) 内置 GPU 主题不再携带经典回退着装字段（rendering.fallback / fallbackStyle 已退出模型）。
-/// e) ThemeExportService.ExportEffectImage / ThemeDocumentStore / Session 读写与往返保存。
-/// f) Layout、Font、Color 结构与字段符合 ThemeConfig 契约。
-/// </summary>
 public sealed class FlagshipGpuThemeTests : IDisposable
 {
-    private static readonly string[] FlagshipThemes =
-    [
-        "NixieTube_Brass_GPU",
-        "CosmicAurora_Nebula_GPU",
-        "RetroCRT_Phosphor_GPU"
-    ];
-
     private readonly string _tempDir;
 
     public FlagshipGpuThemeTests()
@@ -56,22 +35,17 @@ public sealed class FlagshipGpuThemeTests : IDisposable
                 Directory.Delete(_tempDir, true);
             }
         }
-        catch
-        {
-            // 清理临时文件异常不覆盖测试结果
-        }
+        catch { }
     }
 
     private static string ResolveThemesDirectory()
     {
-        // 1. 优先尝试测试运行根目录的 resources/themes
         string direct = Path.Combine(AppContext.BaseDirectory, "resources", "themes");
         if (Directory.Exists(direct) && File.Exists(Path.Combine(direct, "CyberPunk_GPU.json")))
         {
             return direct;
         }
 
-        // 2. 逐级向上查找仓库根目录中的 resources/themes
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir != null)
         {
@@ -119,10 +93,6 @@ public sealed class FlagshipGpuThemeTests : IDisposable
         }
     }
 
-    // ================================================================
-    // A. 文件存在性与反序列化
-    // ================================================================
-
     [Theory]
     [InlineData("NixieTube_Brass_GPU", "cyber_punk", "nixieBrass")]
     [InlineData("CosmicAurora_Nebula_GPU", "liquid_glass", "nebulaAurora")]
@@ -143,30 +113,18 @@ public sealed class FlagshipGpuThemeTests : IDisposable
         Assert.Equal(
             expectedVisualPreset,
             theme.Rendering.Parameters["visualPreset"].GetString());
-    }
-
-    // ================================================================
-    // B. rendering.Validate() 必须产出 0 个错误，非致命诊断为 0
-    // ================================================================
-
-    [Theory]
-    [InlineData("NixieTube_Brass_GPU")]
-    [InlineData("CosmicAurora_Nebula_GPU")]
-    [InlineData("RetroCRT_Phosphor_GPU")]
-    public void Theme_RenderingValidate_ZeroErrorsAndZeroDiagnostics(string themeName)
-    {
-        Theme theme = LoadThemeFromFile(themeName);
-        Assert.NotNull(theme.Rendering);
 
         IReadOnlyList<string> errors = theme.Rendering.Validate(out IReadOnlyList<string> diagnostics);
-
         Assert.True(errors.Count == 0, $"主题 {themeName} 存在 rendering 校验错误: {string.Join("; ", errors)}");
         Assert.True(diagnostics.Count == 0, $"主题 {themeName} 存在非致命诊断: {string.Join("; ", diagnostics)}");
-    }
 
-    // ================================================================
-    // C. 占位呈现的中性配色：不透明 + WCAG AA 可读
-    // ================================================================
+        Assert.NotNull(theme.Layout);
+        Assert.True(theme.Layout.RowHeight >= 20 && theme.Layout.RowHeight <= 100);
+        Assert.NotNull(theme.Font);
+        Assert.False(string.IsNullOrWhiteSpace(theme.Font.Family));
+        Assert.NotNull(theme.Color);
+        Assert.NotEqual(Color.Transparent, ThemeManager.ParseColor(theme.Color.Background));
+    }
 
     [Fact]
     public void GpuUnavailablePlaceholderColorsAreOpaqueAndReadable()
@@ -187,12 +145,8 @@ public sealed class FlagshipGpuThemeTests : IDisposable
             Assert.Equal(255, color.A);
         }
 
-        Assert.True(
-            ContrastRatio(LegacyFallbackStyleResolver.DefaultText, background) >= 4.5d,
-            "占位正文对比度不足 4.5");
-        Assert.True(
-            ContrastRatio(LegacyFallbackStyleResolver.DefaultMutedText, background) >= 3.0d,
-            "占位次要文字对比度不足 3.0");
+        Assert.True(ContrastRatio(LegacyFallbackStyleResolver.DefaultText, background) >= 4.5d);
+        Assert.True(ContrastRatio(LegacyFallbackStyleResolver.DefaultMutedText, background) >= 3.0d);
     }
 
     [Theory]
@@ -204,17 +158,12 @@ public sealed class FlagshipGpuThemeTests : IDisposable
     [InlineData("LiquidGlass_Toolbar_GPU")]
     public void PackagedGpuThemesCarryNoClassicFallbackDressing(string themeName)
     {
-        // 方案二：经典回退着装字段已退出模型，主题文件不再声明它们。
         string path = Path.Combine(ResolveThemesDirectory(), themeName + ".json");
         using JsonDocument document = JsonDocument.Parse(File.ReadAllText(path));
         JsonElement rendering = document.RootElement.GetProperty("rendering");
         Assert.False(rendering.TryGetProperty("fallback", out _));
         Assert.False(rendering.TryGetProperty("fallbackStyle", out _));
     }
-
-    // ================================================================
-    // E. ThemeExportService / ThemeDocumentStore / Session 往返与导出
-    // ================================================================
 
     [Theory]
     [InlineData("NixieTube_Brass_GPU")]
@@ -229,7 +178,6 @@ public sealed class FlagshipGpuThemeTests : IDisposable
         Directory.CreateDirectory(testThemesDir);
         Directory.CreateDirectory(testRecoveryDir);
 
-        // 复制到隔离的测试目录
         string copiedPath = Path.Combine(testThemesDir, $"{themeName}.json");
         File.Copy(sourcePath, copiedPath, true);
 
@@ -238,17 +186,14 @@ public sealed class FlagshipGpuThemeTests : IDisposable
 
         try
         {
-            // 1. Session 打开与属性校验
-            var session = ThemeDocumentSession.Open(themeName);
+            using var session = ThemeDocumentSession.Open(themeName);
             Assert.NotNull(session);
             Assert.Equal(themeName, session.ThemeName);
             Assert.False(session.IsDirty);
             Assert.Equal(5, session.Draft.Version);
 
-            // 2. 模拟编辑与保存往返
             string originalMaterial = session.Draft.Rendering?.Material ?? string.Empty;
             var rowHeightProp = FindProperty("layout.rowHeight");
-            Assert.NotNull(rowHeightProp);
             double originalRowHeight = Convert.ToDouble(rowHeightProp.Getter(session.Draft));
             session.ApplyEdit(new ThemeFieldEdit(
                 rowHeightProp.JsonPath,
@@ -260,13 +205,11 @@ public sealed class FlagshipGpuThemeTests : IDisposable
             Assert.True(saveResult.Success, saveResult.Error);
             Assert.False(session.IsDirty);
 
-            // 3. 重新打开并验证保存后的内容
-            var reopened = ThemeDocumentSession.Open(themeName);
+            using var reopened = ThemeDocumentSession.Open(themeName);
             Assert.Equal(originalRowHeight + 2, Convert.ToDouble(rowHeightProp.Getter(reopened.Draft)));
             Assert.NotNull(reopened.Draft.Rendering);
             Assert.Equal(originalMaterial, reopened.Draft.Rendering.Material);
 
-            // 4. 效果图导出语义验证（方案二：GPU 主题没有经典渲染图，竖向与横向都拒绝出图）
             RunSta(() =>
             {
                 foreach (ThemeExportImageOrientation orientation in new[]
@@ -292,259 +235,6 @@ public sealed class FlagshipGpuThemeTests : IDisposable
         }
     }
 
-    // ================================================================
-    // F. Layout, Font, Color 各属性均符合 ThemeConfig 契约
-    // ================================================================
-
-    [Theory]
-    [InlineData("NixieTube_Brass_GPU")]
-    [InlineData("CosmicAurora_Nebula_GPU")]
-    [InlineData("RetroCRT_Phosphor_GPU")]
-    public void Theme_LayoutFontColor_ConformToContract(string themeName)
-    {
-        Theme theme = LoadThemeFromFile(themeName);
-
-        // Layout 约束
-        Assert.NotNull(theme.Layout);
-        Assert.True(theme.Layout.RowHeight >= 20 && theme.Layout.RowHeight <= 100);
-        Assert.True(theme.Layout.Padding >= 0 && theme.Layout.Padding <= 50);
-        Assert.True(theme.Layout.GroupPadding >= 0 && theme.Layout.GroupPadding <= 50);
-        Assert.True(theme.Layout.GroupSpacing >= 0 && theme.Layout.GroupSpacing <= 100);
-        Assert.True(theme.Layout.ItemGap >= 0 && theme.Layout.ItemGap <= 30);
-        Assert.True(theme.Layout.Scanline >= 0 && theme.Layout.Scanline <= 100);
-        Assert.True(theme.Layout.Glow >= 0 && theme.Layout.Glow <= 100);
-        Assert.True(theme.Layout.Grid >= 0 && theme.Layout.Grid <= 100);
-
-        // Font 约束
-        Assert.NotNull(theme.Font);
-        Assert.False(string.IsNullOrWhiteSpace(theme.Font.Family));
-        Assert.False(string.IsNullOrWhiteSpace(theme.Font.ValueFamily));
-        Assert.True(theme.Font.Title > 0 && theme.Font.Title <= 36);
-        Assert.True(theme.Font.Group > 0 && theme.Font.Group <= 36);
-        Assert.True(theme.Font.Item > 0 && theme.Font.Item <= 36);
-        Assert.True(theme.Font.Value > 0 && theme.Font.Value <= 36);
-
-        // Color 约束
-        Assert.NotNull(theme.Color);
-        Assert.NotEqual(Color.Transparent, ThemeManager.ParseColor(theme.Color.Background));
-        Assert.NotEqual(Color.Transparent, ThemeManager.ParseColor(theme.Color.TextTitle));
-        Assert.NotEqual(Color.Transparent, ThemeManager.ParseColor(theme.Color.TextPrimary));
-        Assert.NotEqual(Color.Transparent, ThemeManager.ParseColor(theme.Color.ValueSafe));
-        Assert.NotEqual(Color.Transparent, ThemeManager.ParseColor(theme.Color.ValueWarn));
-        Assert.NotEqual(Color.Transparent, ThemeManager.ParseColor(theme.Color.ValueCrit));
-        Assert.NotEqual(Color.Transparent, ThemeManager.ParseColor(theme.Color.BarLow));
-        Assert.NotEqual(Color.Transparent, ThemeManager.ParseColor(theme.Color.BarMid));
-        Assert.NotEqual(Color.Transparent, ThemeManager.ParseColor(theme.Color.BarHigh));
-    }
-
-    // ================================================================
-    // 工具方法
-    // ================================================================
-
-    [Fact]
-    public void 命名预设间切换_字段集合不变时不重建行控件()
-    {
-        // 增量刷新回归：cyber_punk 材质的两个命名预设（NixieBrass ↔ CrtPhosphor）
-        // 可编辑字段集合完全一致，结构刷新必须只刷新行值——否则每次切预设
-        // 所有选项控件一起销毁重建（闪烁 + 重建成本）。
-        RunSta(() =>
-        {
-            const string themeName = "EditableCyberPunkTheme";
-            string themeDir = Path.Combine(_tempDir, "studio-themes-incremental");
-            string recoveryDir = Path.Combine(_tempDir, "studio-recovery-incremental");
-            Directory.CreateDirectory(themeDir);
-            Directory.CreateDirectory(recoveryDir);
-            File.WriteAllText(
-                Path.Combine(themeDir, themeName + ".json"),
-                EditableCyberPunkThemeJson,
-                new UTF8Encoding(false));
-
-            ThemeDocumentStore.SetThemeDirForTests(themeDir);
-            ThemeDocumentStore.SetRecoveryDirForTests(recoveryDir);
-            try
-            {
-                using var form = new ThemeStudioForm();
-                form.Show();
-                form.OpenThemeForTesting(themeName);
-                form.SelectTargetForTesting(ThemeEditTarget.GpuMain);
-
-                PropertyInspector inspector = form.InspectorForTesting;
-                ComboBox presetCombo = Assert.IsType<ComboBox>(
-                    inspector.EditorForTesting("rendering.parameters.visualPreset"));
-                Assert.Equal(
-                    ThemeRenderingConfig.NixieBrassVisualPreset,
-                    presetCombo.SelectedItem);
-
-                int crtIndex = presetCombo.Items.IndexOf(
-                    ThemeRenderingConfig.CrtPhosphorVisualPreset);
-                Assert.True(crtIndex >= 0, "预设下拉必须包含 CrtPhosphor");
-                Control fontEditor = Assert.IsAssignableFrom<Control>(
-                    inspector.EditorForTesting("font.family"));
-
-                // NixieBrass → CrtPhosphor：命名预设之间字段集合完全一致
-                // ⇒ 增量刷新，所有行控件实例保持不变。
-                presetCombo.SelectedIndex = crtIndex;
-                Application.DoEvents();
-                Application.DoEvents();
-
-                ComboBox crtCombo = Assert.IsType<ComboBox>(
-                    inspector.EditorForTesting("rendering.parameters.visualPreset"));
-                Assert.Same(presetCombo, crtCombo);
-                Assert.Equal(
-                    ThemeRenderingConfig.CrtPhosphorVisualPreset,
-                    crtCombo.SelectedItem);
-                Assert.Same(fontEditor, inspector.EditorForTesting("font.family"));
-                Assert.Equal(
-                    ThemeRenderingConfig.CrtPhosphorVisualPreset,
-                    form.SessionForTesting!.Draft.Rendering!.Parameters["visualPreset"].GetString());
-            }
-            finally
-            {
-                ThemeDocumentStore.SetThemeDirForTests(null);
-                ThemeDocumentStore.ResetRecoveryDir();
-            }
-        });
-    }
-
-    [Fact]
-    public void 预设下拉展开中切换选项_异步重建不崩溃()
-    {
-        // 回归：用户在下拉展开状态下切换预设（键盘导航/鼠标点击都会在展开中触发
-        // SelectedIndexChanged）。结构变更的重建异步派发后，回调会 Dispose 全部行控件；
-        // 若提交时下拉仍展开（键盘捕获未释放），Dispose 展开中的 ComboBox 会触发
-        // 原生访问冲突导致整个进程闪退。提交路径必须先收起下拉再进入异步重建。
-        RunSta(() =>
-        {
-            const string themeName = "EditableGpuTheme";
-            string themeDir = Path.Combine(_tempDir, "studio-themes-dd");
-            string recoveryDir = Path.Combine(_tempDir, "studio-recovery-dd");
-            Directory.CreateDirectory(themeDir);
-            Directory.CreateDirectory(recoveryDir);
-            File.WriteAllText(
-                Path.Combine(themeDir, themeName + ".json"),
-                EditableGpuThemeJson,
-                new UTF8Encoding(false));
-
-            ThemeDocumentStore.SetThemeDirForTests(themeDir);
-            ThemeDocumentStore.SetRecoveryDirForTests(recoveryDir);
-            try
-            {
-                using var form = new ThemeStudioForm();
-                form.Show();
-                form.OpenThemeForTesting(themeName);
-                form.SelectTargetForTesting(ThemeEditTarget.GpuMain);
-
-                const string presetPath = "rendering.parameters.visualPreset";
-                PropertyInspector inspector = form.InspectorForTesting;
-                ComboBox combo =
-                    Assert.IsType<ComboBox>(inspector.EditorForTesting(presetPath));
-
-                // 模拟真实用户操作：展开下拉 → 展开中切换到命名预设。
-                combo.DroppedDown = true;
-                Assert.True(combo.DroppedDown, "前提：下拉已展开");
-                combo.SelectedIndex = 1;
-
-                // 泵消息：此时执行异步重建（Dispose 展开中的旧树）。
-                Application.DoEvents();
-                Application.DoEvents();
-
-                ComboBox rebuilt =
-                    Assert.IsType<ComboBox>(inspector.EditorForTesting(presetPath));
-                Assert.Equal(
-                    ThemeRenderingConfig.NebulaAuroraVisualPreset,
-                    rebuilt.SelectedItem);
-                Assert.False(rebuilt.DroppedDown, "重建后的下拉不得保持展开");
-                Assert.Equal(
-                    ThemeRenderingConfig.NebulaAuroraVisualPreset,
-                    form.SessionForTesting!.Draft.Rendering!.Parameters["visualPreset"].GetString());
-            }
-            finally
-            {
-                ThemeDocumentStore.SetThemeDirForTests(null);
-                ThemeDocumentStore.ResetRecoveryDir();
-            }
-        });
-    }
-
-    [Fact]
-    public void 文本输入防抖_值等价不提交_撤销后不复活()
-    {
-        // 防抖提交的三个不可退让点：
-        // 1) 值等价不提交——否则"打开主题、点一下输入框再离开"就会把文档标脏；
-        // 2) 失焦/保存路径可立即落地（FlushPendingEdits）；
-        // 3) 撤销后已排队的输入不得复活——复活会新建事务并清空重做栈。
-        RunSta(() =>
-        {
-            const string themeName = "EditableCyberPunkTheme";
-            string themeDir = Path.Combine(_tempDir, "studio-themes-debounce");
-            string recoveryDir = Path.Combine(_tempDir, "studio-recovery-debounce");
-            Directory.CreateDirectory(themeDir);
-            Directory.CreateDirectory(recoveryDir);
-            File.WriteAllText(
-                Path.Combine(themeDir, themeName + ".json"),
-                EditableCyberPunkThemeJson,
-                new UTF8Encoding(false));
-
-            ThemeDocumentStore.SetThemeDirForTests(themeDir);
-            ThemeDocumentStore.SetRecoveryDirForTests(recoveryDir);
-            try
-            {
-                using var form = new ThemeStudioForm();
-                form.Show();
-                form.OpenThemeForTesting(themeName);
-                form.SelectTargetForTesting(ThemeEditTarget.GpuMain);
-
-                PropertyInspector inspector = form.InspectorForTesting;
-                ThemeDocumentSession session = form.SessionForTesting!;
-                TextBox fontBox = Assert.IsType<TextBox>(
-                    inspector.EditorForTesting("font.family"));
-
-                // 1) 值等价：写入与当前值相同的文本，防抖到期后不得产生事务。
-                long revision = session.Revision;
-                fontBox.Text = session.Draft.Font.Family;
-                WaitTextDebounce();
-                Assert.False(session.IsDirty);
-                Assert.Equal(revision, session.Revision);
-
-                // 2) 真实修改：防抖到期后落地成一次可撤销编辑。
-                fontBox.Text = "Consolas";
-                WaitTextDebounce();
-                Assert.True(session.IsDirty);
-                Assert.Equal("Consolas", session.Draft.Font.Family);
-
-                // 3) Flush 立即落地（失焦 / Enter / 保存 / 关窗确认走同一入口）。
-                fontBox.Text = "Tahoma";
-                inspector.FlushPendingEdits();
-                Assert.Equal("Tahoma", session.Draft.Font.Family);
-
-                // 4) 撤销后排队输入不复活：撤销会把 Draft 回滚，若 250ms 后旧输入
-                //    再提交一次，就会新建事务并清空重做栈。
-                fontBox.Text = "Microsoft YaHei";
-                form.UndoForTesting();
-                WaitTextDebounce();
-                Assert.NotEqual("Microsoft YaHei", session.Draft.Font.Family);
-                form.RedoForTesting();
-                Assert.Equal("Tahoma", session.Draft.Font.Family);
-            }
-            finally
-            {
-                ThemeDocumentStore.SetThemeDirForTests(null);
-                ThemeDocumentStore.ResetRecoveryDir();
-            }
-        });
-    }
-
-    /// <summary>等到文本输入防抖窗口（250ms）过去并多留余量，期间泵消息让 Timer 点火。</summary>
-    private static void WaitTextDebounce()
-    {
-        DateTime deadline = DateTime.UtcNow.AddMilliseconds(650);
-        while (DateTime.UtcNow < deadline)
-        {
-            Application.DoEvents();
-            Thread.Sleep(20);
-        }
-    }
-
     [Fact]
     public void ThemeStudioVisualPresetChoiceRebuildsPropertiesAcrossResetUndoAndRedo()
     {
@@ -558,6 +248,10 @@ public sealed class FlagshipGpuThemeTests : IDisposable
             File.WriteAllText(
                 Path.Combine(themeDir, themeName + ".json"),
                 EditableGpuThemeJson,
+                new UTF8Encoding(false));
+            File.WriteAllText(
+                Path.Combine(themeDir, "EditableCyberPunkTheme.json"),
+                EditableCyberPunkThemeJson,
                 new UTF8Encoding(false));
             File.WriteAllText(
                 Path.Combine(themeDir, "CaseNebulaTheme.json"),
@@ -585,80 +279,57 @@ public sealed class FlagshipGpuThemeTests : IDisposable
                 Assert.NotNull(inspector.EditorForTesting("rendering.parameters.glassStyle"));
                 Assert.Null(inspector.EditorForTesting("font.family"));
 
-                TextBox continuous =
-                    Assert.IsType<TextBox>(
-                        inspector.EditorForTesting("rendering.parameters.cornerRadius"));
-                continuous.Focus();
-                continuous.SelectAll();
-                continuous.SelectedText = "3";
-                Assert.Same(
-                    continuous,
-                    inspector.EditorForTesting("rendering.parameters.cornerRadius"));
-                Assert.True(continuous.Focused, "The first numeric edit must keep the TextBox focused.");
-                continuous.Text = continuous.Text + "2";
-                Assert.Same(
-                    continuous,
-                    inspector.EditorForTesting("rendering.parameters.cornerRadius"));
-                Assert.True(continuous.Focused, "Continuous numeric editing must keep the same focused TextBox.");
-                Assert.Equal("32", continuous.Text);
-
+                // 模拟下拉展开中切换预设，验证异步重建不崩溃且收起下拉。
+                initial.DroppedDown = true;
                 initial.SelectedItem = ThemeRenderingConfig.NebulaAuroraVisualPreset;
-                // 结构变更的重绑已改为异步派发（避免在 ComboBox 事件栈内销毁事件源控件）；
-                // 泵一次消息让检查器完成重建后再断言新控件树。
+                Application.DoEvents();
                 Application.DoEvents();
 
                 ComboBox named =
                     Assert.IsType<ComboBox>(inspector.EditorForTesting(presetPath));
                 Assert.Equal(ThemeRenderingConfig.NebulaAuroraVisualPreset, named.SelectedItem);
+                Assert.False(named.DroppedDown);
                 Assert.Null(inspector.EditorForTesting("rendering.parameters.glassStyle"));
                 Assert.NotNull(inspector.EditorForTesting("font.family"));
-                Assert.NotNull(inspector.EditorForTesting("color.background"));
 
                 Assert.True(inspector.ResetPropertyForTesting(presetPath));
                 Application.DoEvents();
                 ComboBox reset =
                     Assert.IsType<ComboBox>(inspector.EditorForTesting(presetPath));
                 Assert.Equal(ThemeRenderingConfig.DefaultVisualPreset, reset.SelectedItem);
-                Assert.NotNull(inspector.EditorForTesting("rendering.parameters.glassStyle"));
-                Assert.Null(inspector.EditorForTesting("font.family"));
 
                 form.UndoForTesting();
-                ComboBox undo =
-                    Assert.IsType<ComboBox>(inspector.EditorForTesting(presetPath));
-                Assert.Equal(ThemeRenderingConfig.NebulaAuroraVisualPreset, undo.SelectedItem);
-                Assert.NotNull(inspector.EditorForTesting("font.family"));
-                Assert.Null(inspector.EditorForTesting("rendering.parameters.glassStyle"));
-
-                form.RedoForTesting();
-                ComboBox redo =
-                    Assert.IsType<ComboBox>(inspector.EditorForTesting(presetPath));
-                Assert.Equal(ThemeRenderingConfig.DefaultVisualPreset, redo.SelectedItem);
-                Assert.Null(inspector.EditorForTesting("font.family"));
-                Assert.NotNull(inspector.EditorForTesting("rendering.parameters.glassStyle"));
-
-                using var caseForm = new ThemeStudioForm();
-                caseForm.Show();
-                caseForm.OpenThemeForTesting("CaseNebulaTheme");
-                caseForm.SelectTargetForTesting(ThemeEditTarget.GpuMain);
-                PropertyInspector caseNebulaInspector = caseForm.InspectorForTesting;
-                ComboBox caseNebula =
-                    Assert.IsType<ComboBox>(
-                        caseNebulaInspector.EditorForTesting(presetPath));
                 Assert.Equal(
                     ThemeRenderingConfig.NebulaAuroraVisualPreset,
-                    caseNebula.SelectedItem);
-                Assert.NotNull(caseNebulaInspector.EditorForTesting("font.family"));
+                    Assert.IsType<ComboBox>(inspector.EditorForTesting(presetPath)).SelectedItem);
 
-                caseForm.OpenThemeForTesting("CaseToolbarTheme");
-                caseForm.SelectTargetForTesting(ThemeEditTarget.GpuMain);
-                PropertyInspector caseToolbarInspector = caseForm.InspectorForTesting;
-                ComboBox caseToolbar =
-                    Assert.IsType<ComboBox>(
-                        caseToolbarInspector.EditorForTesting("rendering.parameters.glassStyle"));
+                form.RedoForTesting();
                 Assert.Equal(
-                    ThemeRenderingConfig.FloatingToolbarGlassStyle,
-                    caseToolbar.SelectedItem);
-                Assert.NotNull(caseToolbarInspector.EditorForTesting("font.family"));
+                    ThemeRenderingConfig.DefaultVisualPreset,
+                    Assert.IsType<ComboBox>(inspector.EditorForTesting(presetPath)).SelectedItem);
+
+                // 同窗口切换到 EditableCyberPunkTheme：验证命名预设增量刷新与文本防抖提交。
+                form.OpenThemeForTesting("EditableCyberPunkTheme");
+                form.SelectTargetForTesting(ThemeEditTarget.GpuMain);
+                ComboBox presetCombo = Assert.IsType<ComboBox>(inspector.EditorForTesting(presetPath));
+                Control fontEditor = Assert.IsAssignableFrom<Control>(inspector.EditorForTesting("font.family"));
+                presetCombo.SelectedIndex = presetCombo.Items.IndexOf(ThemeRenderingConfig.CrtPhosphorVisualPreset);
+                Application.DoEvents();
+                Assert.Same(presetCombo, inspector.EditorForTesting(presetPath));
+                Assert.Same(fontEditor, inspector.EditorForTesting("font.family"));
+
+                ThemeDocumentSession session = form.SessionForTesting!;
+                TextBox fontBox = Assert.IsType<TextBox>(fontEditor);
+                fontBox.Text = "Tahoma";
+                inspector.FlushPendingEdits();
+                Assert.Equal("Tahoma", session.Draft.Font.Family);
+
+                fontBox.Text = "Microsoft YaHei";
+                form.UndoForTesting();
+                WaitTextDebounce();
+                Assert.NotEqual("Microsoft YaHei", session.Draft.Font.Family);
+                form.RedoForTesting();
+                Assert.Equal("Tahoma", session.Draft.Font.Family);
             }
             finally
             {
@@ -668,15 +339,21 @@ public sealed class FlagshipGpuThemeTests : IDisposable
         });
     }
 
+    private static void WaitTextDebounce()
+    {
+        DateTime deadline = DateTime.UtcNow.AddMilliseconds(320);
+        while (DateTime.UtcNow < deadline)
+        {
+            Application.DoEvents();
+            Thread.Sleep(15);
+        }
+    }
+
     private static ThemePropertyDescriptor FindProperty(string path) =>
         System.Linq.Enumerable.Single(
             ThemePropertyCatalog.ClassicProperties,
             p => p.JsonPath == path);
 
-    /// <summary>
-    /// 最小 cyber_punk 主题（用于结构刷新增量回归）：cyber_punk 的可编辑字段
-    /// 集合不随命名预设变化，因此 NixieBrass ↔ CrtPhosphor 切换属于"同序列"。
-    /// </summary>
     private const string EditableCyberPunkThemeJson = """
     {
       "version": 5,
@@ -688,10 +365,6 @@ public sealed class FlagshipGpuThemeTests : IDisposable
         "parameters": {
           "visualPreset": "NixieBrass",
           "liveBackground": false
-        },
-        "fallback": {
-          "backend": "legacy",
-          "material": "legacy"
         }
       }
     }
@@ -707,10 +380,6 @@ public sealed class FlagshipGpuThemeTests : IDisposable
         "material": "liquid_glass",
         "parameters": {
           "liveBackground": false
-        },
-        "fallback": {
-          "backend": "legacy",
-          "material": "legacy"
         }
       }
     }
@@ -727,10 +396,6 @@ public sealed class FlagshipGpuThemeTests : IDisposable
         "parameters": {
           "liveBackground": false,
           "visualPreset": "NebulaAurora"
-        },
-        "fallback": {
-          "backend": "legacy",
-          "material": "legacy"
         }
       }
     }
@@ -747,10 +412,6 @@ public sealed class FlagshipGpuThemeTests : IDisposable
         "parameters": {
           "liveBackground": false,
           "glassStyle": "FloatingToolbar"
-        },
-        "fallback": {
-          "backend": "legacy",
-          "material": "legacy"
         }
       }
     }

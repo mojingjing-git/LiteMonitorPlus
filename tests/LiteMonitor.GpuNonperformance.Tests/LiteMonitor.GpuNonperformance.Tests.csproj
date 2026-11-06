@@ -11,7 +11,6 @@
     <ProjectReference Include="../../LiteMonitor.csproj" />
     <Compile Include="../LiteMonitor.Tests/ToolbarNonperformanceContractsTests.cs" Link="ToolbarNonperformanceContractsTests.cs" />
     <Compile Include="../LiteMonitor.Tests/PresentationSessionTests.cs" Link="PresentationSessionTests.cs" />
-    <Compile Include="../LiteMonitor.Tests/GpuThemeEditorPreflightRegressionTests.cs" Link="GpuThemeEditorPreflightRegressionTests.cs" />
     <None Include="../LiteMonitor.Tests/xunit.runner.json" Link="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

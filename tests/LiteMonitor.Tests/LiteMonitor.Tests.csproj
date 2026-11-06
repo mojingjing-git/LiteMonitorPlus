@@ -7,14 +7,6 @@
     <Nullable>disable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>LiteMonitor.Tests</RootNamespace>
-    <!--
-      ★ CS8632 = 「可空引用类型标注只能用在 #nullable 注解上下文中」。
-      本工程整体 Nullable=disable，但部分测试文件为了表达意图写了 `?` 标注，
-      编译器因此报出 263 条 CS8632 噪音 —— 它们不携带任何可空性信息（上下文未启用），
-      纯属"遮光板"警告，直接抑制；真正需要治理的是在 Nullable=enable 下暴露的
-      真实可空缺陷，登记为独立的测试工程治理项，不在本工程范围内。
-      根治方案：在测试工程开启 <Nullable>enable</Nullable> 并逐条治理。
-    -->
     <NoWarn>$(NoWarn);CS8632</NoWarn>
   </PropertyGroup>
 
@@ -26,30 +18,16 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\LiteMonitor.csproj" />
-    <!--
-      ★ 探针工程（GpuHostLifecycleProbe，WinExe）作为**被引用工程**接入。
-        理由：相关回归护栏必须能**真的调用**探针内部的
-        "持续送帧通道"（ScenePump）、"隔离门判定"（IsolationGate）与
-        "源码漂移比对"（CandidateHashGuard）—— 只读源码文本的断言太弱
-        （改个变量名就失效，也测不出"失败会不会被如实报告"）。
-        探针的内部成员通过 tools/GpuHostLifecycleProbe/Properties/AssemblyInfo.cs
-        的 InternalsVisibleTo 暴露给本工程，**不扩大对外公开面**。
-        探针不引用任何测试框架 ⇒ dotnet test 不会把它当成测试工程。
-    -->
     <ProjectReference Include="..\..\tools\GpuHostLifecycleProbe\GpuHostLifecycleProbe.csproj" />
-    <!-- [S03] 卸载强杀子进程探针：MarketUninstallRecoveryTests 以子进程方式
-         启动它在指定事务边界"被杀"，随后在测试进程内做启动恢复对账。 -->
     <ProjectReference Include="..\..\tools\MarketUninstallCrashProbe\MarketUninstallCrashProbe.csproj" />
     <ProjectReference Include="..\..\tools\TestSuiteCatalog\TestSuiteCatalog.csproj" />
   </ItemGroup>
 
-  <!--
-    ★ 关闭测试并行。
-    LanguageManager.CurrentLang / _overrides 是进程级全局状态，
-    多个测试类并行改它会互相干扰（LanguageManager.Load 与 ClearOverrides
-    都会改全局字典），表现为随机的 flaky 失败。
-    本项目测试总量不大（~230 个、< 200ms），串行执行完全够快。
-  -->
+  <ItemGroup>
+    <Compile Remove="ToolbarNonperformanceContractsTests.cs" />
+    <Compile Remove="PresentationSessionTests.cs" />
+  </ItemGroup>
+
   <ItemGroup>
     <None Update="xunit.runner.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
