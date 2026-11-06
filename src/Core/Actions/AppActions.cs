@@ -342,6 +342,7 @@ namespace LiteMonitor.src.Core.Actions
             {
                 ThemeManager.ThemeLoadResult current =
                     ThemeManager.Inspect(previous.SourcePath, previous.RequestedName);
+                current.Theme?.DisposeFonts();
                 return current.Success
                     && string.Equals(current.SourceHash, previous.SourceHash, StringComparison.OrdinalIgnoreCase);
             }

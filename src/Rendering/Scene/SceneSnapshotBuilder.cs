@@ -27,7 +27,7 @@ public sealed record SceneSourceGroup(
     IReadOnlyList<SceneSourceMetric> Metrics)
 {
     /// <summary>组标题底边距卡片顶边的距离（源像素）；构建器按 DPI 换算成逻辑像素。</summary>
-    public double TitleOffset { get; init; } = 6;
+    public double TitleOffset { get; init; } = double.NaN;
 }
 
 public static class SceneSnapshotBuilder
@@ -117,8 +117,9 @@ public static class SceneSnapshotBuilder
                 bounds.Y / dpiScale,
                 bounds.Width / dpiScale,
                 bounds.Height / dpiScale);
-            double titleOffset = double.IsFinite(groupTitleOffset) && groupTitleOffset >= 0
-                ? groupTitleOffset / dpiScale
+            double rawTitleOffset = double.IsFinite(source.TitleOffset) && source.TitleOffset >= 0 ? source.TitleOffset : groupTitleOffset;
+            double titleOffset = double.IsFinite(rawTitleOffset) && rawTitleOffset >= 0
+                ? rawTitleOffset / dpiScale
                 : 6;
             groups.Add(new SceneGroup(
                 source.StableId,

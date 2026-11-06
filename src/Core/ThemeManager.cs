@@ -387,6 +387,7 @@ namespace LiteMonitor.src.Core
             try
             {
                 var style = Font.Bold ? FontStyle.Bold : FontStyle.Regular;
+                DisposeFonts();
                 FontTitle = new Font(Font.Family, (float)Font.Title, style);
                 FontGroup = new Font(Font.Family, (float)Font.Group, style);
                 FontItem = new Font(Font.Family, (float)Font.Item, style);

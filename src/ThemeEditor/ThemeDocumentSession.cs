@@ -289,6 +289,7 @@ namespace LiteMonitor.ThemeEditor
             if (txn is null) return false;
 
             AppearanceThemeConfig.RestoreConfig(Draft, AppearanceThemeConfig.CloneConfig(txn.BeforeSnapshot));
+            Draft.BuildFonts();
             ApplyOverlayChanges(txn.Changes, useAfter: false);
             NormalizeThresholdsToSource();
             Revision++;
@@ -302,6 +303,7 @@ namespace LiteMonitor.ThemeEditor
             if (txn is null) return false;
 
             AppearanceThemeConfig.RestoreConfig(Draft, AppearanceThemeConfig.CloneConfig(txn.AfterSnapshot));
+            Draft.BuildFonts();
             ApplyOverlayChanges(txn.Changes, useAfter: true);
             NormalizeThresholdsToSource();
             Revision++;

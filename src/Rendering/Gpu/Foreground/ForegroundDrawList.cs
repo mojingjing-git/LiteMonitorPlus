@@ -69,7 +69,7 @@ public static class ForegroundDrawListBuilder
     private const float GroupInset = 12;
     private const float GroupPadding = 8;
     private const float TitleHeight = 22;
-    private const float ProgressHeight = 3;
+    private const float ProgressHeight = 4;
 
     public static ForegroundDrawList Build(
         SceneSnapshot scene,
@@ -206,6 +206,11 @@ public static class ForegroundDrawListBuilder
         SceneGroup group,
         float scale)
     {
+        float groupLeft = ToPixel(group.Bounds.X, 0, int.MaxValue, scale);
+        float groupRight = groupLeft + Math.Max(0, ToPixel(group.Bounds.Width, 0, int.MaxValue, scale));
+        float safeLeft = groupLeft + 11f * scale;
+        float safeRight = Math.Max(safeLeft, groupRight - 11f * scale);
+
         foreach (SceneMetric metric in group.Metrics)
         {
             MetricRowGeometry geometry = metric.Geometry!;
@@ -217,13 +222,35 @@ public static class ForegroundDrawListBuilder
             PixelRect value = ToPixelRect(
                 geometry.ValueX, geometry.ValueY, geometry.ValueWidth, geometry.ValueHeight, scale);
 
-            float markSize = Math.Min(5 * scale, Math.Max(1, row.Height) * 0.15f);
+            float markSize = Math.Min(4.5f * scale, Math.Max(1, row.Height) * 0.14f);
+            float markX = Math.Max(label.X, safeLeft);
+            float markY = label.Y + Math.Min(3.2f * scale, Math.Max(1, label.Height) * 0.22f);
+            float textIndent = markSize + 4.5f * scale;
+            float labelLeft = markX + textIndent;
+            float labelRight = Math.Min(label.Right, safeRight);
+            PixelRect adjustedLabel = new(
+                labelLeft,
+                label.Y,
+                Math.Max(0, labelRight - labelLeft),
+                label.Height);
+
+            bool twoColumn = metric.PresentationStyle == MetricRowPresentationStyle.TwoColumn;
+            float valueLeft = twoColumn
+                ? labelLeft
+                : Math.Max(value.X, safeLeft);
+            float valueRight = Math.Min(value.Right, safeRight);
+            PixelRect adjustedValue = new(
+                valueLeft,
+                value.Y,
+                Math.Max(0, valueRight - valueLeft),
+                value.Height);
+
             commands.Add(new ForegroundCommand(
                 ForegroundCommandKind.StatusMark,
                 $"{metric.StableId}:status",
                 new PixelRect(
-                    row.X + 1 * scale,
-                    row.Y + Math.Min(5 * scale, Math.Max(1, row.Height) * 0.18f),
+                    markX,
+                    markY,
                     markSize,
                     markSize),
                 string.Empty,
@@ -234,7 +261,7 @@ public static class ForegroundDrawListBuilder
             commands.Add(new ForegroundCommand(
                 ForegroundCommandKind.Text,
                 $"{metric.StableId}:label",
-                label,
+                adjustedLabel,
                 metric.Label,
                 ForegroundTextRole.Caption,
                 ForegroundTone.Muted,
@@ -243,21 +270,28 @@ public static class ForegroundDrawListBuilder
             commands.Add(new ForegroundCommand(
                 ForegroundCommandKind.Text,
                 $"{metric.StableId}:value",
-                value,
+                adjustedValue,
                 FormatDisplay(metric),
                 ForegroundTextRole.Body,
                 tone,
                 StrokeWidth: 0,
                 Progress: 0)
-            { AlignRight = true });
+            { AlignRight = !twoColumn });
 
             if (geometry.BarWidth <= 0.5 || geometry.BarHeight <= 0.5)
             {
                 continue;
             }
 
-            PixelRect bar = ToPixelRect(
+            PixelRect rawBar = ToPixelRect(
                 geometry.BarX, geometry.BarY, geometry.BarWidth, geometry.BarHeight, scale);
+            float barLeft = Math.Max(rawBar.X, safeLeft);
+            float barRight = Math.Min(rawBar.Right, safeRight);
+            PixelRect bar = new(
+                barLeft,
+                rawBar.Y,
+                Math.Max(0, barRight - barLeft),
+                rawBar.Height);
             float normalized = (float)(metric.NormalizedValue ?? 0);
             commands.Add(new ForegroundCommand(
                 ForegroundCommandKind.ProgressTrack,
@@ -433,36 +467,6 @@ public static class ForegroundDrawListBuilder
             StrokeWidth: 0,
             Progress: 0)
         { AlignRight = true });
-
-        if (row.Height < 26 * scale)
-        {
-            return;
-        }
-
-        PixelRect bar = new(
-            row.X + 8 * scale,
-            row.Y + row.Height - 5 * scale,
-            Math.Max(0, row.Width - 12 * scale),
-            2 * scale);
-        float normalized = (float)(metric.NormalizedValue ?? 0);
-        commands.Add(new ForegroundCommand(
-            ForegroundCommandKind.ProgressTrack,
-            $"{metric.StableId}:bar-track",
-            bar,
-            string.Empty,
-            ForegroundTextRole.Caption,
-            ForegroundTone.Muted,
-            StrokeWidth: 0,
-            Progress: 0));
-        commands.Add(new ForegroundCommand(
-            ForegroundCommandKind.ProgressFill,
-            $"{metric.StableId}:bar-fill",
-            bar,
-            string.Empty,
-            ForegroundTextRole.Caption,
-            tone,
-            StrokeWidth: 0,
-            Progress: Math.Clamp(normalized, 0, 1)));
     }
 
     private static string FormatDisplay(SceneMetric metric) =>

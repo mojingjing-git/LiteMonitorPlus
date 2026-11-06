@@ -121,6 +121,19 @@ public sealed class GeometryForegroundTests
         // 两列行的文字矩形必须与标准行一样内缩 innerPad，不能压在卡片边框上
         Assert.Equal(first.Bounds.X + 10, first.LabelRect.X);
         Assert.Equal(first.Bounds.X + 10, first.ValueRect.X);
+
+        SceneSnapshot snapshot = UiSceneSnapshotAdapter.Build(
+            groups, default, new System.Drawing.Rectangle(0, 0, theme.Layout.Width, height), 96);
+        ForegroundDrawList drawList = ForegroundDrawListBuilder.Build(snapshot);
+        ForegroundCommand status = Command(drawList, "DISK.Read:status");
+        ForegroundCommand readLabel = Command(drawList, "DISK.Read:label");
+        ForegroundCommand readValue = Command(drawList, "DISK.Read:value");
+        ForegroundCommand writeValue = Command(drawList, "DISK.Write:value");
+        Assert.True(status.Bounds.X >= groups[0].Bounds.X + 10);
+        Assert.True(readLabel.Bounds.X > status.Bounds.Right);
+        Assert.Equal(readLabel.Bounds.X, readValue.Bounds.X, 3);
+        Assert.False(readValue.AlignRight);
+        Assert.True(writeValue.Bounds.Right <= groups[0].Bounds.Right - 10);
     }
 
     [Fact]
@@ -165,9 +178,12 @@ public sealed class GeometryForegroundTests
         {
             TitleOffset = 9
         };
-        SceneSnapshot scene = SceneSnapshotBuilder.Build(default, 360, 600, 144, [group], groupTitleOffset: 9);
+        SceneSnapshot scene = SceneSnapshotBuilder.Build(default, 360, 600, 144, [group]);
+        var layoutGroup = new GroupLayoutInfo("GPU", [new MetricItem { Key = "GPU.Load", Label = "Load", Value = 50f, DisplayValue = 50f, Bounds = new System.Drawing.Rectangle(12, 98, 216, 28) }]) { Bounds = new System.Drawing.Rectangle(0, 90, 240, 120) };
+        SceneSnapshot adapted = UiSceneSnapshotAdapter.Build([layoutGroup], default, new System.Drawing.Rectangle(0, 0, 360, 600), 144, groupTitleOffset: 9);
 
-        Assert.Equal(6, scene.Groups[0].TitleOffset, 3); // 9 / (144/96)
+        Assert.Equal(6, scene.Groups[0].TitleOffset, 3);
+        Assert.Equal(6, adapted.Groups[0].TitleOffset, 3); // 9 / (144/96)
     }
 
     [Fact]
@@ -191,5 +207,7 @@ public sealed class GeometryForegroundTests
         Assert.Equal(0f, Command(list, "t:label").Bounds.Y, 3);
         Assert.Equal(20f, Command(list, "b:label").Bounds.Y, 3);
         Assert.Equal(240f * 0.43f, Command(list, "t:value").Bounds.X, 3);
+        Assert.True(Command(list, "t:value").AlignRight);
+        Assert.DoesNotContain(list.Commands, c => c.Kind is ForegroundCommandKind.ProgressTrack or ForegroundCommandKind.ProgressFill);
     }
 }
