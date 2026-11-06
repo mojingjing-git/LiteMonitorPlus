@@ -412,7 +412,7 @@ namespace LiteMonitor
                 {
                     // GPU 主题在本机不可用（预探测：设备创建失败/安全模式）⇒ 条目直接标注。
                     routeSuffix = Rendering.Gpu.Device.GpuCapabilityProbe.Probe().Availability
-                        == Rendering.Gpu.Device.GpuAvailability.Available
+                        != Rendering.Gpu.Device.GpuAvailability.Unavailable
                         ? LanguageManager.T("Menu.RouteSuffixGpu")
                         : LanguageManager.T("Menu.RouteSuffixGpuUnavailable");
                 }

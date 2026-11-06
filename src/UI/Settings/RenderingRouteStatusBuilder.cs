@@ -30,7 +30,7 @@ namespace LiteMonitor.src.UI.SettingsPage
         /// <summary>
         /// 【S06】GPU 启动守卫处于保守状态（上次尝试未确认首帧 / 守卫存储不可用），
         /// 需要用户显式重试。Detail = 守卫原因码（gpu_startup_guard_*），与
-        /// <see cref="NotStarted"/> 的运行原因并列展示——守卫状态与运行失败是两个事实。
+        /// <see cref="NotStarted"/> 或 <see cref="GpuThemeUnavailable"/> 的运行原因并列展示——守卫状态与运行失败是两个事实。
         /// </summary>
         GpuGuardConservative,
 
@@ -99,10 +99,14 @@ namespace LiteMonitor.src.UI.SettingsPage
                         ? RenderingRouteStatusKind.GpuThemeRetrying
                         : RenderingRouteStatusKind.GpuThemeUnavailable,
                     s.FailureOrFallbackCode));
-                return lines;
+                if (s.GpuGuardConservative)
+                {
+                    lines.Add(new(
+                        RenderingRouteStatusKind.GpuGuardConservative,
+                        s.GpuGuardStatusCode ?? "gpu_startup_guard_previous_attempt_unclean"));
+                }
             }
-
-            if (!s.PresentationActive)
+            else if (!s.PresentationActive)
             {
                 // GPU 已开但宿主未运行：原因码来自期望路由的回退判定或宿主运行失败。
                 lines.Add(new(RenderingRouteStatusKind.NotStarted, s.FailureOrFallbackCode));

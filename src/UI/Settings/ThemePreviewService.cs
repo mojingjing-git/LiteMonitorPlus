@@ -236,7 +236,7 @@ namespace LiteMonitor.src.UI.SettingsPage
                 // 不落缓存、不产出 legacy 示意帧（方案二）。
                 if (Program.SafeMode) return null;
                 var probe = Rendering.Gpu.Device.GpuCapabilityProbe.Probe();
-                if (probe.Availability != Rendering.Gpu.Device.GpuAvailability.Available) return null;
+                if (probe.Availability == Rendering.Gpu.Device.GpuAvailability.Unavailable) return null;
                 if (TryRenderGpuSnapshot(theme, pngPath))
                 {
                     TrimCache();

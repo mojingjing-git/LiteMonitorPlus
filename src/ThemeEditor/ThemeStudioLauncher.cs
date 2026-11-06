@@ -87,6 +87,7 @@ public static class ThemeStudioLauncher
             // 阶段 0：文件预检（R3/F02）。坏 JSON / 缺失文件不能先持久化再静默套缺省主题。
             string themePath = System.IO.Path.Combine(ThemeDocumentStore.ThemeDir, themeName + ".json");
             ThemeManager.ThemeLoadResult inspected = ThemeManager.Inspect(themePath, themeName);
+            inspected.Theme?.DisposeFonts();
             if (!inspected.Success)
             {
                 return new ThemeStudioForm.ThemeApplyResult(
@@ -303,6 +304,7 @@ public static class ThemeStudioLauncher
             {
                 Theme theme = ThemeFileService.LoadTheme(ThemeDocumentStore.ThemeDir, themeName);
                 themeRequestsGpu = theme.Rendering?.IsGpuRequested == true;
+                theme.DisposeFonts();
             }
             catch (Exception)
             {

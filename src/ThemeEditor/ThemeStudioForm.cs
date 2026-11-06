@@ -603,6 +603,11 @@ namespace LiteMonitor.ThemeEditor
             }
 
             base.Dispose(disposing);
+            if (disposing)
+            {
+                _session?.Dispose();
+                _session = null;
+            }
         }
 
         // ============================================================
@@ -892,8 +897,12 @@ namespace LiteMonitor.ThemeEditor
             {
                 if (_session is not null && string.Equals(_session.ThemeName, name, StringComparison.Ordinal))
                 {
+                    var deletedSession = _session;
                     _session = null;
                     _selectedTheme = string.Empty;
+                    RefreshPreviewNow();
+                    deletedSession.Dispose();
+
                     ConfigureTargetSelector();
                 }
 
@@ -1211,7 +1220,7 @@ namespace LiteMonitor.ThemeEditor
             if (_session is null)
             {
                 _previewPlaceholder.Visible = true;
-                _previewPlaceholder.BringToFront();
+                ShowPreviewControl(_previewPlaceholder);
                 return;
             }
 
@@ -1394,6 +1403,7 @@ namespace LiteMonitor.ThemeEditor
             if (_preview is not null) _preview.Visible = ReferenceEquals(_preview, active);
             if (_horizontalPreview is not null) _horizontalPreview.Visible = ReferenceEquals(_horizontalPreview, active);
             if (_taskbarPreview is not null) _taskbarPreview.Visible = ReferenceEquals(_taskbarPreview, active);
+            if (_horizontalPlaceholder is not null) _horizontalPlaceholder.Visible = ReferenceEquals(_horizontalPlaceholder, active);
             active.Visible = true;
             active.BringToFront();
         }

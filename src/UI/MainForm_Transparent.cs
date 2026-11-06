@@ -530,7 +530,8 @@ namespace LiteMonitor
                         settings.CornerRadius, DeviceDpi, (float)_cfg.UIScale, ClientSize.Width, ClientSize.Height);
                     return new WindowAppearanceSnapshot(options, radius, useMaterialOutline: true);
                 }
-                int standardRadius = (int)Math.Min(settings.CornerRadius, Math.Min(ClientSize.Width, ClientSize.Height) / 2f);
+                float dpiScale = Math.Max(1f, DeviceDpi / 96f);
+                int standardRadius = (int)Math.Min(MathF.Round(Math.Min(settings.CornerRadius, 14f) * dpiScale, MidpointRounding.AwayFromZero), Math.Min(ClientSize.Width, ClientSize.Height) / 2f);
                 return new WindowAppearanceSnapshot(options, standardRadius, useMaterialOutline: true);
             }
             return new WindowAppearanceSnapshot(options, ThemeManager.Current.Layout.CornerRadius);

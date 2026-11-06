@@ -163,6 +163,11 @@ public sealed class ThemeKindExclusionGateTests : IDisposable
         Assert.False(saveAs.Success);
         Assert.Contains("cornerRadius", save.Error, StringComparison.Ordinal);
         Assert.Contains("cornerRadius", saveAs.Error, StringComparison.Ordinal);
+        string exportPath = Path.Combine(_dir, "越界GPU-export.json");
+        var export = ThemeExportService.ExportJson(session, exportPath);
+        Assert.False(export.Success);
+        Assert.Contains("cornerRadius", export.Error, StringComparison.Ordinal);
+        Assert.False(File.Exists(exportPath));
     }
 
     [Fact]

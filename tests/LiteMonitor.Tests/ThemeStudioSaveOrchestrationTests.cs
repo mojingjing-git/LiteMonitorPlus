@@ -87,7 +87,7 @@ namespace LiteMonitor.Tests
         {
             RunSta(() =>
             {
-                var gateway = new CountingApplyGateway();
+                var gateway = new ConfigurableApplyGateway();
                 using var form = new ThemeStudioForm(gateway);
                 form.OpenThemeForTesting(ThemeName);
 
@@ -109,59 +109,50 @@ namespace LiteMonitor.Tests
                 Assert.True(session.IsDirty);
                 Assert.Equal(externallyChanged, File.ReadAllBytes(path));
                 Assert.Contains("保存失败", form.SavedStatusTextForTesting);
-            });
-        }
 
-        [Theory]
-        [InlineData(
-            ThemeStudioForm.SettingsRollbackState.Restored,
-            "Settings 已回滚到旧主题")]
-        [InlineData(
-            ThemeStudioForm.SettingsRollbackState.Failed,
-            "Settings 回滚失败，磁盘可能仍指向新主题")]
-        [InlineData(
-            ThemeStudioForm.SettingsRollbackState.Unknown,
-            "Settings 回滚状态未知")]
-        [InlineData(
-            ThemeStudioForm.SettingsRollbackState.NotAttempted,
-            "")]
-        public void ApplySession_RollbackStateIsVisibleWithoutHidingRuntimeError(
-            ThemeStudioForm.SettingsRollbackState rollback,
-            string expectedRollbackText)
-        {
-            RunSta(() =>
-            {
-                bool rollbackAttempted =
-                    rollback != ThemeStudioForm.SettingsRollbackState.NotAttempted;
-                string error = rollbackAttempted ? "runtime-failed" : "settings-save-failed";
-                var gateway = new FixedApplyGateway(new ThemeStudioForm.ThemeApplyResult(
-                    Success: false,
-                    Stage: rollbackAttempted
-                        ? ThemeStudioForm.ThemeApplyStage.ThemeApplied
-                        : ThemeStudioForm.ThemeApplyStage.SettingsPersisted,
-                    Error: error,
-                    Revision: 9,
-                    SettingsRollback: rollback));
-                using var form = new ThemeStudioForm(gateway);
+                // 恢复同一会话磁盘与内存一致，复用同一 ThemeStudioForm 验证全部 4 种回滚状态展示。
+                File.WriteAllText(path, ThemeJson, new UTF8Encoding(false));
                 form.OpenThemeForTesting(ThemeName);
 
-                form.ApplyWithoutDialogsForTesting();
+                (ThemeStudioForm.SettingsRollbackState rollback, string expectedRollbackText)[] cases =
+                [
+                    (ThemeStudioForm.SettingsRollbackState.Restored, "Settings 已回滚到旧主题"),
+                    (ThemeStudioForm.SettingsRollbackState.Failed, "Settings 回滚失败，磁盘可能仍指向新主题"),
+                    (ThemeStudioForm.SettingsRollbackState.Unknown, "Settings 回滚状态未知"),
+                    (ThemeStudioForm.SettingsRollbackState.NotAttempted, "")
+                ];
 
-                string status = form.SavedStatusTextForTesting;
-                Assert.Contains(
-                    rollbackAttempted ? "运行时应用失败" : "Settings 持久化失败",
-                    status,
-                    StringComparison.Ordinal);
-                Assert.Contains(error, status, StringComparison.Ordinal);
-                if (expectedRollbackText.Length > 0)
+                foreach (var (rollback, expectedRollbackText) in cases)
                 {
-                    Assert.Contains(expectedRollbackText, status, StringComparison.Ordinal);
-                }
-                else
-                {
-                    Assert.DoesNotContain("已回滚", status, StringComparison.Ordinal);
-                    Assert.DoesNotContain("回滚失败", status, StringComparison.Ordinal);
-                    Assert.DoesNotContain("回滚状态未知", status, StringComparison.Ordinal);
+                    bool rollbackAttempted = rollback != ThemeStudioForm.SettingsRollbackState.NotAttempted;
+                    string error = rollbackAttempted ? "runtime-failed" : "settings-save-failed";
+                    gateway.NextResult = new ThemeStudioForm.ThemeApplyResult(
+                        Success: false,
+                        Stage: rollbackAttempted
+                            ? ThemeStudioForm.ThemeApplyStage.ThemeApplied
+                            : ThemeStudioForm.ThemeApplyStage.SettingsPersisted,
+                        Error: error,
+                        Revision: 9,
+                        SettingsRollback: rollback);
+
+                    form.ApplyWithoutDialogsForTesting();
+
+                    string status = form.SavedStatusTextForTesting;
+                    Assert.Contains(
+                        rollbackAttempted ? "运行时应用失败" : "Settings 持久化失败",
+                        status,
+                        StringComparison.Ordinal);
+                    Assert.Contains(error, status, StringComparison.Ordinal);
+                    if (expectedRollbackText.Length > 0)
+                    {
+                        Assert.Contains(expectedRollbackText, status, StringComparison.Ordinal);
+                    }
+                    else
+                    {
+                        Assert.DoesNotContain("已回滚", status, StringComparison.Ordinal);
+                        Assert.DoesNotContain("回滚失败", status, StringComparison.Ordinal);
+                        Assert.DoesNotContain("回滚状态未知", status, StringComparison.Ordinal);
+                    }
                 }
             });
         }
@@ -211,14 +202,6 @@ namespace LiteMonitor.Tests
                 Assert.Equal(ThemeStudioForm.ThemeApplyStage.ThemeApplied, result.Stage);
                 Assert.Equal(ThemeStudioForm.SettingsRollbackState.Failed, result.SettingsRollback);
                 Assert.Contains("runtime-failed", result.Error, StringComparison.Ordinal);
-                if (result.Stage == ThemeStudioForm.ThemeApplyStage.ThemeApplied)
-                {
-                    Assert.True(
-                        result.SettingsRollback == ThemeStudioForm.SettingsRollbackState.Failed,
-                        $"rollback={result.SettingsRollback}, stage={result.Stage}, " +
-                        $"saveCalls={saveCalls}, error={result.Error}");
-                }
-
                 Assert.Equal("original-theme", cfg.Skin);
                 Assert.Equal(ThemeName, ReadPersistedSkin());
                 Assert.DoesNotContain("已完全回滚", result.Error, StringComparison.Ordinal);
@@ -344,28 +327,20 @@ namespace LiteMonitor.Tests
                 : null;
         }
 
-        private sealed class CountingApplyGateway : ThemeStudioForm.IThemeApplyGateway
+        private sealed class ConfigurableApplyGateway : ThemeStudioForm.IThemeApplyGateway
         {
             public int CallCount { get; private set; }
+            public ThemeStudioForm.ThemeApplyResult? NextResult { get; set; }
 
             public ThemeStudioForm.ThemeApplyResult ApplySavedTheme(string themeName, long revision)
             {
                 CallCount++;
-                return new ThemeStudioForm.ThemeApplyResult(
+                return NextResult ?? new ThemeStudioForm.ThemeApplyResult(
                     Success: true,
                     Stage: ThemeStudioForm.ThemeApplyStage.ThemeApplied,
                     EffectiveTheme: themeName,
                     Revision: revision);
             }
-        }
-
-        private sealed class FixedApplyGateway(
-            ThemeStudioForm.ThemeApplyResult result)
-            : ThemeStudioForm.IThemeApplyGateway
-        {
-            public ThemeStudioForm.ThemeApplyResult ApplySavedTheme(
-                string themeName,
-                long revision) => result;
         }
     }
 }

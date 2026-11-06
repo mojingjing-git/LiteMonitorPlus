@@ -105,7 +105,7 @@ namespace LiteMonitor.src.UI.SettingsPage
             }
 
             return Rendering.Gpu.Device.GpuCapabilityProbe.Probe().Availability
-                == Rendering.Gpu.Device.GpuAvailability.Available
+                != Rendering.Gpu.Device.GpuAvailability.Unavailable
                 ? LanguageManager.T("Menu.RouteSuffixGpu")
                 : LanguageManager.T("Menu.RouteSuffixGpuUnavailable");
         }
@@ -217,8 +217,8 @@ namespace LiteMonitor.src.UI.SettingsPage
                     }
                 });
             group.AddHint(GetText(
-                "只对带有 rendering.backend=gpu 的新主题生效；旧主题继续使用原 GDI+ 路径。",
-                "Only new themes with rendering.backend=gpu are affected; legacy themes keep the original GDI+ path."));
+                "只对带有 rendering.backend=gpu 的 GPU 主题生效（关闭时显示不可用占位提示）；经典主题始终使用 GDI+ 路径。",
+                "Only affects GPU themes with rendering.backend=gpu (shows an unavailable placeholder when off); classic themes always use the GDI+ path."));
 
             var liveBackground = new LiteCheck(
                 Config.GpuLiveBackgroundEnabled,

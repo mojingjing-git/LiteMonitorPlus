@@ -279,7 +279,25 @@ namespace LiteMonitor.ThemeEditor
             }
 
             // 渲染配置校验：问题写进诊断（导出是数据快照，不代替保存/投稿校验）
-            CollectRenderingDiagnostics(session.Draft, diagnostics);
+            if (session.HasClassicRenderingStrip)
+            {
+                diagnostics.Add(ThemeDocumentSession.ClassicRenderingBlockDiagnostic);
+            }
+            else if (session.Draft.Rendering is not null)
+            {
+                IReadOnlyList<string> errors = session.Draft.Rendering.Validate(out IReadOnlyList<string> renderDiagnostics);
+                foreach (string item in renderDiagnostics) diagnostics.Add(item);
+                if (errors.Count > 0)
+                {
+                    foreach (string item in errors) diagnostics.Add("rendering 校验错误：" + item);
+                    return new ThemeExportResult
+                    {
+                        Success = false,
+                        Error = "rendering 配置校验未通过：" + string.Join(" ", errors),
+                        Diagnostics = diagnostics
+                    };
+                }
+            }
 
             string fullPath = Path.GetFullPath(path);
             try
@@ -699,7 +717,7 @@ namespace LiteMonitor.ThemeEditor
                 ["exportedAtUtc"] = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"),
                 ["previewImage"] = preview.Success ? PreviewImageFileName : null,
                 ["previewRoute"] = preview.Success ? preview.Route.ToString() : null,
-                ["previewIsFallback"] = preview.Success ? false : (bool?)null,
+
                 ["marketValidation"] = new Dictionary<string, object?>
                 {
                     ["status"] = "not_validated_locally",
@@ -1352,7 +1370,7 @@ namespace LiteMonitor.ThemeEditor
             sb.AppendLine("效果图说明");
             sb.AppendLine("------------");
             sb.AppendLine("- 效果图使用固定模拟数据与固定背景生成，不抓取真实桌面。");
-            sb.AppendLine("- 效果图上的标注与 submission.json 的 previewRoute / previewIsFallback 一致，");
+            sb.AppendLine("- 效果图上的标注与 submission.json 的 previewRoute 一致，");
             sb.AppendLine("  标明它是经典渲染还是 GPU 路线。");
             return sb.ToString();
         }

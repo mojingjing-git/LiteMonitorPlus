@@ -226,16 +226,19 @@ namespace LiteMonitor.Tests
         [Fact]
         public void GuardLineAbsentWhenThemeUnavailable()
         {
-            // 占位态（安全模式/特效关闭/设备失败）是独立原因，守卫行不与之混叠。
+            // 占位态与启动守卫保守状态并列展示（生产中 ThemeUnavailable 与 !PresentationActive 同真）。
             var lines = RenderingRouteStatusBuilder.Build(Snap(
                 presenting: false,
                 fallbackCode: "safe_mode",
                 guardConservative: true,
                 themeUnavailable: true));
 
-            var line = Assert.Single(lines);
-            Assert.Equal(RenderingRouteStatusKind.GpuThemeUnavailable, line.Kind);
-            Assert.Equal("safe_mode", line.Detail);
+            Assert.Equal(2, lines.Count);
+            Assert.Equal(RenderingRouteStatusKind.GpuThemeUnavailable, lines[0].Kind);
+            Assert.Equal("safe_mode", lines[0].Detail);
+            Assert.Equal(RenderingRouteStatusKind.GpuGuardConservative, lines[1].Kind);
+            Assert.Equal("gpu_startup_guard_previous_attempt_unclean", lines[1].Detail);
+
         }
     }
 }
