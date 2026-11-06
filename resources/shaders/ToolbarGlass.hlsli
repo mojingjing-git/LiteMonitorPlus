@@ -10,6 +10,14 @@ float4 ToolbarSampleBackground(float2 uv)
     return state.x > 0.5 ? SampleDesktopTexture(uv) : float4(FixedBackdrop(uv * desktop.zw + desktop.xy - windowRect.xy), 1.0);
 }
 
+float3 ToolbarSampleChromatic(float2 uv, float2 dispersionUv)
+{
+    float r = ToolbarSampleBackground(uv - dispersionUv).r;
+    float g = ToolbarSampleBackground(uv).g;
+    float b = ToolbarSampleBackground(uv + dispersionUv).b;
+    return float3(r, g, b);
+}
+
 // All radii are screen-space pixels. The samples soften local detail without
 // painting a translucent white sheet over the wallpaper.
 float3 ToolbarSampleFrosted(float2 uv, float radiusPixels)
@@ -56,6 +64,7 @@ float3 ToolbarGlass(float4 rect, float3 background, float2 screenPixel)
     float shadowRadius = theme5.w;
     float shadowStrength = theme2.w;
     float highlightStrength = theme4.x;
+    float counterHighlight = saturate(theme4.y);
 
     float2 center = rect.xy + rect.zw * 0.5;
     float2 halfSize = rect.zw * 0.5;
@@ -109,36 +118,38 @@ float3 ToolbarGlass(float4 rect, float3 background, float2 screenPixel)
         exp(-edgeDepth / (edgeThickness * 2.25));
     float2 refractedPixel = screenPixel + normal * lensCurve * refractionPixels;
     float2 clearUv = ToolbarDesktopUv(refractedPixel);
-    float3 clearSample = ToolbarSampleBackground(clearUv).rgb;
+    float2 dispersionUv = (normal * lensCurve * min(refractionPixels * 0.16, 1.8)) / max(desktop.zw, float2(1.0, 1.0));
+    float3 clearSample = ToolbarSampleChromatic(clearUv, dispersionUv);
     float3 scattered = ToolbarSampleFrosted(clearUv, fogRadius);
 
     // The interior remains clear; fog is concentrated into the curved edge.
-    float fogAmount = fogStrength * lerp(0.40, 1.0, edgeCurve);
+    float fogAmount = fogStrength * lerp(0.42, 1.0, edgeCurve);
     float3 glass = lerp(clearSample, scattered, fogAmount);
 
     // A restrained neutral tint preserves wallpaper contours and dark text contrast.
     glass = lerp(glass, theme0.rgb, theme0.a * (0.52 + 0.48 * edgeCurve));
     float luma = dot(glass, float3(0.2126, 0.7152, 0.0722));
-    glass *= lerp(0.985, 1.012, saturate(0.58 - localPosition.y / max(rect.w, 1.0)));
+    glass *= lerp(0.985, 1.016, saturate(0.58 - localPosition.y / max(rect.w, 1.0)));
     glass += (luma - 0.72) * float3(0.010, 0.006, 0.002);
 
-    // A cool boundary and one local specular arc give the pane a continuous
-    // curved edge without a white outline around the whole shape.
-    float boundary = exp(-abs(distanceField) / 0.85);
-    glass = lerp(glass, float3(0.47, 0.57, 0.65), boundary * 0.16);
+    // A cool boundary and dual specular arcs give the pane a continuous
+    // curved optical edge without a flat white outline around the whole shape.
+    float boundary = exp(-abs(distanceField) / 0.90);
+    glass = lerp(glass, float3(0.49, 0.59, 0.68), boundary * 0.18);
 
     float2 keyLight = normalize(float2(-0.58, -0.82));
     float facing = saturate(dot(normal, keyLight));
-    float fineSpecular = pow(facing, 8.0) * boundary * highlightStrength;
-    glass += theme3.rgb * fineSpecular * 0.52;
+    float fineSpecular = (pow(facing, 7.0) * 0.72 + pow(facing, 2.2) * 0.28) * boundary * highlightStrength;
+    glass += theme3.rgb * fineSpecular * 0.58;
 
     float2 warmLight = normalize(float2(0.55, 0.84));
     float warmFacing = saturate(dot(normal, warmLight));
-    float warmArc = pow(warmFacing, 12.0) * boundary;
-    glass += float3(1.0, 0.87, 0.72) * warmArc * 0.035;
+    float warmArc = pow(warmFacing, 9.0) * boundary * counterHighlight;
+    glass += float3(1.0, 0.89, 0.74) * warmArc * 0.065;
 
+    float innerCaustic = exp(-abs(edgeDepth - 2.4) / 1.5) * (0.4 + 0.6 * facing);
     float innerLift = exp(-max(edgeDepth - 1.2, 0.0) / 8.0) * edgeCurve;
-    glass += theme3.rgb * innerLift * 0.018;
+    glass += theme3.rgb * (innerLift * 0.022 + innerCaustic * 0.032 * highlightStrength);
 
     return lerp(background, glass, inside);
 }

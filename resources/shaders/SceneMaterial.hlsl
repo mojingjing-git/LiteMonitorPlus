@@ -63,25 +63,44 @@ float Hash21(float2 value)
 
 float3 FixedBackdrop(float2 pixel)
 {
-    float2 uv = pixel / max(viewport.xy, float2(1.0, 1.0));
-    float3 color = lerp(
-        float3(0.025, 0.065, 0.11),
-        float3(0.035, 0.20, 0.18),
-        saturate(uv.y * 1.1));
-    float aurora = exp(-abs(uv.y - (0.18 + sin(uv.x * 6.0 + viewport.w * 0.20) * 0.08)) * 9.0);
-    color += float3(0.05, 0.20, 0.34) * aurora * 0.65;
-    float warm = exp(-length((uv - float2(0.76, 0.70)) * float2(1.0, 1.35)) * 5.0);
-    color += float3(0.40, 0.18, 0.055) * warm * 0.38;
-    float cool = exp(-length((uv - float2(0.22, 0.82)) * float2(1.0, 1.2)) * 5.4);
-    color += float3(0.04, 0.26, 0.18) * cool * 0.34;
+    float2 safeView = max(viewport.xy, float2(1.0, 1.0));
+    float2 uv = pixel / safeView;
+    float aspect = safeView.x / max(safeView.y, 1.0);
+    float2 p = float2((uv.x - 0.5) * aspect, uv.y - 0.5);
+    float time = viewport.w * 0.22;
 
-    float2 gridUv = pixel / 42.0;
-    float2 gridLine = abs(frac(gridUv) - 0.5);
-    float grid = 1.0 - smoothstep(0.465, 0.495, max(gridLine.x, gridLine.y));
-    color += float3(0.10, 0.24, 0.28) * grid * 0.055;
+    // Deep midnight sapphire to abyssal teal base gradient
+    float3 topColor = float3(0.024, 0.052, 0.110);
+    float3 midColor = float3(0.036, 0.098, 0.175);
+    float3 botColor = float3(0.020, 0.064, 0.122);
+    float3 color = lerp(topColor, midColor, smoothstep(0.0, 0.58, uv.y));
+    color = lerp(color, botColor, smoothstep(0.52, 1.0, uv.y));
 
-    float2 cell = floor(pixel / 18.0);
-    color += (Hash21(cell) - 0.5) * 0.009;
+    // Smooth domain-warped fluid silk ribbons (gives glass edges rich contours to refract)
+    float waveA = uv.y - (0.24 + 0.11 * sin(uv.x * 4.2 + time) + 0.05 * cos(uv.y * 5.0 - time * 0.7));
+    float ribbonCyan = exp(-abs(waveA) * 7.2) * (0.65 + 0.35 * sin(uv.x * 3.1 + 0.8));
+    color += float3(0.10, 0.52, 0.78) * ribbonCyan * 0.48;
+
+    float waveB = uv.y - (0.56 + 0.13 * cos(uv.x * 3.6 - time * 0.85 + 1.2) + 0.06 * sin(uv.x * 6.4));
+    float ribbonIndigo = exp(-abs(waveB) * 6.5);
+    color += float3(0.18, 0.30, 0.72) * ribbonIndigo * 0.38;
+
+    float waveC = uv.y - (0.80 + 0.09 * sin(uv.x * 4.8 + time * 0.6 + 2.4));
+    float ribbonAqua = exp(-abs(waveC) * 8.0);
+    color += float3(0.06, 0.48, 0.46) * ribbonAqua * 0.34;
+
+    // Soft ambient bokeh orbs for depth and warm/cool contrast
+    float orbCool = exp(-dot(p - float2(-0.18, -0.22), p - float2(-0.18, -0.22)) * 4.8);
+    color += float3(0.12, 0.46, 0.74) * orbCool * 0.30;
+
+    float orbWarm = exp(-dot(p - float2(0.24, 0.20), p - float2(0.24, 0.20)) * 5.6);
+    color += float3(0.46, 0.24, 0.10) * orbWarm * 0.26;
+
+    float orbMint = exp(-dot(p - float2(-0.20, 0.32), p - float2(-0.20, 0.32)) * 5.2);
+    color += float3(0.05, 0.38, 0.34) * orbMint * 0.28;
+
+    // Subtle fine per-pixel dither to prevent 8-bit banding (no blocky tiles or debug grids)
+    color += (Hash21(pixel) - 0.5) * (1.5 / 255.0);
     return saturate(color);
 }
 
@@ -113,19 +132,39 @@ float3 ReadBackdrop(float2 screenPixel, float2 offset)
     return sampled;
 }
 
+float3 ReadBackdropChromatic(float2 screenPixel, float2 offset, float2 dispersionVec)
+{
+    float r = ReadBackdrop(screenPixel, offset - dispersionVec).r;
+    float g = ReadBackdrop(screenPixel, offset).g;
+    float b = ReadBackdrop(screenPixel, offset + dispersionVec).b;
+    return float3(r, g, b);
+}
+
 float3 BlurredBackdrop(float2 screenPixel, float radius)
 {
-    // ReadBackdrop consumes physical pixel offsets and normalizes exactly once.
-    float2 screenOffset = radius;
-    float3 color = ReadBackdrop(screenPixel, float2(0.0, 0.0)) * 0.20;
-    color += ReadBackdrop(screenPixel, float2(screenOffset.x, 0.0)) * 0.12;
-    color += ReadBackdrop(screenPixel, float2(-screenOffset.x, 0.0)) * 0.12;
-    color += ReadBackdrop(screenPixel, float2(0.0, screenOffset.y)) * 0.12;
-    color += ReadBackdrop(screenPixel, float2(0.0, -screenOffset.y)) * 0.12;
-    color += ReadBackdrop(screenPixel, screenOffset) * 0.08;
-    color += ReadBackdrop(screenPixel, -screenOffset) * 0.08;
-    color += ReadBackdrop(screenPixel, float2(screenOffset.x, -screenOffset.y)) * 0.08;
-    color += ReadBackdrop(screenPixel, float2(-screenOffset.x, screenOffset.y)) * 0.08;
+    // Two-ring 13-tap rotated disk kernel: eliminates cross-shaped box-blur ghosting
+    // and produces silky, isotropic frosted glass scatter.
+    float r1 = radius * 0.46;
+    float r2 = radius * 1.00;
+
+    float3 color = ReadBackdrop(screenPixel, float2(0.0, 0.0)) * 0.16;
+
+    // Inner 6-tap hexagonal ring (0, 60, 120, 180, 240, 300 deg)
+    color += ReadBackdrop(screenPixel, float2(1.0, 0.0) * r1) * 0.09;
+    color += ReadBackdrop(screenPixel, float2(-1.0, 0.0) * r1) * 0.09;
+    color += ReadBackdrop(screenPixel, float2(0.5, 0.8660254) * r1) * 0.09;
+    color += ReadBackdrop(screenPixel, float2(-0.5, -0.8660254) * r1) * 0.09;
+    color += ReadBackdrop(screenPixel, float2(-0.5, 0.8660254) * r1) * 0.09;
+    color += ReadBackdrop(screenPixel, float2(0.5, -0.8660254) * r1) * 0.09;
+
+    // Outer 6-tap hexagonal ring rotated by 30 deg (30, 90, 150, 210, 270, 330 deg)
+    color += ReadBackdrop(screenPixel, float2(0.8660254, 0.5) * r2) * 0.05;
+    color += ReadBackdrop(screenPixel, float2(-0.8660254, -0.5) * r2) * 0.05;
+    color += ReadBackdrop(screenPixel, float2(0.0, 1.0) * r2) * 0.05;
+    color += ReadBackdrop(screenPixel, float2(0.0, -1.0) * r2) * 0.05;
+    color += ReadBackdrop(screenPixel, float2(-0.8660254, 0.5) * r2) * 0.05;
+    color += ReadBackdrop(screenPixel, float2(0.8660254, -0.5) * r2) * 0.05;
+
     return color;
 }
 
@@ -147,9 +186,10 @@ float ChamferInside(float2 localPosition, float2 halfSize, float cut)
 
 float4 GlassRoot(float2 pixel, float3 color)
 {
+    float dpiScale = max(state.z, 1.0);
     float2 center = rootRect.xy + rootRect.zw * 0.5;
     float2 halfSize = rootRect.zw * 0.5;
-    float radius = min(theme1.x, min(halfSize.x, halfSize.y));
+    float radius = min(min(theme1.x, 14.0) * dpiScale, min(halfSize.x, halfSize.y));
     float2 local = pixel - center;
     float distanceField = SdRoundedBox(local, halfSize - 1.0, radius);
     float inside = 1.0 - smoothstep(-1.0, 1.0, distanceField);
@@ -165,55 +205,140 @@ float4 GlassRoot(float2 pixel, float3 color)
         - SdRoundedBox(local - float2(0.0, epsilon), halfSize - 1.0, radius);
     float2 normal = normalize(float2(dx, dy) + float2(0.0001, 0.0001));
 
-    float edge = saturate(1.0 - abs(distanceField) / 28.0);
-    float outline = exp(-abs(distanceField + 0.7) / 1.15);
-    float innerGlow = exp(-abs(distanceField) / 7.0) * saturate(-distanceField / 8.0);
-    float broadSheen = saturate(1.0 - max(distanceField, 0.0) / 96.0);
+    // 3D convex meniscus bevel profile: starts at 0 at the silhouette, peaks inside
+    // the curved rim, and settles smoothly into the flat central plate.
+    float thickness = max(theme1.w, 0.25);
+    float bevelWidth = max(14.0, (12.0 + thickness * 4.5) * dpiScale);
+    float edgeDepth = max(-distanceField, 0.0);
+    float bevelT = saturate(edgeDepth / bevelWidth);
+    float lensProfile = sin(bevelT * 3.14159265) * exp(-bevelT * 1.35);
+    float refractionSpan = (2.8 + theme1.y * 2.4) * dpiScale;
+    float2 refractedUvOffset = normal * lensProfile * refractionSpan;
+    float2 dispersionVec = normal * (lensProfile * min(refractionSpan * 0.18, 2.2 * dpiScale));
 
-    float2 refractedUvOffset = normal * edge * theme1.y;
-    float3 glass = ReadBackdrop(pixel, refractedUvOffset);
-    float3 scattered = BlurredBackdrop(pixel + refractedUvOffset, theme1.z);
-    glass = lerp(glass, scattered, 0.08 + edge * 0.34);
-    float centerMask = saturate(1.0 - saturate(-distanceField / max(min(halfSize.x, halfSize.y), 1.0)));
-    float clearCenter = saturate(theme3.a) * centerMask * 0.72;
-    glass = lerp(glass, theme0.rgb, theme0.a * (0.44 + edge * 0.22) * (1.0 - clearCenter));
+    float3 clearSample = ReadBackdropChromatic(pixel, refractedUvOffset, dispersionVec);
+    float blurRadius = max(theme1.z * dpiScale, 1.0);
+    float3 scattered = BlurredBackdrop(pixel + refractedUvOffset, blurRadius);
 
-    float lightDirection = dot(normal, normalize(float2(-0.65, -0.76)));
-    float topBias = saturate(0.56 - local.y / max(halfSize.y * 2.0, 1.0));
-    float rim = outline * (0.48 + saturate(lightDirection) * 0.52);
-    float sheen = broadSheen * topBias * (0.09 + saturate(lightDirection) * 0.06);
-    float thickness = saturate(theme1.w);
+    float fogBase = saturate(theme5.y > 0.001 ? theme5.y : 0.42);
+    float edgeFrost = exp(-edgeDepth / (bevelWidth * 0.78));
+    float centerMask = saturate(edgeDepth / max(min(halfSize.x, halfSize.y) * 0.65, 1.0));
+    float clearCenter = saturate(theme3.a) * centerMask * 0.78;
+    float frostMix = saturate((fogBase * 0.56 + edgeFrost * 0.36) * (1.0 - clearCenter));
+    float3 glass = lerp(clearSample, scattered, frostMix);
+
+    // Fresnel edge sheen & icy volume tint
+    float fresnel = pow(1.0 - bevelT, 2.4);
+    glass = lerp(glass, theme0.rgb, saturate(theme0.a * (0.52 + fresnel * 0.48) * (1.0 - clearCenter)));
+
+    // Dual-lobe anisotropic specular rim (cool top-left key light + warm bottom-right counter reflection)
+    float2 keyLight = normalize(float2(-0.62, -0.78));
+    float2 warmLight = normalize(float2(0.64, 0.77));
+    float keyFacing = saturate(dot(normal, keyLight));
+    float warmFacing = saturate(dot(normal, warmLight));
+    float topBias = saturate(0.60 - local.y / max(halfSize.y * 2.0, 1.0));
+
+    float outline = exp(-abs(distanceField + 0.65) / 0.95);
+    float crownSpec = exp(-abs(distanceField + 1.15) / 1.65) * pow(keyFacing, 6.5);
+    float innerCaustic = exp(-abs(edgeDepth - 3.6 * dpiScale) / (1.6 * dpiScale)) * (0.35 + 0.65 * keyFacing);
+    float innerGlow = exp(-edgeDepth / (9.5 * dpiScale)) * saturate(edgeDepth / (2.0 * dpiScale));
+    float broadSheen = exp(-max(local.y + halfSize.y * 0.85, 0.0) / max(halfSize.y * 0.70, 1.0)) * (1.0 - fresnel * 0.45);
+
+    float thicknessScale = saturate(0.68 + thickness * 0.32);
     float highlight = saturate(theme4.x);
     float counterHighlight = saturate(theme4.y);
-    glass += theme3.rgb * rim * 0.19 * thickness * highlight;
-    glass += theme3.rgb * innerGlow * 0.025 * thickness * counterHighlight;
-    glass += theme3.rgb * sheen * 0.026;
+
+    float coolRim = outline * (0.30 + 0.70 * pow(keyFacing, 1.7));
+    float warmRim = outline * pow(warmFacing, 3.0);
+    glass += theme3.rgb * (coolRim * 0.36 + crownSpec * 0.28) * thicknessScale * highlight;
+    glass += float3(1.0, 0.92, 0.78) * warmRim * 0.22 * thicknessScale * counterHighlight;
+    glass += theme3.rgb * (innerCaustic * 0.085 + innerGlow * 0.042) * thicknessScale * counterHighlight;
+    glass += theme3.rgb * broadSheen * topBias * 0.040 * highlight;
 
     float luma = dot(glass, float3(0.2126, 0.7152, 0.0722));
     float shadowScale = saturate(theme2.a / 0.34);
     glass = lerp(
         glass,
-        glass * 0.84 + theme2.rgb * 0.055 * shadowScale,
-        smoothstep(0.48, 0.78, luma) * 0.22);
+        glass * 0.80 + theme2.rgb * 0.07 * shadowScale,
+        smoothstep(0.42, 0.78, luma) * 0.26);
     color = lerp(color, glass, inside);
     return float4(color, inside);
 }
 
 void GlassGroupSeparator(float4 rect, float2 pixel, inout float3 color)
 {
-    if (rect.z <= 1.0 || rect.w <= 1.0)
+    if (rect.z <= 2.0 || rect.w <= 2.0)
     {
         return;
     }
 
-    // Group titles live above the card (legacy semantics): keep only one hairline
-    // along the top edge, inset by the corner radius so it cannot cross the rim.
-    float inset = min(theme1.x, rect.z * 0.5);
-    bool insideSpan = pixel.x >= rect.x + inset && pixel.x <= rect.x + rect.z - inset;
-    float separator = insideSpan
-        ? 1.0 - smoothstep(0.0, 1.0, abs(pixel.y - (rect.y + 1.0 * state.z)))
-        : 0.0;
-    color += float3(0.66, 0.84, 0.93) * separator * 0.055;
+    float dpiScale = max(state.z, 1.0);
+    float2 center = rect.xy + rect.zw * 0.5;
+    float2 halfSize = max(rect.zw * 0.5 - float2(1.5 * dpiScale, 0.0), float2(1.0, 1.0));
+    float cardRadius = min(11.0 * dpiScale, min(halfSize.x, halfSize.y));
+    float2 local = pixel - center;
+    float dist = SdRoundedBox(local, halfSize, cardRadius);
+
+    // Soft ambient drop shadow below and around the elevated glass capsule card
+    float shadowDist = SdRoundedBox(local - float2(0.0, 2.2 * dpiScale), halfSize, cardRadius);
+    float outsideCard = smoothstep(-0.5, 1.0, dist);
+    float shadowMask = exp(-max(shadowDist, 0.0) / (6.0 * dpiScale)) * outsideCard * saturate(theme2.a / 0.34);
+    color = lerp(color, theme2.rgb * 0.30, shadowMask * 0.26);
+
+    float inside = 1.0 - smoothstep(-1.0, 1.0, dist);
+    if (inside <= 0.0)
+    {
+        return;
+    }
+
+    const float epsilon = 0.65;
+    float dx = SdRoundedBox(local + float2(epsilon, 0.0), halfSize, cardRadius)
+        - SdRoundedBox(local - float2(epsilon, 0.0), halfSize, cardRadius);
+    float dy = SdRoundedBox(local + float2(0.0, epsilon), halfSize, cardRadius)
+        - SdRoundedBox(local - float2(0.0, epsilon), halfSize, cardRadius);
+    float2 cardNormal = normalize(float2(dx, dy) + float2(0.0001, 0.0001));
+
+    // Secondary meniscus lens refraction & frosted depth inside each group capsule
+    float cardDepth = max(-dist, 0.0);
+    float cardBevel = min(9.5 * dpiScale, min(halfSize.x, halfSize.y) * 0.45);
+    float cardBevelT = saturate(cardDepth / max(cardBevel, 1.0));
+    float cardLens = sin(cardBevelT * 3.14159265) * exp(-cardBevelT * 1.4);
+    float2 cardRefractOffset = cardNormal * cardLens * (1.8 + theme1.y * 1.15) * dpiScale;
+
+    float3 refractedUnderCard = BlurredBackdrop(pixel + cardRefractOffset, max(theme1.z * 0.55 * dpiScale, 2.0));
+    float3 cardBody = lerp(color, refractedUnderCard, 0.28 + 0.32 * (1.0 - cardBevelT));
+
+    // Elevated dark-crystal contrast well + subtle top specular wash so metrics pop clearly
+    float cardTopBias = saturate(0.65 - local.y / max(rect.w, 1.0));
+    float3 deepWell = lerp(float3(0.025, 0.055, 0.095), theme0.rgb * 0.22, cardTopBias * 0.45);
+    cardBody = lerp(cardBody, deepWell, 0.24);
+    cardBody += theme0.rgb * (1.0 - cardBevelT) * 0.032;
+    cardBody += theme3.rgb * cardTopBias * 0.018;
+
+    // 3D specular rim around the capsule card (top-left cool highlight + bottom-right warm counter-rim)
+    float2 keyLight = normalize(float2(-0.60, -0.80));
+    float2 warmLight = normalize(float2(0.62, 0.78));
+    float keyDot = saturate(dot(cardNormal, keyLight));
+    float warmDot = saturate(dot(cardNormal, warmLight));
+    float highlight = saturate(theme4.x);
+    float counterHighlight = saturate(theme4.y);
+
+    float cardRim = exp(-abs(dist + 0.5) / 0.90);
+    float cardInnerBevel = exp(-abs(cardDepth - 2.2 * dpiScale) / (1.25 * dpiScale));
+    cardBody += theme3.rgb * cardRim * (0.12 + 0.26 * pow(keyDot, 1.6)) * highlight;
+    cardBody += float3(1.0, 0.91, 0.76) * cardRim * (0.11 * pow(warmDot, 2.6)) * counterHighlight;
+    cardBody += theme3.rgb * cardInnerBevel * keyDot * 0.042 * highlight;
+
+    // Polished top-edge specular crest (smoothly tapered inside the corner radius)
+    float cardLeft = center.x - halfSize.x;
+    float cardRight = center.x + halfSize.x;
+    float inset = min(cardRadius, halfSize.x * 0.90);
+    float spanFade = smoothstep(cardLeft + inset * 0.6, cardLeft + inset * 1.4, pixel.x)
+        * (1.0 - smoothstep(cardRight - inset * 1.4, cardRight - inset * 0.6, pixel.x));
+    float topCrest = spanFade * (1.0 - smoothstep(0.0, 1.2 * dpiScale, abs(pixel.y - (rect.y + 1.0 * dpiScale))));
+    cardBody += theme3.rgb * topCrest * 0.14 * highlight;
+
+    color = lerp(color, saturate(cardBody), inside);
 }
 
 float4 CyberRoot(float2 pixel, float3 color)
