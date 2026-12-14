@@ -5,6 +5,7 @@ using System.Linq;
 using System.Windows.Forms;
 using LiteMonitor.src.Core;
 using LiteMonitor.src.UI.SettingsPage;
+using LiteMonitor.UI.Helpers;
 
 namespace LiteMonitor.ThemeEditor
 {
@@ -93,10 +94,12 @@ namespace LiteMonitor.ThemeEditor
             _palette = palette;
             BackColor = palette.CardBg;
             ApplyRowColors();
+            DwmWindowChromeHelper.ApplyControlTreeScrollBarTheme(this, palette.IsDark);
         }
 
         private void ApplyRowColors()
         {
+            bool styleNativeEditors = !SystemInformation.HighContrast;
             foreach (Control child in Controls)
             {
                 switch (child)
@@ -112,6 +115,19 @@ namespace LiteMonitor.ThemeEditor
                         break;
                     case Label label when label.Tag as string == "name":
                         label.ForeColor = _palette.TextMain;
+                        break;
+                    case TextBox box when styleNativeEditors:
+                        box.BackColor = _palette.InputBg;
+                        box.ForeColor = _palette.TextMain;
+                        box.BorderStyle = BorderStyle.FixedSingle;
+                        break;
+                    case ComboBox combo when styleNativeEditors:
+                        combo.BackColor = _palette.InputBg;
+                        combo.ForeColor = _palette.TextMain;
+                        combo.FlatStyle = FlatStyle.Flat;
+                        break;
+                    case CheckBox check when styleNativeEditors:
+                        check.ForeColor = _palette.TextMain;
                         break;
                 }
             }
@@ -499,6 +515,8 @@ namespace LiteMonitor.ThemeEditor
                 ResumeLayout(performLayout: true);
             }
 
+            ApplyRowColors();
+            DwmWindowChromeHelper.ApplyControlTreeScrollBarTheme(this, _palette.IsDark);
             RefreshValues();
         }
 
@@ -552,11 +570,33 @@ namespace LiteMonitor.ThemeEditor
                 }
                 case ThemePropertyEditorKind.Choice:
                 {
-                    var combo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Height = 24 };
+                    var combo = new ComboBox
+                    {
+                        DropDownStyle = ComboBoxStyle.DropDownList,
+                        Height = 24,
+                        DrawMode = SystemInformation.HighContrast ? DrawMode.Normal : DrawMode.OwnerDrawFixed,
+                        ItemHeight = Scale(18)
+                    };
                     if (p.Choices is not null)
                     {
                         foreach (string choice in p.Choices) combo.Items.Add(choice);
                     }
+                    combo.DrawItem += (_, e) =>
+                    {
+                        if (e.Index < 0 || e.Index >= combo.Items.Count) return;
+                        bool selected = (e.State & DrawItemState.Selected) != 0;
+                        Color bg = selected ? _palette.NavHover : _palette.InputBg;
+                        using var backBrush = new SolidBrush(bg);
+                        e.Graphics.FillRectangle(backBrush, e.Bounds);
+                        string text = combo.Items[e.Index]?.ToString() ?? string.Empty;
+                        TextRenderer.DrawText(
+                            e.Graphics,
+                            text,
+                            combo.Font,
+                            Rectangle.Inflate(e.Bounds, -4, 0),
+                            _palette.TextMain,
+                            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                    };
 
                     var state = new RowState(p, combo, _session, OnRowCommitted);
                     combo.Tag = state;

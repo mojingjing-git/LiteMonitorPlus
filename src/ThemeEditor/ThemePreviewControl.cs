@@ -200,14 +200,7 @@ namespace LiteMonitor.ThemeEditor
         private List<GroupLayoutInfo> CreateGpuGroups()
         {
             if (_shape != PreviewShape.Vertical) return _groups;
-            var groups = new List<GroupLayoutInfo>(_groups.Count);
-            foreach (GroupLayoutInfo group in _groups)
-                groups.Add(new GroupLayoutInfo(group.GroupName, group.Items)
-                {
-                    Label = group.Label,
-                    Bounds = PreviewGeometry.Scale(group.Bounds, _displayScale)
-                });
-            return groups;
+            return PreviewGeometry.ScaleGroups(_groups, _displayScale);
         }
 
         private void NotifyGpuUnavailable()

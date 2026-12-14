@@ -21,6 +21,47 @@ internal static class PreviewGeometry
             Math.Max(top + 1, Round(bounds.Bottom * scale)));
     }
 
+    internal static Rectangle ScaleOrEmpty(Rectangle bounds, float scale) =>
+        bounds.IsEmpty ? bounds : Scale(bounds, scale);
+
+    /// <summary>
+    /// 等比缩放分组与组内全部监控项几何矩形（不修改源集合，供缩放预览同步渲染分组与子项）。
+    /// </summary>
+    internal static List<GroupLayoutInfo> ScaleGroups(IReadOnlyList<GroupLayoutInfo> source, float scale)
+    {
+        var result = new List<GroupLayoutInfo>(source.Count);
+        foreach (GroupLayoutInfo group in source)
+        {
+            var scaledItems = new List<MetricItem>(group.Items.Count);
+            foreach (MetricItem item in group.Items)
+            {
+                scaledItems.Add(new MetricItem
+                {
+                    Key = item.Key,
+                    Label = item.Label,
+                    ShortLabel = item.ShortLabel,
+                    Value = item.Value,
+                    DisplayValue = item.DisplayValue,
+                    TextValue = item.TextValue,
+                    Style = item.Style,
+                    BoundConfig = item.BoundConfig,
+                    Bounds = ScaleOrEmpty(item.Bounds, scale),
+                    LabelRect = ScaleOrEmpty(item.LabelRect, scale),
+                    ValueRect = ScaleOrEmpty(item.ValueRect, scale),
+                    BarRect = ScaleOrEmpty(item.BarRect, scale)
+                });
+            }
+
+            result.Add(new GroupLayoutInfo(group.GroupName, scaledItems)
+            {
+                Label = group.Label,
+                Bounds = ScaleOrEmpty(group.Bounds, scale)
+            });
+        }
+
+        return result;
+    }
+
     internal static void OffsetGroups(List<GroupLayoutInfo> groups, int top)
     {
         foreach (GroupLayoutInfo group in groups)

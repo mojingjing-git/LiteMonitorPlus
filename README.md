@@ -43,6 +43,9 @@ A lightweight and customizable desktop hardware monitoring tool — real-time mo
 
 ---
 
+### 主题工作室（实时 GPU 预览与全参数调校）
+![LiteMonitor++ 主题工作室](./resources/screenshots/studio.png)
+
 ### 现代设置中心（Win11 原生深色外观与可缩放布局）
 ![LiteMonitor++ 现代设置中心](./resources/screenshots/settings.png)
 

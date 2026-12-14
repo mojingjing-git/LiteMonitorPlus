@@ -172,13 +172,20 @@ public sealed class LiteSliderInput : Control, IThemeRefreshable
         Invalidate();
     }
 
+    private int Dip(int px)
+    {
+        float scale = DeviceDpi > 0 ? DeviceDpi / 96f : UIUtils.ScaleFactor;
+        if (!float.IsFinite(scale) || scale <= 0f) scale = 1f;
+        return Math.Max(1, (int)Math.Round(px * scale));
+    }
+
     private Rectangle GetTrackRect()
     {
-        int valueWidth = UIUtils.S(60);
-        int padLeft = UIUtils.S(8);
-        int padRight = UIUtils.S(10);
-        int trackW = Math.Max(UIUtils.S(40), Width - valueWidth - padLeft - padRight);
-        int trackH = Math.Max(3, UIUtils.S(4));
+        int valueWidth = Dip(66);
+        int padLeft = Dip(8);
+        int padRight = Dip(10);
+        int trackW = Math.Max(Dip(40), Width - valueWidth - padLeft - padRight);
+        int trackH = Math.Max(3, Dip(4));
         int trackY = (Height - trackH) / 2;
         return new Rectangle(padLeft, trackY, trackW, trackH);
     }
@@ -216,7 +223,7 @@ public sealed class LiteSliderInput : Control, IThemeRefreshable
             g.FillRectangle(activeBrush, track.Left, track.Top, fillW, track.Height);
         }
 
-        int radius = Math.Max(5, UIUtils.S(6));
+        int radius = Math.Max(5, Dip(6));
         int thumbX = track.Left + fillW;
         int thumbY = track.Top + track.Height / 2;
 
@@ -226,7 +233,7 @@ public sealed class LiteSliderInput : Control, IThemeRefreshable
         using (var thumbBrush = new SolidBrush(activeColor))
             g.FillEllipse(thumbBrush, thumbX - radius, thumbY - radius, radius * 2, radius * 2);
 
-        int valueWidth = UIUtils.S(58);
+        int valueWidth = Dip(66);
         var valueRect = new Rectangle(Math.Max(0, Width - valueWidth), 0, valueWidth, Height);
         Color textColor = Enabled ? UIColors.TextMain : UIColors.TextDisabled;
         TextRenderer.DrawText(

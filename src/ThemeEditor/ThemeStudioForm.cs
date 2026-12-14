@@ -150,7 +150,7 @@ namespace LiteMonitor.ThemeEditor
             _applyGateway = applyGateway;
             _appSettings = appSettings;
 
-            Text = "LiteMonitor 主题工作室";
+            Text = "LiteMonitor++ 主题工作室";
             AutoScaleMode = AutoScaleMode.None;
             Font = new Font("Segoe UI", 9F);
             BackColor = CanvasBack;
@@ -335,7 +335,7 @@ namespace LiteMonitor.ThemeEditor
             _shapeCombo = new ToolStripComboBox
             {
                 DropDownStyle = ComboBoxStyle.DropDownList,
-                Width = Dip(150),
+                Width = Dip(92),
             };
             _shapeCombo.Items.AddRange(["竖向", "横向", "任务栏"]);
             _shapeCombo.SelectedIndex = 0;
@@ -344,7 +344,7 @@ namespace LiteMonitor.ThemeEditor
             _backdropCombo = new ToolStripComboBox
             {
                 DropDownStyle = ComboBoxStyle.DropDownList,
-                Width = Dip(110),
+                Width = Dip(104),
                 ToolTipText = "切换预览画布底图以验证玻璃折射与对比度"
             };
             _backdropCombo.Items.AddRange(["高彩壁纸", "浅色壁纸", "暗色壁纸", "深灰画布", "透明格纹"]);
@@ -478,7 +478,8 @@ namespace LiteMonitor.ThemeEditor
             _dpiResetters.Add(dpi => _libraryList.ItemHeight = ScaleDip(40, dpi));
             _dpiResetters.Add(dpi => _inspector.Width = ScaleDip(300, dpi));
             _dpiResetters.Add(dpi => canvas.Padding = new Padding(ScaleDip(16, dpi)));
-            _dpiResetters.Add(dpi => _shapeCombo.Width = ScaleDip(150, dpi));
+            _dpiResetters.Add(dpi => _shapeCombo.Width = ScaleDip(92, dpi));
+            _dpiResetters.Add(dpi => _backdropCombo.Width = ScaleDip(104, dpi));
             _dpiResetters.Add(dpi => _docToolbar.Padding = new Padding(ScaleDip(6, dpi), ScaleDip(3, dpi), ScaleDip(6, dpi), ScaleDip(3, dpi)));
         }
 
@@ -590,25 +591,154 @@ namespace LiteMonitor.ThemeEditor
             _previewPlaceholder.ForeColor = palette.TextSub;
             _shapeNotice.ForeColor = palette.TextSub;
 
-            // 工具栏里的说明文字统一走次要文字色；强调点（未保存标记）单独用强调色。
+            // 工具栏渲染器与文字色统一跟随深/浅工作区调色板（高对比度下保留系统原生绘制）。
+            var toolStripRenderer = new StudioToolStripRenderer(palette);
+            foreach (ToolStrip strip in new ToolStrip[] { _docToolbar, _canvasToolbar, _status })
+            {
+                strip.Renderer = toolStripRenderer;
+            }
+
             foreach (ToolStripItem canvasItem in _canvasToolbar.Items)
             {
                 if (canvasItem is ToolStripLabel canvasLabel) canvasLabel.ForeColor = palette.TextSub;
+                else canvasItem.ForeColor = palette.TextMain;
             }
             foreach (ToolStripItem docItem in _docToolbar.Items)
             {
                 if (docItem is ToolStripLabel docLabel) docLabel.ForeColor = palette.TextSub;
+                else docItem.ForeColor = palette.TextMain;
+            }
+            if (_exportButton.DropDown is ToolStripDropDown dropDown)
+            {
+                dropDown.Renderer = toolStripRenderer;
+                dropDown.BackColor = palette.CardBg;
+                dropDown.ForeColor = palette.TextMain;
+                foreach (ToolStripItem dropItem in _exportButton.DropDownItems)
+                {
+                    dropItem.BackColor = palette.CardBg;
+                    dropItem.ForeColor = palette.TextMain;
+                }
+            }
+            if (!SystemInformation.HighContrast)
+            {
+                foreach (ToolStripComboBox combo in new[] { _shapeCombo, _backdropCombo })
+                {
+                    combo.BackColor = palette.InputBg;
+                    combo.ForeColor = palette.TextMain;
+                    if (combo.ComboBox is ComboBox inner)
+                    {
+                        inner.BackColor = palette.InputBg;
+                        inner.ForeColor = palette.TextMain;
+                        inner.FlatStyle = FlatStyle.Flat;
+                    }
+                }
+                foreach (Control child in _libraryButtons.Controls)
+                {
+                    if (child is Button btn)
+                    {
+                        btn.BackColor = palette.SurfaceBg;
+                        btn.ForeColor = palette.TextMain;
+                        btn.FlatStyle = FlatStyle.Flat;
+                        btn.FlatAppearance.BorderColor = palette.Border;
+                        btn.FlatAppearance.MouseOverBackColor = palette.NavHover;
+                        btn.FlatAppearance.MouseDownBackColor = palette.NavSelected;
+                    }
+                }
             }
             _docName.ForeColor = palette.TextMain;
             _dirtyDot.ForeColor = palette.Primary;
 
-            // 预览画布保持主题产物本色（排除项）。
-            _previewHost.BackColor = PreviewBack;
+            // 预览宿主衬底随工作区融合，GPU SwapChain 表面自身像素不受染色影响。
+            _previewHost.BackColor = palette.SurfaceBg;
+            if (_preview is not null)
+            {
+                _preview.BackColor = palette.SurfaceBg;
+                _preview.BorderStyle = BorderStyle.None;
+            }
 
             _libraryList.Invalidate();
             _previewHost.Invalidate();
             DwmWindowChromeHelper.ApplyToForm(this, palette.IsDark, palette.SidebarBg, palette.Border, palette.TextMain);
             Invalidate();
+        }
+
+        private sealed class StudioToolStripRenderer : ToolStripProfessionalRenderer
+        {
+            private readonly SettingsThemePalette _palette;
+
+            public StudioToolStripRenderer(SettingsThemePalette palette)
+                : base(new StudioToolStripColorTable(palette))
+            {
+                _palette = palette;
+                RoundedEdges = false;
+            }
+
+            protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+            {
+                using var pen = new Pen(_palette.Border);
+                e.Graphics.DrawLine(pen, 0, e.ToolStrip.Height - 1, e.ToolStrip.Width, e.ToolStrip.Height - 1);
+            }
+
+            protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+            {
+                using var pen = new Pen(_palette.Border);
+                int x = e.Item.Width / 2;
+                e.Graphics.DrawLine(pen, x, 4, x, e.Item.Height - 4);
+            }
+
+            protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+            {
+                if (e.Item is ToolStripButton or ToolStripDropDownButton or ToolStripMenuItem)
+                {
+                    e.TextColor = e.Item.Enabled ? _palette.TextMain : _palette.TextDisabled;
+                }
+                base.OnRenderItemText(e);
+            }
+        }
+
+        private sealed class StudioToolStripColorTable : ProfessionalColorTable
+        {
+            private readonly SettingsThemePalette _p;
+
+            public StudioToolStripColorTable(SettingsThemePalette palette) => _p = palette;
+
+            public override Color ToolStripDropDownBackground => _p.CardBg;
+            public override Color ImageMarginGradientBegin => _p.CardBg;
+            public override Color ImageMarginGradientMiddle => _p.CardBg;
+            public override Color ImageMarginGradientEnd => _p.CardBg;
+            public override Color MenuBorder => _p.Border;
+            public override Color MenuItemBorder => _p.Primary;
+            public override Color MenuItemSelected => _p.NavHover;
+            public override Color MenuItemSelectedGradientBegin => _p.NavHover;
+            public override Color MenuItemSelectedGradientEnd => _p.NavHover;
+            public override Color MenuItemPressedGradientBegin => _p.NavSelected;
+            public override Color MenuItemPressedGradientEnd => _p.NavSelected;
+            public override Color ButtonSelectedHighlight => _p.NavHover;
+            public override Color ButtonSelectedGradientBegin => _p.NavHover;
+            public override Color ButtonSelectedGradientMiddle => _p.NavHover;
+            public override Color ButtonSelectedGradientEnd => _p.NavHover;
+            public override Color ButtonSelectedBorder => _p.Border;
+            public override Color ButtonPressedGradientBegin => _p.NavSelected;
+            public override Color ButtonPressedGradientMiddle => _p.NavSelected;
+            public override Color ButtonPressedGradientEnd => _p.NavSelected;
+            public override Color ButtonPressedBorder => _p.Primary;
+            public override Color ButtonCheckedGradientBegin => _p.NavSelected;
+            public override Color ButtonCheckedGradientMiddle => _p.NavSelected;
+            public override Color ButtonCheckedGradientEnd => _p.NavSelected;
+            public override Color ButtonCheckedHighlight => _p.NavSelected;
+            public override Color ButtonCheckedHighlightBorder => _p.Primary;
+            public override Color CheckBackground => _p.NavSelected;
+            public override Color CheckSelectedBackground => _p.NavSelected;
+            public override Color SeparatorDark => _p.Border;
+            public override Color SeparatorLight => _p.Border;
+            public override Color StatusStripGradientBegin => _p.SidebarBg;
+            public override Color StatusStripGradientEnd => _p.SidebarBg;
+            public override Color ToolStripGradientBegin => _p.CardBg;
+            public override Color ToolStripGradientMiddle => _p.CardBg;
+            public override Color ToolStripGradientEnd => _p.CardBg;
+            public override Color OverflowButtonGradientBegin => _p.MainBg;
+            public override Color OverflowButtonGradientMiddle => _p.MainBg;
+            public override Color OverflowButtonGradientEnd => _p.MainBg;
         }
 
         protected override void Dispose(bool disposing)
@@ -1284,7 +1414,8 @@ namespace LiteMonitor.ThemeEditor
                 _preview = new ThemePreviewControl
                 {
                     Dock = DockStyle.None,
-                    BackColor = PreviewBack,
+                    BackColor = _palette.SurfaceBg,
+                    BorderStyle = BorderStyle.None,
                 };
                 _preview.GpuPreviewUnavailable += OnGpuPreviewUnavailable;
                 _previewHost.Controls.Add(_preview);
@@ -1479,7 +1610,7 @@ namespace LiteMonitor.ThemeEditor
             _statusSaved.Text = isDirty ? "未保存的更改" :
                 hasDoc ? "已保存" : "就绪";
             UpdateRouteStatus();
-            Text = "LiteMonitor 主题工作室" + (isDirty ? " — *" : string.Empty) +
+            Text = "LiteMonitor++ 主题工作室" + (isDirty ? " — *" : string.Empty) +
                    (hasDoc ? " — " + docName : string.Empty);
         }
 

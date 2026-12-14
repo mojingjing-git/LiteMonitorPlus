@@ -370,6 +370,34 @@ public sealed class GpuOnlyV2ContractTests
             Assert.True(twoRowLayout.PanelWidth <= 420, $"折行后总宽({twoRowLayout.PanelWidth})应不超过上限 420");
             Assert.True(manyCols.Any(c => c.Bounds.Y > manyCols[0].Bounds.Bottom), "溢出列应折到下一行");
             Assert.True(wrappedH > manyCols[0].Bounds.Height * 2);
+
+            // PreviewGeometry.ScaleGroups 必须同步缩放分组与全部子项矩形，且不篡改源分组
+            var srcItem = new MetricItem
+            {
+                Key = "CPU.Load",
+                Label = "CPU 负载",
+                Value = 42f,
+                DisplayValue = 42f,
+                Bounds = new Rectangle(12, 40, 240, 36),
+                LabelRect = new Rectangle(20, 44, 120, 18),
+                ValueRect = new Rectangle(150, 44, 90, 18),
+                BarRect = new Rectangle(20, 64, 220, 8)
+            };
+            var srcGroup = new GroupLayoutInfo("CPU", new List<MetricItem> { srcItem })
+            {
+                Label = "处理器",
+                Bounds = new Rectangle(8, 12, 248, 80)
+            };
+            List<GroupLayoutInfo> scaled = LiteMonitor.ThemeEditor.PreviewGeometry.ScaleGroups([srcGroup], 0.75f);
+            GroupLayoutInfo sg = Assert.Single(scaled);
+            MetricItem si = Assert.Single(sg.Items);
+            Assert.Equal(new Rectangle(6, 9, 186, 60), sg.Bounds);
+            Assert.Equal(new Rectangle(9, 30, 180, 27), si.Bounds);
+            Assert.Equal(new Rectangle(15, 33, 90, 14), si.LabelRect);
+            Assert.Equal(new Rectangle(113, 33, 67, 14), si.ValueRect);
+            Assert.Equal(new Rectangle(15, 48, 165, 6), si.BarRect);
+            Assert.True(si.Bounds.Top >= sg.Bounds.Top && si.Bounds.Bottom <= sg.Bounds.Bottom);
+            Assert.Equal(new Rectangle(12, 40, 240, 36), srcItem.Bounds);
         }
         finally
         {

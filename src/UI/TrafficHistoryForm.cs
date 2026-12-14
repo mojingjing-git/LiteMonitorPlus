@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Reflection; // 用于给 DataGridView 开缓冲
 using LiteMonitor.src.Core;
+using LiteMonitor.UI.Helpers;
 
 namespace LiteMonitor
 {
@@ -91,6 +92,12 @@ namespace LiteMonitor
             _timer = new System.Windows.Forms.Timer { Interval = 1000 };
             _timer.Tick += (_, __) => UpdateRealtimeStats();
             _timer.Start();
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            DwmWindowChromeHelper.ApplyToForm(this, isDark: true, C_Panel, C_BarBg, C_TextMain);
         }
 
         private int S(int pixel) => (int)(pixel * _scale);

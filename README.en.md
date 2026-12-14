@@ -44,6 +44,9 @@ Supports horizontal / vertical / taskbar / web display, theme switching, multipl
 
 ---
 
+### Theme Studio (Live GPU Preview & Full Optical Inspector)
+![LiteMonitor++ theme studio](./resources/screenshots/studio.png)
+
 ### Modern Settings Center (Win11 Native Dark Chrome & Resizable Layout)
 ![LiteMonitor++ modern settings center](./resources/screenshots/settings.png)
 

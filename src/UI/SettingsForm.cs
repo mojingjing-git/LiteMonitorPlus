@@ -564,6 +564,7 @@ namespace LiteMonitor.src.UI
                     targetPage.Dock = DockStyle.Fill;
 
                     _pnlContent.Controls.Add(targetPage);
+                    DwmWindowChromeHelper.ApplyControlTreeScrollBarTheme(targetPage, SettingsThemeManager.CurrentPalette.IsDark);
                     targetPage.OnShow();
                 }
                 finally
@@ -848,6 +849,7 @@ namespace LiteMonitor.src.UI
                 if (!IsDisposed && !page.IsDisposed && page.Parent == null)
                 {
                     SettingsThemeApplier.Apply(page);
+                    DwmWindowChromeHelper.ApplyControlTreeScrollBarTheme(page, SettingsThemeManager.CurrentPalette.IsDark);
                 }
             }
         }
