@@ -441,9 +441,16 @@ namespace LiteMonitor.src.UI.Controls
 
     public class LiteSettingsGroup : Panel, IThemeRefreshable
     {
-        private TableLayoutPanel _layout;
-        private Panel _header; // ★★★ 提升为成员变量
+        private readonly Panel _inner;
+        private readonly TableLayoutPanel _layout;
+        private readonly Panel _header;
+        private readonly Label _titleLabel;
+        private Label? _summaryLabel;
+        private Label? _chevronLabel;
+        private readonly bool _collapsible;
         private int _colTracker = 0;
+
+        public bool IsExpanded { get; private set; } = true;
 
         /// <summary>
         /// 深浅切换时重新取色（<see cref="IThemeRefreshable"/>）。
@@ -456,79 +463,240 @@ namespace LiteMonitor.src.UI.Controls
         public void ApplyTheme()
         {
             this.BackColor = UIColors.Border;      // 外层 = 1px 边框
-            if (_header != null) _header.BackColor = UIColors.GroupHeader;
-            if (_layout != null) _layout.BackColor = UIColors.CardBg;
+            _inner.BackColor = UIColors.CardBg;
+            _header.BackColor = UIColors.GroupHeader;
+            _layout.BackColor = UIColors.CardBg;
+            _titleLabel.ForeColor = UIColors.TextMain;
+            if (_summaryLabel != null) _summaryLabel.ForeColor = UIColors.TextSub;
+            if (_chevronLabel != null) _chevronLabel.ForeColor = UIColors.TextSub;
 
-            if (_header != null)
+            foreach (Control c in _header.Controls)
             {
-                foreach (Control c in _header.Controls)
+                if (c is Panel wrapper)
                 {
-                    if (c is Label label) label.ForeColor = UIColors.TextMain;
+                    wrapper.BackColor = UIColors.GroupHeader;
                 }
             }
 
             this.Invalidate(true);
         }
 
-        public LiteSettingsGroup(string title)
+        public LiteSettingsGroup(string title, bool collapsible = false, bool expanded = true, string? summary = null)
         {
-            this.AutoSize = true;
-            this.Dock = DockStyle.Top;
-            this.Padding = new Padding(1); 
-            this.BackColor = UIColors.Border; 
-            // ★★★ 修改：Margin 缩放
-            this.Margin = new Padding(0, 0, 0, UIUtils.S(15)); 
+            _collapsible = collapsible;
 
-            var inner = new Panel { Dock = DockStyle.Fill, BackColor = UIColors.CardBg, AutoSize = true };
-            
-            // ★★★ 修改：Height 缩放
-            _header = new Panel { Dock = DockStyle.Top, Height = UIUtils.S(40), BackColor = UIColors.GroupHeader, Padding = new Padding(0, 0, UIUtils.S(10), 0) }; // 增加右侧Padding
-            // ★★★ 修改：Location 缩放
-            var lbl = new Label { 
-                Text = title, Location = new Point(UIUtils.S(15), UIUtils.S(10)), AutoSize = true, 
-                Font = UIFonts.Bold(9F), ForeColor = UIColors.TextMain
+            this.AutoSize = true;
+            this.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            this.Dock = DockStyle.Top;
+            this.Padding = new Padding(1);
+            this.BackColor = UIColors.Border;
+            // ★★★ 修改：Margin 缩放
+            this.Margin = new Padding(0, 0, 0, UIUtils.S(15));
+
+            _inner = new Panel
+            {
+                Dock = DockStyle.Top,
+                BackColor = UIColors.CardBg,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink
             };
-            _header.Controls.Add(lbl);
-            // ★★★ 修改：绘图线坐标动态化 (header.Height - 1)
-            _header.Paint += (s, e) => { using(var p = new Pen(UIColors.Border)) e.Graphics.DrawLine(p, 0, _header.Height - 1, _header.Width, _header.Height - 1); };
+
+            // ★★★ 修改：Height 缩放
+            _header = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = UIUtils.S(40),
+                BackColor = UIColors.GroupHeader,
+                Padding = new Padding(0, 0, UIUtils.S(10), 0)
+            };
+
+            _titleLabel = new Label
+            {
+                Text = title,
+                Location = new Point(UIUtils.S(15), UIUtils.S(10)),
+                AutoSize = true,
+                Font = UIFonts.Bold(9F),
+                ForeColor = UIColors.TextMain,
+                BackColor = Color.Transparent
+            };
+            _header.Controls.Add(_titleLabel);
+
+            if (collapsible)
+            {
+                _chevronLabel = new Label
+                {
+                    Text = expanded ? "▾" : "▸",
+                    Dock = DockStyle.Right,
+                    Width = UIUtils.S(26),
+                    TextAlign = ContentAlignment.MiddleCenter,
+                    Font = UIFonts.Regular(9F),
+                    ForeColor = UIColors.TextSub,
+                    BackColor = Color.Transparent,
+                    Cursor = Cursors.Hand
+                };
+                _header.Controls.Add(_chevronLabel);
+                _chevronLabel.SendToBack();
+                _header.Cursor = Cursors.Hand;
+                _titleLabel.Cursor = Cursors.Hand;
+
+                EventHandler toggleHandler = (_, _) => SetExpanded(!IsExpanded);
+                _header.Click += toggleHandler;
+                _titleLabel.Click += toggleHandler;
+                _chevronLabel.Click += toggleHandler;
+            }
+
+            if (collapsible || !string.IsNullOrEmpty(summary))
+            {
+                EnsureSummaryLabel(summary ?? "");
+            }
+
+            _header.Layout += (_, _) => LayoutHeaderChrome();
+            _header.Resize += (_, _) => LayoutHeaderChrome();
+            _header.Paint += (_, e) =>
+            {
+                if (!IsExpanded) return;
+                using (var p = new Pen(UIColors.Border))
+                    e.Graphics.DrawLine(p, 0, _header.Height - 1, _header.Width, _header.Height - 1);
+            };
 
             _layout = new TableLayoutPanel
             {
-                Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, RowCount = 1,
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 2,
+                RowCount = 1,
                 // ★★★ 修改：Padding 缩放
-                Padding = UIUtils.S(new Padding(25, 10, 25, 15)), BackColor = UIColors.CardBg
+                Padding = UIUtils.S(new Padding(25, 10, 25, 15)),
+                BackColor = UIColors.CardBg
             };
             _layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
             _layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
 
-            inner.Controls.Add(_layout);
-            inner.Controls.Add(_header);
-            this.Controls.Add(inner);
+            _inner.Controls.Add(_layout);
+            _inner.Controls.Add(_header);
+            this.Controls.Add(_inner);
+
+            if (collapsible && !expanded)
+            {
+                SetExpanded(false);
+            }
+        }
+
+        private void EnsureSummaryLabel(string text)
+        {
+            if (_summaryLabel != null)
+            {
+                _summaryLabel.Text = text;
+                return;
+            }
+
+            _summaryLabel = new Label
+            {
+                Text = text,
+                AutoSize = false,
+                AutoEllipsis = true,
+                Height = UIUtils.S(20),
+                TextAlign = ContentAlignment.MiddleRight,
+                Font = UIFonts.Regular(8.5F),
+                ForeColor = UIColors.TextSub,
+                BackColor = Color.Transparent,
+                Cursor = _collapsible ? Cursors.Hand : Cursors.Default
+            };
+            if (_collapsible)
+            {
+                _summaryLabel.Click += (_, _) => SetExpanded(!IsExpanded);
+            }
+            _header.Controls.Add(_summaryLabel);
+        }
+
+        private void LayoutHeaderChrome()
+        {
+            _titleLabel.Location = new Point(UIUtils.S(15), Math.Max(0, (_header.Height - _titleLabel.Height) / 2));
+            if (_summaryLabel == null) return;
+
+            int leftBound = _titleLabel.Right + UIUtils.S(12);
+            int rightBound = _header.Width - _header.Padding.Right;
+            if (_chevronLabel != null && _chevronLabel.Visible)
+            {
+                rightBound = Math.Min(rightBound, _chevronLabel.Left - UIUtils.S(4));
+            }
+            foreach (Control c in _header.Controls)
+            {
+                if (c is Panel wrapper && wrapper.Visible)
+                {
+                    rightBound = Math.Min(rightBound, wrapper.Left - UIUtils.S(6));
+                }
+            }
+
+            int width = Math.Max(0, rightBound - leftBound);
+            _summaryLabel.Location = new Point(leftBound, Math.Max(0, (_header.Height - _summaryLabel.Height) / 2));
+            _summaryLabel.Width = width;
+            _summaryLabel.Visible = width > UIUtils.S(24) && !string.IsNullOrEmpty(_summaryLabel.Text);
+        }
+
+        public void SetHeaderSummary(string? summary)
+        {
+            string text = summary ?? string.Empty;
+            if (_summaryLabel == null && string.IsNullOrEmpty(text)) return;
+            EnsureSummaryLabel(text);
+            LayoutHeaderChrome();
+        }
+
+        public void SetExpanded(bool expanded)
+        {
+            if (IsExpanded == expanded && _layout.Visible == expanded) return;
+
+            Control? scrollContainer = this.Parent?.Parent ?? this.Parent;
+            scrollContainer?.SuspendLayout();
+            _inner.SuspendLayout();
+            try
+            {
+                IsExpanded = expanded;
+                _layout.Visible = expanded;
+                if (_chevronLabel != null)
+                {
+                    _chevronLabel.Text = expanded ? "▾" : "▸";
+                }
+                _header.Invalidate(true);
+            }
+            finally
+            {
+                _inner.ResumeLayout(true);
+                scrollContainer?.ResumeLayout(true);
+                this.PerformLayout();
+                this.Parent?.PerformLayout();
+                this.Parent?.Parent?.PerformLayout();
+            }
         }
 
         public void AddHeaderAction(Control action)
         {
             // 创建一个包装容器来控制垂直位置和边距
-            var wrapper = new Panel 
-            { 
-                Dock = DockStyle.Right, 
+            var wrapper = new Panel
+            {
+                Dock = DockStyle.Right,
                 Width = action.Width + UIUtils.S(10), // 额外间距
-                Padding = new Padding(0)
+                Padding = new Padding(0),
+                BackColor = UIColors.GroupHeader
             };
-            
+
             // 手动垂直居中 (Gap on Left)
             action.Location = new Point(UIUtils.S(10), (_header.Height - action.Height) / 2);
-            
-            // ★★★ Fix: Draw Bottom Line in Wrapper ★★★
+
+            // ★★★ Fix: Draw Bottom Line in Wrapper when expanded ★★★
             wrapper.Paint += (s, e) => {
+                 if (!IsExpanded) return;
                  using(var p = new Pen(UIColors.Border))
                      e.Graphics.DrawLine(p, 0, wrapper.Height - 1, wrapper.Width, wrapper.Height - 1);
             };
 
             wrapper.Controls.Add(action);
             _header.Controls.Add(wrapper);
-            
-            wrapper.BringToFront(); // 确保在最右侧
+
+            wrapper.BringToFront(); // 确保在最右侧操作区最左端
+            if (_chevronLabel != null) _chevronLabel.SendToBack();
+            LayoutHeaderChrome();
         }
 
         public void AddItem(Control item)
@@ -869,11 +1037,94 @@ namespace LiteMonitor.src.UI.Controls
 
     public class NoScrollComboBox : ComboBox
     {
+        private const int WM_PAINT = 0x000F;
+        private const int WM_MOUSEWHEEL = 0x020A;
+        private const int WM_PRINTCLIENT = 0x0318;
+
         protected override void WndProc(ref Message m)
         {
-            // WM_MOUSEWHEEL = 0x020A
-            if (m.Msg == 0x020A && !this.DroppedDown) return;
+            if (m.Msg == WM_MOUSEWHEEL && !this.DroppedDown) return;
+
             base.WndProc(ref m);
+
+            if (m.Msg == WM_PAINT)
+            {
+                using var g = Graphics.FromHwnd(this.Handle);
+                PaintModernFace(g);
+            }
+            else if (m.Msg == WM_PRINTCLIENT && m.WParam != IntPtr.Zero)
+            {
+                using var g = Graphics.FromHdc(m.WParam);
+                PaintModernFace(g);
+            }
+        }
+
+        private void PaintModernFace(Graphics g)
+        {
+            int w = ClientSize.Width > 0 ? Math.Min(Width, ClientSize.Width) : Width;
+            int h = ClientSize.Height > 0 ? Math.Min(Height, ClientSize.Height) : Height;
+            var rect = new Rectangle(0, 0, w, h);
+            if (rect.Width <= 2 || rect.Height <= 2) return;
+
+            Color bg = Enabled ? UIColors.InputBg : UIColors.SurfaceBg;
+            Color fg = Enabled ? UIColors.InputText : UIColors.TextDisabled;
+            Color border = (Focused || DroppedDown) ? UIColors.InputLineFocused : UIColors.Border;
+
+            using (var bgBrush = new SolidBrush(bg))
+            {
+                g.FillRectangle(bgBrush, rect);
+            }
+
+            int arrowArea = Math.Max(22, UIUtils.S(24));
+            string displayText = SelectedIndex >= 0 && SelectedIndex < Items.Count
+                ? (GetItemText(Items[SelectedIndex]) ?? string.Empty)
+                : (Text ?? string.Empty);
+
+            if (!string.IsNullOrEmpty(displayText))
+            {
+                var textRect = new RectangleF(
+                    UIUtils.S(7),
+                    0,
+                    Math.Max(0, w - arrowArea - UIUtils.S(9)),
+                    h);
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+                using var fgBrush = new SolidBrush(fg);
+                using var sf = new StringFormat
+                {
+                    Alignment = StringAlignment.Near,
+                    LineAlignment = StringAlignment.Center,
+                    Trimming = StringTrimming.EllipsisCharacter,
+                    FormatFlags = StringFormatFlags.NoWrap
+                };
+                g.DrawString(displayText, Font, fgBrush, textRect, sf);
+            }
+
+            // 现代细线向下箭头（暗/浅双色自适应）
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            float cx = w - Math.Max(12f, UIUtils.S(13f));
+            float cy = h * 0.5f;
+            float halfW = Math.Max(3.2f, UIUtils.S(3.5f));
+            float halfH = Math.Max(1.8f, UIUtils.S(2.0f));
+            using (var arrowPen = new Pen(Enabled ? UIColors.TextSub : UIColors.TextDisabled, 1.35f)
+            {
+                StartCap = System.Drawing.Drawing2D.LineCap.Round,
+                EndCap = System.Drawing.Drawing2D.LineCap.Round,
+                LineJoin = System.Drawing.Drawing2D.LineJoin.Round
+            })
+            {
+                g.DrawLines(arrowPen, new[]
+                {
+                    new PointF(cx - halfW, cy - halfH),
+                    new PointF(cx, cy + halfH),
+                    new PointF(cx + halfW, cy - halfH)
+                });
+            }
+
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.None;
+            using (var borderPen = new Pen(border))
+            {
+                g.DrawRectangle(borderPen, 0, 0, w - 1, h - 1);
+            }
         }
     }
 
@@ -883,33 +1134,72 @@ namespace LiteMonitor.src.UI.Controls
         
         public LiteComboBox() 
         { 
-            this.Size = new Size(UIUtils.S(110), UIUtils.S(28)); 
+            this.Size = new Size(UIUtils.S(136), UIUtils.S(28)); 
             this.BackColor = UIColors.InputBg; 
-            this.Padding = new Padding(1); 
+            this.Padding = new Padding(0); 
             
             Inner = new NoScrollComboBox 
             { 
                 DropDownStyle = ComboBoxStyle.DropDownList, 
+                DrawMode = DrawMode.OwnerDrawFixed,
+                ItemHeight = Math.Max(18, UIUtils.S(20)),
                 FlatStyle = FlatStyle.Flat, 
                 ForeColor = UIColors.InputText, 
                 Font = UIFonts.Regular(9F), 
-                // ★★★ 核心修复：移除 Dock.Fill，改为 None，以便我们可以手动居中它
                 Dock = DockStyle.None, 
                 BackColor = UIColors.InputBg, 
                 Margin = new Padding(0) 
-            }; 
+            };
+            Inner.DrawItem += OnInnerDrawItem;
+            Inner.GotFocus += (_, _) => Inner.Invalidate();
+            Inner.LostFocus += (_, _) => Inner.Invalidate();
+            Inner.DropDown += (_, _) => Inner.Invalidate();
+            Inner.DropDownClosed += (_, _) => Inner.Invalidate();
             this.Controls.Add(Inner); 
 
-            // ★★★ 新增：手动布局以实现垂直居中 ★★★
             this.Layout += (s, e) => {
-                Inner.Width = this.Width - 2; // 减去边框宽度
-                Inner.Location = new Point(1, (this.Height - Inner.Height) / 2);
+                Inner.Width = this.Width;
+                Inner.Location = new Point(0, Math.Max(0, (this.Height - Inner.Height) / 2));
             };
+        }
 
-            this.Paint += (s, e) => { 
-                using (var p = new Pen(UIColors.Border)) 
-                    e.Graphics.DrawRectangle(p, 0, 0, Width - 1, Height - 1); 
-            }; 
+        private void OnInnerDrawItem(object? sender, DrawItemEventArgs e)
+        {
+            bool isEdit = (e.State & DrawItemState.ComboBoxEdit) != 0;
+            bool isSelected = !isEdit && (e.State & DrawItemState.Selected) != 0;
+            bool isDisabled = !Inner.Enabled || (e.State & DrawItemState.Disabled) != 0;
+
+            Color bg = isEdit
+                ? UIColors.InputBg
+                : (isSelected ? UIColors.MenuSelectedBg : UIColors.MenuBg);
+            Color fg = isDisabled
+                ? UIColors.TextDisabled
+                : (isSelected ? UIColors.MenuSelectedText : (isEdit ? UIColors.InputText : UIColors.MenuText));
+
+            using (var bgBrush = new SolidBrush(bg))
+            {
+                e.Graphics.FillRectangle(bgBrush, e.Bounds);
+            }
+
+            if (e.Index >= 0 && e.Index < Inner.Items.Count)
+            {
+                string itemText = Inner.GetItemText(Inner.Items[e.Index]) ?? string.Empty;
+                var textRect = new RectangleF(
+                    e.Bounds.X + UIUtils.S(4),
+                    e.Bounds.Y,
+                    Math.Max(0, e.Bounds.Width - UIUtils.S(8)),
+                    e.Bounds.Height);
+                e.Graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+                using var fgBrush = new SolidBrush(fg);
+                using var sf = new StringFormat
+                {
+                    Alignment = StringAlignment.Near,
+                    LineAlignment = StringAlignment.Center,
+                    Trimming = StringTrimming.EllipsisCharacter,
+                    FormatFlags = StringFormatFlags.NoWrap
+                };
+                e.Graphics.DrawString(itemText, e.Font ?? Inner.Font, fgBrush, textRect, sf);
+            }
         } 
         
         // ★ ComboBox.SelectedItem 本身就是 object?（未选中时为 null）⇒ 这里如实声明为可空，
@@ -1018,7 +1308,151 @@ namespace LiteMonitor.src.UI.Controls
     // =======================================================================
 
 
-    public class LiteCheck : CheckBox { public LiteCheck(bool val, string text = "") { Checked = val; AutoSize = true; Cursor = Cursors.Hand; Text = text; Padding = UIUtils.S(new Padding(2)); ForeColor = UIColors.TextSub; Font = UIFonts.Regular(9F); } }
+    /// <summary>
+    /// 现代 Windows 11 风格胶囊拨动开关（仍继承 <see cref="CheckBox"/> 以保持标准事件与辅助技术兼容）。
+    /// </summary>
+    public class LiteCheck : CheckBox, IThemeRefreshable
+    {
+        private bool _hovered;
+
+        public LiteCheck(bool val, string text = "")
+        {
+            SetStyle(
+                ControlStyles.UserPaint |
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.ResizeRedraw,
+                true);
+            Checked = val;
+            AutoSize = true;
+            Cursor = Cursors.Hand;
+            Text = text;
+            Padding = UIUtils.S(new Padding(2));
+            ForeColor = UIColors.TextMain;
+            Font = UIFonts.Regular(9F);
+        }
+
+        public void ApplyTheme()
+        {
+            ForeColor = UIColors.TextMain;
+            Invalidate();
+        }
+
+        protected override void OnMouseEnter(EventArgs eventargs)
+        {
+            _hovered = true;
+            Invalidate();
+            base.OnMouseEnter(eventargs);
+        }
+
+        protected override void OnMouseLeave(EventArgs eventargs)
+        {
+            _hovered = false;
+            Invalidate();
+            base.OnMouseLeave(eventargs);
+        }
+
+        protected override void OnCheckedChanged(EventArgs e)
+        {
+            Invalidate();
+            base.OnCheckedChanged(e);
+        }
+
+        protected override void OnEnabledChanged(EventArgs e)
+        {
+            Invalidate();
+            base.OnEnabledChanged(e);
+        }
+
+        public override Size GetPreferredSize(Size proposedSize)
+        {
+            int trackW = Math.Max(34, UIUtils.S(36));
+            int trackH = Math.Max(18, UIUtils.S(20));
+            bool hasText = !string.IsNullOrEmpty(Text);
+            Size textSize = hasText
+                ? TextRenderer.MeasureText(
+                    Text,
+                    Font ?? UIFonts.Regular(9F),
+                    new Size(int.MaxValue, int.MaxValue),
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix)
+                : Size.Empty;
+
+            int width = trackW + (hasText ? UIUtils.S(8) + textSize.Width + UIUtils.S(4) : UIUtils.S(2));
+            int height = Math.Max(trackH + UIUtils.S(4), textSize.Height + UIUtils.S(4));
+            return new Size(width, height);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            Color hostBg = Parent?.BackColor ?? UIColors.CardBg;
+            if (hostBg.A == 0) hostBg = UIColors.CardBg;
+            g.Clear(hostBg);
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+
+            int trackW = Math.Max(34, UIUtils.S(36));
+            int trackH = Math.Max(18, UIUtils.S(20));
+            int trackX = 1;
+            int trackY = Math.Max(1, (Height - trackH) / 2);
+
+            using (var path = CreatePillPath(trackX, trackY, trackW - 2, trackH - 1))
+            {
+                if (Checked)
+                {
+                    Color fill = Enabled
+                        ? (_hovered ? UIColors.PrimaryHover : UIColors.Primary)
+                        : UIColors.Border;
+                    using var brush = new SolidBrush(fill);
+                    g.FillPath(brush, path);
+                }
+                else
+                {
+                    using var bgBrush = new SolidBrush(UIColors.SurfaceBg);
+                    g.FillPath(bgBrush, path);
+                    Color borderColor = Enabled
+                        ? (_hovered ? UIColors.Primary : UIColors.InputLine)
+                        : UIColors.Border;
+                    using var borderPen = new Pen(borderColor, 1.25f);
+                    g.DrawPath(borderPen, path);
+                }
+            }
+
+            int thumbDia = Math.Max(10, trackH - UIUtils.S(6));
+            int margin = Math.Max(2, (trackH - thumbDia) / 2);
+            int thumbX = Checked ? (trackX + trackW - 2 - margin - thumbDia) : (trackX + margin);
+            int thumbY = trackY + margin;
+            Color thumbColor = Checked
+                ? UIColors.MenuSelectedText
+                : (Enabled ? (_hovered ? UIColors.TextMain : UIColors.TextSub) : UIColors.TextDisabled);
+            using (var thumbBrush = new SolidBrush(thumbColor))
+            {
+                g.FillEllipse(thumbBrush, thumbX, thumbY, thumbDia, thumbDia);
+            }
+
+            if (!string.IsNullOrEmpty(Text))
+            {
+                int textX = trackX + trackW + UIUtils.S(6);
+                var textRect = new Rectangle(textX, 0, Math.Max(0, Width - textX), Height);
+                TextRenderer.DrawText(
+                    g,
+                    Text,
+                    Font ?? UIFonts.Regular(9F),
+                    textRect,
+                    Enabled ? UIColors.TextSub : UIColors.TextDisabled,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            }
+        }
+
+        private static System.Drawing.Drawing2D.GraphicsPath CreatePillPath(float x, float y, float w, float h)
+        {
+            var path = new System.Drawing.Drawing2D.GraphicsPath();
+            float r = h;
+            path.AddArc(x, y, r, r, 90, 180);
+            path.AddArc(x + w - r, y, r, r, 270, 180);
+            path.CloseFigure();
+            return path;
+        }
+    }
     
     public class LiteButton : Button, IThemeRefreshable
     { 
@@ -1109,11 +1543,11 @@ namespace LiteMonitor.src.UI.Controls
         public LiteNavBtn(string text)
         {
             Text = "  " + text;
-            Size = new Size(UIUtils.S(150), UIUtils.S(40));
+            Size = new Size(UIUtils.S(146), UIUtils.S(34));
             FlatStyle = FlatStyle.Flat;
             FlatAppearance.BorderSize = 0;
             TextAlign = ContentAlignment.MiddleLeft;
-            Font = UIFonts.Regular(10F);
+            Font = UIFonts.Regular(9.5F);
             Cursor = Cursors.Hand;
             Margin = UIUtils.S(new Padding(5, 2, 5, 2));
             BackColor = UIColors.SidebarBg;
@@ -1140,11 +1574,19 @@ namespace LiteMonitor.src.UI.Controls
             if (_isActive)
             {
                 using (var b = new SolidBrush(UIColors.Primary))
-                    e.Graphics.FillRectangle(b, 0, UIUtils.S(8), UIUtils.S(3), Height - UIUtils.S(16));
+                    e.Graphics.FillRectangle(b, 0, UIUtils.S(6), UIUtils.S(3), Height - UIUtils.S(12));
             }
 
-            Font = _isActive ? UIFonts.Bold(10F) : UIFonts.Regular(10F);
-            TextRenderer.DrawText(e.Graphics, Text, Font, new Point(UIUtils.S(12), UIUtils.S(9)), UIColors.TextMain);
+            Font drawFont = _isActive ? UIFonts.Bold(9.5F) : UIFonts.Regular(9.5F);
+            var textRect = new Rectangle(UIUtils.S(12), 0, Math.Max(0, Width - UIUtils.S(16)), Height);
+            TextRenderer.DrawText(
+                e.Graphics,
+                Text,
+                drawFont,
+                textRect,
+                UIColors.TextMain,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
+                TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         }
 
         protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); Invalidate(); }
@@ -1153,8 +1595,10 @@ namespace LiteMonitor.src.UI.Controls
     public class LiteSortBtn : Button { public LiteSortBtn(string txt) { Text = txt; Size = new Size(UIUtils.S(24), UIUtils.S(24)); FlatStyle = FlatStyle.Flat; FlatAppearance.BorderSize = 0; BackColor = UIColors.GroupHeader; ForeColor = UIColors.TextSub; Cursor = Cursors.Hand; Font = UIFonts.Bold(7F); Margin = new Padding(0); } }
     
     // ★★★ New: Header Button (Variable Width) ★★★
-    public class LiteHeaderBtn : Button 
+    public class LiteHeaderBtn : Button, IThemeRefreshable
     { 
+        private bool _hasCustomColor;
+
         public LiteHeaderBtn(string txt) 
         { 
             Text = txt; 
@@ -1170,7 +1614,21 @@ namespace LiteMonitor.src.UI.Controls
             int w = TextRenderer.MeasureText(txt, Font).Width + UIUtils.S(16);
             Size = new Size(w, UIUtils.S(24));
         } 
-        public void SetColor(Color c) { ForeColor = c; }
+
+        public void SetColor(Color c)
+        {
+            _hasCustomColor = true;
+            ForeColor = c;
+        }
+
+        public void ApplyTheme()
+        {
+            BackColor = UIColors.NavSelected;
+            ForeColor = _hasCustomColor
+                ? SettingsThemeApplier.Remap(ForeColor, UIColors.CurrentPalette?.IsDark ?? false)
+                : UIColors.TextSub;
+            Invalidate();
+        }
     }
 
     

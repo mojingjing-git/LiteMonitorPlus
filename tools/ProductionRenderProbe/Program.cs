@@ -14,8 +14,7 @@ internal enum ProbeMode
 {
     Glass,
     Cyber,
-    LiveGlass,
-    LegacyGlass
+    LiveGlass
 }
 
 internal sealed record ProbeOptions(
@@ -86,9 +85,8 @@ internal static class Program
             "glass" => ProbeMode.Glass,
             "cyber" => ProbeMode.Cyber,
             "live-glass" => ProbeMode.LiveGlass,
-            "legacy-glass" => ProbeMode.LegacyGlass,
             _ => throw new ArgumentException(
-                "Mode must be glass, cyber, live-glass or legacy-glass.")
+                "Mode must be glass, cyber or live-glass.")
         };
         string output = args.Length > 1
             ? Path.GetFullPath(args[1])
@@ -221,20 +219,14 @@ internal sealed class ProbeForm : Form
 {
     private readonly ProbeOptions _options;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
-    private readonly RollingTimingWindow _legacyPresentIntervals = new(2048);
-    private readonly RollingTimingWindow _legacyRenderDurations = new(2048);
     private readonly System.Windows.Forms.Timer _timer;
     private GpuPresentationHostController? _host;
     private DemoBackdropForm? _backdrop;
-    private Theme? _legacyTheme;
-    private List<GroupLayoutInfo>? _legacyGroups;
-    private AppearanceRuntime? _appearance;
     private SceneSnapshot? _scene;
     private bool _captured;
     private bool _resizeApplied;
     private bool _performanceReset;
     private Exception? _fatalError;
-    private long _legacyLastPaintTimestamp;
     private long _lastVisibilityAuditTimestamp;
     private int _visibilityAuditCount;
     private int _visibleUnoccludedAuditCount;
@@ -272,7 +264,7 @@ internal sealed class ProbeForm : Form
 
         _timer = new System.Windows.Forms.Timer
         {
-            Interval = options.Mode == ProbeMode.LegacyGlass ? 33 : 8
+            Interval = 8
         };
         _timer.Tick += OnTick;
         Shown += OnShown;
@@ -287,39 +279,6 @@ internal sealed class ProbeForm : Form
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        if (_options.Mode == ProbeMode.LegacyGlass &&
-            _legacyTheme is not null &&
-            _legacyGroups is not null &&
-            _appearance is not null)
-        {
-            long paintStarted = Stopwatch.GetTimestamp();
-            try
-            {
-                UIRenderer.Render(
-                    e.Graphics,
-                    _legacyGroups,
-                    _legacyTheme,
-                    _appearance);
-            }
-            finally
-            {
-                long painted = Stopwatch.GetTimestamp();
-                if (_legacyLastPaintTimestamp != 0)
-                {
-                    _legacyPresentIntervals.Add(
-                        (painted - _legacyLastPaintTimestamp) * 1000.0 /
-                        Stopwatch.Frequency);
-                }
-
-                _legacyRenderDurations.Add(
-                    (painted - paintStarted) * 1000.0 /
-                    Stopwatch.Frequency);
-                _legacyLastPaintTimestamp = painted;
-            }
-
-            return;
-        }
-
         // The top-level HWND swap chain owns the client surface in GPU mode.
     }
 
@@ -332,13 +291,6 @@ internal sealed class ProbeForm : Form
         try
         {
             Directory.CreateDirectory(_options.OutputDirectory);
-            if (_options.Mode == ProbeMode.LegacyGlass)
-            {
-                BuildLegacyInput();
-                _timer.Start();
-                Invalidate();
-                return;
-            }
 
             MaterialKind material = _options.Mode == ProbeMode.Cyber
                 ? MaterialKind.CyberPunk
@@ -406,16 +358,7 @@ internal sealed class ProbeForm : Form
                     _options.PerformanceStartMilliseconds)
             {
                 _performanceReset = true;
-                if (_options.Mode == ProbeMode.LegacyGlass)
-                {
-                    _legacyPresentIntervals.Reset();
-                    _legacyRenderDurations.Reset();
-                    _legacyLastPaintTimestamp = 0;
-                }
-                else
-                {
-                    _host?.ResetPerformanceWindows();
-                }
+                _host?.ResetPerformanceWindows();
                 ResetVisibilityAudit();
             }
 
@@ -425,31 +368,23 @@ internal sealed class ProbeForm : Form
                 SamplePerformanceVisibility();
             }
 
-            if (_options.Mode == ProbeMode.LegacyGlass)
+            if (_host is null)
             {
-                Invalidate();
-                Update();
+                return;
             }
-            else
-            {
-                if (_host is null)
-                {
-                    return;
-                }
 
-                if (_options.ResizeSequence &&
-                    !_resizeApplied &&
-                    _clock.ElapsedMilliseconds >= 650)
-                {
-                    _resizeApplied = true;
-                    ClientSize = new Size(
-                        Math.Max(320, ClientSize.Width + 96),
-                        Math.Max(260, ClientSize.Height + 64));
-                    _host.NotifySizeChanged();
-                    _scene = BuildScene();
-                    _host.UpdateScene(_scene);
-                    _host.RenderNow();
-                }
+            if (_options.ResizeSequence &&
+                !_resizeApplied &&
+                _clock.ElapsedMilliseconds >= 650)
+            {
+                _resizeApplied = true;
+                ClientSize = new Size(
+                    Math.Max(320, ClientSize.Width + 96),
+                    Math.Max(260, ClientSize.Height + 64));
+                _host.NotifySizeChanged();
+                _scene = BuildScene();
+                _host.UpdateScene(_scene);
+                _host.RenderNow();
             }
 
             if (!_captured &&
@@ -551,158 +486,10 @@ internal sealed class ProbeForm : Form
             Array.Empty<SceneNotice>());
     }
 
-    private void BuildLegacyInput()
-    {
-        _legacyTheme = ThemeManager.Load("LiquidGlass");
-        float dpiScale = DeviceDpi / 96f;
-        _legacyTheme.Scale(dpiScale, 1f);
-        _legacyTheme.Layout.Width = ClientSize.Width;
-        _appearance = new AppearanceRuntime();
-        _appearance.OnThemeChanged(
-            _legacyTheme,
-            dpiScale,
-            1f,
-            ClientRectangle);
-        _legacyGroups = BuildLegacyGroups();
-        int height = new UILayout(_legacyTheme).Build(_legacyGroups);
-        if (!_options.PhysicalHeight.HasValue &&
-            ClientSize.Height != height)
-        {
-            ClientSize = new Size(ClientSize.Width, height);
-            _appearance.OnSizeChanged();
-            _appearance.OnThemeChanged(
-                _legacyTheme,
-                dpiScale,
-                1f,
-                ClientRectangle);
-            height = new UILayout(_legacyTheme).Build(_legacyGroups);
-        }
-
-        _legacySceneHeight = height;
-    }
-
-    private int _legacySceneHeight;
-
-    private List<GroupLayoutInfo> BuildLegacyGroups()
-    {
-        MetricItem Metric(
-            string key,
-            string label,
-            string value,
-            float numericValue,
-            MetricRenderStyle style = MetricRenderStyle.StandardBar)
-        {
-            MetricItem item = new()
-            {
-                Key = key,
-                Label = label,
-                Value = numericValue,
-                DisplayValue = numericValue,
-                Style = style
-            };
-            _ = item.GetFormattedText(false);
-            return item;
-        }
-
-        return
-        [
-            new("CPU", [
-                Metric("CPU.Load", "CPU LOAD", "62%", 62),
-                Metric("CPU.Temp", "PACKAGE", "71C", 71)
-            ])
-            {
-                Label = "SYSTEM PULSE"
-            },
-            new("GPU", [
-                Metric("GPU.Load", "GPU LOAD", "78%", 78),
-                Metric("GPU.Temp", "GPU TEMP", "43C", 43),
-                Metric("GPU.Vram", "VRAM", "6.2GB", 6200)
-            ])
-            {
-                Label = "GPU PACKAGE"
-            },
-            new("NET", [
-                Metric("NET.Down", "DOWNLOAD", "24.8MB/s", 24.8f,
-                    MetricRenderStyle.TwoColumn),
-                Metric("NET.Up", "UPLOAD", "3.4MB/s", 3.4f,
-                    MetricRenderStyle.TwoColumn)
-            ])
-            {
-                Label = "SENSOR FABRIC"
-            },
-            new("SYS", [
-                Metric("FAN.Cpu", "CPU FAN", "1260RPM", 1260),
-                Metric("FAN.Case", "CASE FAN", "890RPM", 890),
-                Metric("DASH.Sensor", "AUX SENSOR", "--", 0)
-            ])
-            {
-                Label = "SYSTEM NOMINAL"
-            }
-        ];
-    }
-
     private void WriteEvidence()
     {
         string stem = _options.Mode.ToString().ToLowerInvariant();
         string scenePath = Path.Combine(_options.OutputDirectory, $"{stem}-scene.png");
-        if (_options.Mode == ProbeMode.LegacyGlass)
-        {
-            using Bitmap bitmap = new(ClientSize.Width, ClientSize.Height);
-            using Graphics graphics = Graphics.FromImage(bitmap);
-            if (_legacyTheme is not null &&
-                _legacyGroups is not null &&
-                _appearance is not null)
-            {
-                UIRenderer.Render(
-                    graphics,
-                    _legacyGroups,
-                    _legacyTheme,
-                    _appearance);
-            }
-
-            bitmap.Save(scenePath, ImageFormat.Png);
-            File.WriteAllText(
-                Path.Combine(
-                    _options.OutputDirectory,
-                    $"{stem}.diagnostics.json"),
-                JsonSerializer.Serialize(
-                    new
-                    {
-                        mode = _options.Mode.ToString(),
-                        clientSize = new
-                        {
-                            ClientSize.Width,
-                            ClientSize.Height,
-                            DeviceDpi
-                        },
-                        screen = new
-                        {
-                            index = _options.ScreenIndex,
-                            deviceName = Screen.AllScreens[_options.ScreenIndex].DeviceName,
-                            bounds = Screen.AllScreens[_options.ScreenIndex].Bounds,
-                            workingArea = Screen.AllScreens[_options.ScreenIndex].WorkingArea
-                        },
-                        legacyLayoutHeight = _legacySceneHeight,
-                        metricCount = _legacyGroups?.Sum(
-                            group => group.Items.Count) ?? 0,
-                        presentIntervals =
-                            _legacyPresentIntervals.Snapshot(),
-                        renderDurations =
-                            _legacyRenderDurations.Snapshot(),
-                        windowPolicy = new
-                        {
-                            topMost = _options.TopMost,
-                            foregroundActivation =
-                                _options.ForegroundActivation
-                        },
-                        visibilityAudit = BuildVisibilityAudit(),
-                        elapsedMilliseconds = _clock.ElapsedMilliseconds,
-                        evidenceBounds = "fixed procedural input",
-                        capturedAt = DateTimeOffset.Now
-                    },
-                    new JsonSerializerOptions { WriteIndented = true }));
-            return;
-        }
 
         if (_host is null)
         {
@@ -784,12 +571,17 @@ internal sealed class ProbeForm : Form
                             AppContext.BaseDirectory,
                             "resources",
                             "shaders",
-                            "SceneMaterialVS.cso")),
-                        pixel = Sha256(Path.Combine(
+                            "FullscreenVS.cso")),
+                        material = Sha256(Path.Combine(
                             AppContext.BaseDirectory,
                             "resources",
                             "shaders",
-                            "SceneMaterialPS.cso"))
+                            "MaterialLiquidGlassPS.cso")),
+                        composite = Sha256(Path.Combine(
+                            AppContext.BaseDirectory,
+                            "resources",
+                            "shaders",
+                            "PostCompositePS.cso"))
                     },
                     capturedAt = DateTimeOffset.Now,
                     evidenceBounds = _options.Mode == ProbeMode.LiveGlass
@@ -892,10 +684,6 @@ internal sealed class ProbeForm : Form
         _host = null;
         _backdrop?.Close();
         _backdrop = null;
-        _appearance?.Dispose();
-        _appearance = null;
-        _legacyTheme?.DisposeFonts();
-        _legacyTheme = null;
     }
 }
 

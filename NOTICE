@@ -39,23 +39,24 @@ Copyright (c) 2026 mojingjing-git
 - 磁盘探测三档模式与精细允许列表，避免高负载场景下的采集卡顿
 
 渲染与外观
-- GPU 材质主题：Direct3D 11 + Direct2D 渲染，支持折射、厚度、高光与实时桌面背景
-- 三条渲染路线（legacy / GPU 固定背景 / GPU 实时桌面背景）与按窗口所在显示器选择适配器
-- 主题工作室：可视化的主题属性编辑与主题包导出
-- 主题市场：远程主题索引的浏览、校验与安装
-- 圆角、透明度、阴影、高质量字体渲染与横屏双行布局
+- 主面板纯 GPU 多 Pass 渲染架构：竖屏与横屏统一由 Direct3D 11 + Direct2D 1.1 + DirectComposition 渲染，内置 6 大独立着色器家族（liquid_glass / cyber_hud / vapor_synth / nixie_brass / crt_terminal / frosted_minimal）与 10 套旗舰主题
+- HDR 感知桌面捕获与双极致能效：HDR 屏经 IDXGIOutput5.DuplicateOutput1 自动色调映射，支持脏驱动空闲休眠、全屏游戏/电池自动省电与临时情景切换
+- 现代布局与微交互：支持 Bento 双列网格、300° 精密圆环仪表、卡片内悬停摘要与 90 秒内联趋势波形，横条模式具备安全内边距与超宽自动折行
+- Win11 任务栏 DirectComposition + Direct2D 1.1 无色键硬件合成（Clean / GlassPill / MiniSparkline），及 Win11 原生 DWM 暗色标题栏/圆角可缩放设置窗体
+- 渲染路线与不可用占位：按窗口所在显示器选择 DXGI 适配器，区分 GPU 固定背景 / GPU 实时桌面背景 / 不可用占位三态
+- 主题工作室与市场：由 ThemeSchemaRegistry 动态驱动 60 项开放参数与实时 GPU 预览；支持远程 GPU 主题索引的严格校验与原子安装
 
 数据与分析
 - 监控历史与趋势曲线：温度、负载、功耗、频率、FPS 等指标的历史留存与可视化
 - 规则化报警：可组合的告警规则，替代单一阈值模型
-- 情景模式：成组的配置档案，可预检后整体应用
+- 情景模式：成组的配置档案，可预检后整体应用，并支持全屏游戏临时自动切档
 - 诊断中心：事件存储、诊断包收集与诊断扩展提供程序
 
 扩展与集成
 - 插件市场：远程插件索引的浏览与安装
-- 插件以纯声明式 JSON 配方描述，不加载任何第三方程序集；网络访问受主机白名单与资源配额约束
-- Web 监控面板：主会话 + 短期票据模型，局域网暴露需显式授权
-- 命令行主题包校验工具（LiteMonitor.Cli），可接入脚本化流水线
+- 声明式插件：纯 JSON 配方描述，不加载任何第三方程序集，原生支持 bar / ring / sparkline 图形可视化；网络访问受主机白名单与资源配额约束
+- 现代 Web 监控面板：严格零 unsafe-inline CSP 外链资产架构，同步 6 大家族配色，支持三视图、60 秒实时波形与默认关闭、受 CSRF 保护的远程主题/情景控制
+- AI 友好命令行工具（LiteMonitor.Cli）：提供 Schema 导出、模板初始化、严格校验与零窗口无头 GPU 离屏出图，可接入脚本化流水线
 
 发行与安全
 - 下载产物 SHA-256 完整性校验，更新元数据签名校验
@@ -71,7 +72,7 @@ Copyright (c) 2026 mojingjing-git
    用途：读取 CPU / GPU / 内存 / 主板 / 风扇 / 温度 / 功耗等硬件传感器
    来源：https://github.com/LibreHardwareMonitor/LibreHardwareMonitor
 
-2) System.Text.Json 10.0.3
+2) System.Text.Json 10.0.16
    协议：MIT
    用途：主题 / 语言包 / 插件 / 配置的 JSON 序列化
    来源：https://github.com/dotnet/runtime
@@ -214,16 +215,16 @@ TraceReloggerLib.dll，以及原生文件 amd64/KernelTraceControl.dll、amd64/m
    引入：Microsoft.Diagnostics.Tracing.TraceEvent 4.0.0
    随包文件：System.Reflection.Metadata.dll
 
-23) System.IO.Pipelines 10.0.3
+23) System.IO.Pipelines 10.0.16
    协议：MIT License（MIT）
    来源：https://github.com/dotnet/dotnet
-   引入：System.Text.Json 10.0.3
+   引入：System.Text.Json 10.0.16
    随包文件：System.IO.Pipelines.dll
 
-24) System.Text.Encodings.Web 10.0.3
+24) System.Text.Encodings.Web 10.0.16
    协议：MIT License（MIT）
    来源：https://github.com/dotnet/dotnet
-   引入：System.Text.Json 10.0.3
+   引入：System.Text.Json 10.0.16
    随包文件：System.Text.Encodings.Web.dll
 
 25) SharpGen.Runtime 2.4.2-beta

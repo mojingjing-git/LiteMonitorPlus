@@ -1,26 +1,26 @@
-# GPU 与 legacy 运行时切换合同
+# GPU 呈现与不可用占位切换合同
 
-本文描述 LiteMonitor++ 在 GPU 路线与经典（GDI+）路线之间切换的运行时合同：切换的架构根因、状态模型、固定事件顺序、错误码表、清理责任的归属与转交、句柄代次与判别位规格、失败分级与恢复预算（故障终点为 GPU 主题不可用占位），以及与其它模块之间的一致性约束。
+本文描述 LiteMonitor++ 在 GPU 呈现路线与不可用占位（`GpuUnavailable`）之间切换的运行时合同：切换的架构根因、状态模型、固定事件顺序、错误码表、清理责任的归属与转交、句柄代次与判别位规格、失败分级与恢复预算，以及与其它模块之间的一致性约束。
 
-适用对象是在本仓库上开发、评审与排障的工程师。不在本文范围：渲染路线的三态判定语义与材质参数体系（见 `docs/architecture/rendering.md`）、实时背景帧的帧源与所有权模型、主题 JSON 的业务字段语义、界面控件的绘制细节。
+适用对象是在本仓库上开发、评审与排障的工程师。不在本文范围：渲染路线的判定语义与材质参数体系（见 `docs/architecture/rendering.md`）、实时背景帧的帧源与所有权模型、主题 JSON 的业务字段语义、界面控件的绘制细节。
 
 ---
 
 ## 1. 切换的架构根因
 
-### 1.1 GPU 呈现与 GDI 绘制不能在同一 HWND 上并存
+### 1.1 GPU 呈现与占位绘制不能在同一 HWND 上并存
 
 GPU 路线的交换链以 `SwapEffect.FlipSequential`（flip model）创建在顶层窗口的 HWND 上——`GpuSceneRenderer` 经 `CreateSwapChainForHwnd` 与 `MakeWindowAssociation` 把交换链绑定到窗口句柄，呈现通过 `Present` 提交。
 
-flip model 的语义决定了：**一个 HWND 一旦成功完成过 flip 呈现，该 HWND 就不再支持普通 GDI 绘制**。这是窗口合成方式本身的属性，不是本项目的实现选择；它也不随交换链释放而回退——销毁交换链只释放 GPU 侧资源，不改变该 HWND 已经交给 flip model 呈现这一事实。
+flip model 的语义决定了：**一个 HWND 一旦成功完成过 flip 呈现，该 HWND 就不再支持普通 GDI 绘制**。这是窗口合成方式本身的属性，也不随交换链释放而回退——销毁交换链只释放 GPU 侧资源，不改变该 HWND 已经交给 flip model 呈现这一事实。
 
-⇒ 同一个 HWND 上，"GPU 出过帧"与"GDI 能画出东西"是互斥的。退出 GPU 路线后若沿用原 HWND，GDI+ 自绘的内容不会出现在桌面上，窗口保持最后一帧 GPU 画面。
+⇒ 同一个 HWND 上，「GPU 出过帧」与「GDI 绘制占位面板」互斥。退出 GPU 呈现进入不可用占位时若沿用原 HWND，占位面板不会出现在桌面上，窗口将停留在最后一帧 GPU 画面。
 
-### 1.2 释放渲染资源不等于恢复 GDI 能力
+### 1.2 释放渲染资源不等于恢复占位绘制能力
 
-停止 GPU 呈现只做两件事：停帧泵、释放 renderer 与交换链。这两件事都不会把 HWND 交还给 GDI。
+停止 GPU 呈现只做两件事：停帧泵、释放 renderer 与交换链。这两件事都不会把 HWND 交还给普通窗口绘制。
 
-⇒ 从 GPU 回到 legacy 的动作序列中**必须包含一次窗口句柄重建**：销毁被呈现过的 HWND、创建新 HWND，让新窗口从一开始就没有 flip model 呈现历史。新旧 HWND 是两个不同的原生窗口对象；托管层的 `Form` 实例、托管状态、订阅关系与布局计算结果全部保留。
+⇒ 从 GPU 退出到不可用占位的动作序列中**必须包含一次受控窗口句柄重建**：销毁被呈现过的 HWND、创建新 HWND，让新窗口从一开始就没有 flip model 呈现历史。新旧 HWND 是两个不同的原生窗口对象；托管层的 `Form` 实例、托管状态、订阅关系与布局计算结果全部保留。
 
 ### 1.3 决策：保留 Form 对象，按需重建 HWND
 
@@ -137,7 +137,7 @@ flip model 的语义决定了：**一个 HWND 一旦成功完成过 flip 呈现�
 
 ### 3.6 触发原因 `RenderingTransitionTrigger`
 
-`UserThemeChange`、`UserGpuToggle`、`UserLiveToggle`、`UserWdaAcceptance`、`RuntimeFailure`、`HandleRecreated`、`VisibilityChanged`、`StartupGuardConservative`、`ExplicitRetry`、`DpiChanged`、`DisplayChanged`。
+`UserThemeChange`、`UserLiveToggle`、`UserWdaAcceptance`、`RuntimeFailure`、`HandleRecreated`、`VisibilityChanged`、`StartupGuardConservative`、`ExplicitRetry`、`DpiChanged`、`DisplayChanged`。
 
 ### 3.7 三个诊断字段互不覆盖
 
@@ -153,7 +153,7 @@ flip model 的语义决定了：**一个 HWND 一旦成功完成过 flip 呈现�
 
 ---
 
-## 4. GPU → legacy 的固定事件顺序
+## 4. GPU → 不可用占位的固定事件顺序
 
 ### 4.1 全局约束
 
@@ -168,26 +168,26 @@ flip model 的语义决定了：**一个 HWND 一旦成功完成过 flip 呈现�
 
 | 步 | 动作 | 失败后果 |
 | --- | --- | --- |
-| 1 计算新请求并进入保护 | 调用 `RenderingRoutePolicy.Decide` 得出期望路由；推进 `TransitionId` 与 `LastAppliedRequestVersion`；`Phase = Stopping`；记录触发原因 | 判定抛异常 ⇒ 记 `gpu_transition_decide_failed`，**保持原状态**，不进入 `Stopping`；同一 legacy 请求重复到达 ⇒ 幂等短路（不重建、不进入切换、返回相同稳定状态） |
+| 1 计算新请求并进入保护 | 调用 `RenderingRoutePolicy.Decide` 得出期望路由；推进 `TransitionId` 与 `LastAppliedRequestVersion`；`Phase = Stopping`；记录触发原因 | 判定抛异常 ⇒ 记 `gpu_transition_decide_failed`，**保持原状态**，不进入 `Stopping`；同一 `GpuUnavailable` 请求重复到达 ⇒ 幂等短路（不重建、不进入切换、返回相同稳定状态） |
 | 2 记录窗口状态并停呈现调度 | 快照窗口状态；停呈现调度（停帧泵、停 live 捕获）；本代次的呈现历史写回状态 | 快照失败 ⇒ 记 `gpu_transition_window_state_snapshot_failed`，`Phase = Failed`，**不重建** |
 | 3 停止捕获、释放资源、转交清理 | 停止呈现宿主：释放 renderer 与交换链；若 affinity 恢复失败 ⇒ 生成 `WindowCapturePolicyCleanup` 并移交账本；宿主引用无条件置空 | 恢复失败 ⇒ 记 `gpu_capture_policy_restore_failed`（清理根因），生成清理责任并移交；**不阻塞**新代次取得所有权 |
-| 4 受控 HWND 重建 | 仅当呈现历史要求重建时执行：进入 `Phase = RecreatingHandle`；置位判别位；调用 `MainForm.TryRecreateHandleForTransition` 直接调用 `RecreateHandle()` | 重建失败 ⇒ 记 `gpu_presentation_handle_recreate_failed`，`Phase = Failed`，保留可控重试入口；**禁止**在未恢复的情况下宣称"已恢复"；**必须**清除判别位计数 |
-| 5 原生生命周期与代次推进 | 由 `HandleCreated` 处理器完成：推进句柄代次（唯一递增点）、消费判别位、通知 live 捕获链与 GPU 链、刷新置顶与窗口轮廓 | 代次推进失败 ⇒ 记 `gpu_transition_generation_advance_failed`；构造期首次创建（判别位未命中）**不得**拉起 GPU |
-| 6 恢复大小、DPI 与布局 | 按当前显示器工作区重新夹紧窗口位置；尺寸保留重建后的当前值；清除画笔缓存、标脏布局；GPU 主题落不可用占位呈现（不派生经典外观） | 失败 ⇒ 记 `gpu_transition_layout_restore_failed`，`Phase = Failed`，保留窗口状态快照供重试 |
+| 4 受控 HWND 重建 | 仅当呈现历史要求重建时执行：进入 `Phase = RecreatingHandle`；置位判别位；调用 `MainForm.TryRecreateHandleForTransition` 直接调用 `RecreateHandle()` | 重建失败 ⇒ 记 `gpu_presentation_handle_recreate_failed`，`Phase = Failed`，保留可控重试入口；**禁止**在未恢复的情况下宣称「已恢复」；**必须**清除判别位计数 |
+| 5 原生生命周期与代次推进 | 由 `HandleCreated` 处理器完成：推进句柄代次（唯一递增点）、消费判别位、通知 GPU 链、刷新置顶与窗口轮廓 | 代次推进失败 ⇒ 记 `gpu_transition_generation_advance_failed`；构造期首次创建（判别位未命中）**不得**拉起 GPU |
+| 6 恢复大小、DPI 与布局 | 按当前显示器工作区重新夹紧窗口位置；尺寸保留重建后的当前值；进入不可用占位呈现并发布中性 Web 配色 | 失败 ⇒ 记 `gpu_transition_layout_restore_failed`，`Phase = Failed`，保留窗口状态快照供重试 |
 | 7 恢复透明度、穿透、置顶、可见性 | 刷新置顶（强制重插）；仅在确实分层时写回 `Opacity`；按配置写回穿透；隐藏窗口保持隐藏 | 失败 ⇒ 记 `gpu_transition_window_state_restore_failed`，`Phase = Failed` |
-| 8 一次有效重绘与窗口轮廓 | 重放窗口轮廓；显式 `Invalidate` + `Update` 触发一次有效重绘，不依赖普通采样刷新周期 | 可见窗口未拿到首帧证据 ⇒ 记 `gpu_transition_legacy_first_frame_timeout`，`Phase = Failed`；隐藏窗口 ⇒ `PendingFirstFrame = true` 且 `FirstFrameOutcome = NotAttempted` |
-| 9 发布完成状态 | `Phase = Stable`；`EffectiveRoute = Legacy`；`ExpectedRoute` 保持用户选择；按配置恢复实时玻璃服务 | 无失败态；**禁止**在未拿到 legacy 首帧证据时宣称"已成功恢复" |
+| 8 一次有效重绘与窗口轮廓 | 重放窗口轮廓；显式 `Invalidate` + `Update` 触发一次有效重绘，不依赖普通采样刷新周期 | 可见窗口未拿到占位首帧证据 ⇒ 记 `gpu_transition_placeholder_first_frame_timeout`，`Phase = Failed`；隐藏窗口 ⇒ `PendingFirstFrame = true` 且 `FirstFrameOutcome = NotAttempted` |
+| 9 发布完成状态 | `Phase = Stable`；`EffectiveRoute = GpuUnavailable`；`ExpectedRoute` 保持用户选择 | 无失败态；**禁止**在未拿到占位首帧证据时宣称「已成功恢复」 |
 
-### 4.3 多条路径共用同一条转换入口
+### 4.3 路由判定不可用与运行故障共用同一转换入口
 
-"用户主动切回经典主题"与"GPU 主题落不可用占位"（判定产出 `GpuUnavailable` 或运行故障后落占位）共用步骤 2–9 的实现，差别只有两点：
+「路由判定产出 `GpuUnavailable`（例如安全模式或主题配置非法）」与「运行期 GPU 故障后落占位」共用步骤 2–9 的 `RunGpuToUnavailableTransition` 实现，差别仅在步骤 1：
 
-- 步骤 1 的来源不同：前者由 `RenderingRoutePolicy.Decide` 得到经典路线；占位路径由判定产出 `GpuUnavailable`（或运行故障后把有效路由落到非 GPU 呈现），**期望路由保持用户选择不变**，面板最终显示占位而非经典渲染。
-- 占位路径必须**保留失败原因**：呈现根因写入 `FailureCode` 或占位原因码透出到占位画面，不得退化成普通的切换原因码。
+- 判定不可用由 `RenderingRoutePolicy.Decide` 产生 `GpuUnavailable` 及其原因码；运行故障路径保持 `ExpectedRoute` 不变，将有效路由落至 `GpuUnavailable`。
+- 故障路径必须**保留失败原因**：呈现根因写入 `FailureCode` 并透出到占位画面与诊断状态行。
 
 ### 4.4 重建跳过路径
 
-呈现历史为 `Unbound` 时跳过步骤 4 与步骤 5，直接进入步骤 6。此时窗口句柄没有 flip model 历史，GDI+ 路线可以直接在原 HWND 上恢复。
+呈现历史为 `Unbound` 时跳过步骤 4 与步骤 5，直接进入步骤 6。此时窗口句柄没有 flip model 历史，占位绘制可以直接在原 HWND 上完成。
 
 ---
 
@@ -204,7 +204,7 @@ flip model 的语义决定了：**一个 HWND 一旦成功完成过 flip 呈现�
 | `gpu_transition_generation_advance_failed` | 句柄代次推进失败 | `FailureCode` |
 | `gpu_transition_layout_restore_failed` | 布局与 DPI 恢复失败 | `FailureCode` |
 | `gpu_transition_window_state_restore_failed` | 透明度 / 穿透 / 置顶 / 可见性恢复失败 | `FailureCode` |
-| `gpu_transition_legacy_first_frame_timeout` | 可见窗口未拿到 legacy 首帧证据 | `FailureCode` |
+| `gpu_transition_placeholder_first_frame_timeout` | 可见窗口未拿到不可用占位首帧证据 | `FailureCode` |
 | `gpu_presentation_handle_recreate_failed` | 受控 HWND 重建失败 | `FailureCode` |
 | `gpu_presentation_handle_recreate_not_observed` | 判别位超时未被消费 | `CleanupWarningCode` |
 | `gpu_presentation_handle_recreate_stale_flag` | 判别位残留被清理 | `CleanupWarningCode` |
@@ -275,12 +275,11 @@ flip model 的语义决定了：**一个 HWND 一旦成功完成过 flip 呈现�
 
 | 错误码 | 含义 |
 | --- | --- |
-| `gpu_effects_opt_in_required` | 用户未开启 GPU 材质渲染开关；GPU 主题落不可用占位 |
 | `wda_capture_policy_not_accepted` | 用户未接受窗口捕获排除政策 |
 | `diagnostic_window_is_layered` | 窗口处于分层状态（诊断条目，不改变路线） |
-| `safe_mode` | 安全模式下 GPU 主题落不可用占位 |
-| `rendering_configuration_invalid` | 主题渲染配置校验失败；GPU 主题落不可用占位 |
-| `rendering_configuration_absent` | 主题没有渲染配置段 |
+| `safe_mode` | 安全模式下主面板落不可用占位 |
+| `rendering_configuration_invalid` | 主题渲染配置校验失败；主面板落不可用占位 |
+| `rendering_configuration_absent` | 主题缺少渲染配置段；主面板落不可用占位 |
 
 ---
 
@@ -369,8 +368,8 @@ UI 生命周期所有者（UIController / 协调器）
 | 初值 | `Current` 初始为 1 |
 | 唯一递增点 | `Advance()` |
 | 唯一驱动者 | `MainForm` 的 `HandleCreated` 处理器第一行 |
-| 递增顺序 | 代次推进必须**先于**通知 live 捕获链与 GPU 链，保证两条链读到同一个新代次 |
-| 只读消费方 | 协调器、呈现宿主、清理账本、live 捕获链都只读消费该实例，不得各自维护计数器 |
+| 递增顺序 | 代次推进必须**先于**通知 GPU 呈现链与清理账本，保证各组件读到同一个新代次 |
+| 只读消费方 | 协调器、呈现宿主、清理账本都只读消费该实例，不得各自维护计数器 |
 
 两份实例会让 GPU 清理链与实时捕获链读到不同的代次，跨代次丢弃判据恰好会在它要防的场景里失效。
 
@@ -433,7 +432,7 @@ UI 生命周期所有者（UIController / 协调器）
 
 1. 推进句柄代次（唯一递增点）；
 2. 尝试消费判别位，得到 `controlled`；
-3. `controlled == false`（构造期首次创建或非受控创建）⇒ **禁止**拉起 GPU 呈现；置顶刷新、窗口轮廓重放、live 捕获链通知照旧执行；
+3. `controlled == false`（构造期首次创建或非受控创建）⇒ **禁止**拉起 GPU 呈现；置顶刷新与窗口轮廓重放照旧执行；
 4. `controlled == true`（受控重建后创建）⇒ 允许进入 GPU 重建路径，但仍受启动条件约束。
 
 拉起 GPU 呈现必须**同时**满足：
@@ -497,8 +496,8 @@ UI 生命周期所有者（UIController / 协调器）
 | 路线判定的消费口径不变 | 期望路由的消费点保持"判定结果或当前期望路由为 GPU"的既有口径；有效路由只用于状态展示与诊断 |
 | 诊断字段不混写 | 呈现根因、清理根因、清理告警三个字段互不覆盖 |
 | 非致命问题不进主题校验错误列表 | 分层窗口诊断、清理告警都只进诊断通道 |
-| 单一捕获所有者 | 同一时刻只允许一个捕获所有者：GPU 路线退出时先停 GPU 宿主，再恢复经典路线的背景捕获 |
-| 单一窗口轮廓写入者 | 窗口轮廓（DWM 角偏好与 Region）由窗口外观控制器唯一写入；切换流程只负责在正确的时机调用它 |
+| 单一捕获所有者 | 同一时刻只允许一个捕获所有者：同代次存在未完成 WDA 清理责任时拒绝叠加新的捕获排除所有者 |
+| 单一窗口轮廓写入者 | 窗口轮廓（DWM 角偏好与按 5 条 GPU 着色分支计算的 Region）由 `WindowAppearanceController` 唯一写入；切换流程在合适的时机触发它 |
 | 托管业务对象不随句柄重建重建 | 采样、插件、托盘、历史等托管对象与 HWND 生命周期解耦 |
 | 主题对象不被切换流程写盘 | 路线切换与占位呈现绝不修改主题对象、当前主题的共享实例或任何写盘路径 |
 | 渲染层不依赖 UI 层 | `src/Rendering` 不得引用 `src/UI`；状态与判据类型保持纯 CLR |

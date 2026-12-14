@@ -17,7 +17,7 @@ namespace LiteMonitor.Tests
         private const string ThemeName = "SaveOrchestration";
         private const string ThemeJson = """
         {
-          "version": 3,
+          "version": 5,
           "name": "SaveOrchestration",
           "color": {
             "background": "#18212B",
@@ -30,6 +30,15 @@ namespace LiteMonitor.Tests
           "layout": {
             "rowHeight": 40,
             "padding": 12
+          },
+          "rendering": {
+            "version": 1,
+            "backend": "gpu",
+            "material": "cyber_punk",
+            "parameters": {
+              "liveBackground": false,
+              "primaryCut": 14
+            }
           }
         }
         """;
@@ -162,7 +171,7 @@ namespace LiteMonitor.Tests
         {
             RunSta(() =>
             {
-                var cfg = new Settings { Skin = "original-theme", GpuThemeEffectsEnabled = false };
+                var cfg = new Settings { Skin = "original-theme" };
                 Assert.True(cfg.TrySave());
 
                 int saveCalls = 0;
@@ -217,7 +226,7 @@ namespace LiteMonitor.Tests
         {
             RunSta(() =>
             {
-                var cfg = new Settings { Skin = "original-theme", GpuThemeEffectsEnabled = false };
+                var cfg = new Settings { Skin = "original-theme" };
                 Assert.True(cfg.TrySave());
 
                 var gateway = new ThemeStudioLauncher.AppActionsThemeApplyGateway(
@@ -266,7 +275,7 @@ namespace LiteMonitor.Tests
         {
             RunSta(() =>
             {
-                var cfg = new Settings { Skin = "original-theme", GpuThemeEffectsEnabled = false };
+                var cfg = new Settings { Skin = "original-theme" };
                 Assert.True(cfg.TrySave());
 
                 int runtimeCalls = 0;

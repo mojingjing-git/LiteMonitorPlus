@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.IO;
 using System.Text;
@@ -53,6 +54,81 @@ public static class IpcCodec
 
     public static IpcEnvelope DecodeJson(ReadOnlySpan<byte> json)
     {
+        try
+        {
+            var reader = new Utf8JsonReader(json, isFinalBlock: true, state: default);
+            if (!reader.Read())
+                throw new IpcProtocolException("非法 JSON：空内容");
+            if (reader.TokenType == JsonTokenType.Null)
+                throw new IpcProtocolException("信封缺少 Header");
+            if (reader.TokenType != JsonTokenType.StartObject)
+                throw new IpcProtocolException("非法 JSON：信封不是对象");
+
+            IpcHeader? header = null;
+            object? payload = null;
+
+            while (reader.Read())
+            {
+                if (reader.TokenType == JsonTokenType.EndObject)
+                {
+                    if (reader.Read())
+                        throw new IpcProtocolException("非法 JSON：存在尾随内容");
+                    return ValidateEnvelope(header, payload);
+                }
+
+                if (reader.TokenType != JsonTokenType.PropertyName)
+                    throw new IpcProtocolException("非法 JSON：期待属性名");
+
+                if (reader.ValueTextEquals("Header"u8))
+                {
+                    if (!reader.Read())
+                        throw new IpcProtocolException("非法 JSON：Header 截断");
+                    header = reader.TokenType == JsonTokenType.Null
+                        ? null
+                        : JsonSerializer.Deserialize<IpcHeader>(ref reader, Options);
+                }
+                else if (reader.ValueTextEquals("Payload"u8))
+                {
+                    if (!reader.Read())
+                        throw new IpcProtocolException("非法 JSON：Payload 截断");
+
+                    if (reader.TokenType == JsonTokenType.Null)
+                    {
+                        payload = null;
+                    }
+                    else if (header is null)
+                    {
+                        // "Payload" 先于 "Header" 出现时回退两段反序列化，保证属性乱序兼容。
+                        return DecodeJsonFallback(json);
+                    }
+                    else
+                    {
+                        ValidateHeader(header);
+                        payload = DeserializePayloadForHeader(ref reader, header);
+                    }
+                }
+                else
+                {
+                    if (!reader.Read())
+                        throw new IpcProtocolException("非法 JSON：属性截断");
+                    reader.Skip();
+                }
+            }
+
+            throw new IpcProtocolException("非法 JSON：信封未闭合");
+        }
+        catch (IpcProtocolException)
+        {
+            throw;
+        }
+        catch (JsonException ex)
+        {
+            throw new IpcProtocolException($"非法 JSON：{ex.Message}");
+        }
+    }
+
+    private static IpcEnvelope DecodeJsonFallback(ReadOnlySpan<byte> json)
+    {
         IpcEnvelope? envelope;
         try
         {
@@ -64,20 +140,47 @@ public static class IpcCodec
         }
         if (envelope?.Header is null)
             throw new IpcProtocolException("信封缺少 Header");
-        IpcHeader h = envelope.Header;
+        ValidateHeader(envelope.Header);
+        return envelope;
+    }
+
+    private static IpcEnvelope ValidateEnvelope(IpcHeader? header, object? payload)
+    {
+        if (header is null)
+            throw new IpcProtocolException("信封缺少 Header");
+        ValidateHeader(header);
+        return new IpcEnvelope(header, payload);
+    }
+
+    private static void ValidateHeader(IpcHeader h)
+    {
         if (string.IsNullOrEmpty(h.Type) || !IpcProtocol.KnownTypes.Contains(h.Type))
             throw new IpcProtocolException($"未知消息类型：{h.Type ?? "(null)"}");
         if (string.IsNullOrEmpty(h.SessionId))
             throw new IpcProtocolException("信封缺少 SessionId");
-        // 主版本裁决在端点握手层（hello → welcome(Accepted=false, reason) 后断连，可给出
-        // "组件版本不匹配"提示）；结构合法但版本不符的帧由端点按协议违规处理。
-        return envelope;
     }
 
-    public static T DeserializePayload<T>(IpcEnvelope envelope) =>
-        envelope.Payload is JsonElement element
-            ? element.Deserialize<T>(Options) ?? throw new IpcProtocolException("载荷反序列化为 null")
-            : throw new IpcProtocolException("载荷不是 JSON 对象（本端构造的信封不含 JsonElement）");
+    private static object? DeserializePayloadForHeader(ref Utf8JsonReader reader, IpcHeader header) => header.Type switch
+    {
+        IpcProtocol.TypeSnapshot => JsonSerializer.Deserialize<IpcSnapshotMessage>(ref reader, Options),
+        IpcProtocol.TypeHeartbeat => JsonSerializer.Deserialize<IpcHeartbeatMessage>(ref reader, Options),
+        IpcProtocol.TypeCommand => JsonSerializer.Deserialize<IpcCommandMessage>(ref reader, Options),
+        IpcProtocol.TypeResponse => JsonSerializer.Deserialize<IpcResponseMessage>(ref reader, Options),
+        IpcProtocol.TypeWelcome => JsonSerializer.Deserialize<IpcWelcomeMessage>(ref reader, Options),
+        IpcProtocol.TypeGoodbye => JsonSerializer.Deserialize<IpcGoodbyeMessage>(ref reader, Options),
+        IpcProtocol.TypeHello when header.Major == IpcProtocol.MajorVersion =>
+            JsonSerializer.Deserialize<IpcHelloMessage>(ref reader, Options),
+        _ => JsonSerializer.Deserialize<JsonElement>(ref reader, Options),
+    };
+
+    public static T DeserializePayload<T>(IpcEnvelope envelope)
+    {
+        if (envelope.Payload is T typed)
+            return typed;
+        if (envelope.Payload is JsonElement element)
+            return element.Deserialize<T>(Options) ?? throw new IpcProtocolException("载荷反序列化为 null");
+        throw new IpcProtocolException("载荷不是 JSON 对象（本端构造的信封不含 JsonElement）");
+    }
 
     /// <summary>把具体 DTO 序列化为命令参数 JSON（IpcCommandMessage.ArgumentJson）。</summary>
     public static string SerializeArgument<T>(T argument) => JsonSerializer.Serialize(argument, Options);
@@ -91,7 +194,6 @@ public sealed class IpcFrameReader
 {
     private readonly Stream _stream;
     private readonly byte[] _lengthBuffer = new byte[IpcProtocol.LengthPrefixBytes];
-    private byte[]? _payloadBuffer;
 
     public IpcFrameReader(Stream stream) => _stream = stream ?? throw new ArgumentNullException(nameof(stream));
 
@@ -105,11 +207,18 @@ public sealed class IpcFrameReader
         if (length <= 0 || length > IpcProtocol.MaxMessageBytes)
             throw new IpcProtocolException($"非法帧长 {length}（上限 {IpcProtocol.MaxMessageBytes}）");
 
-        _payloadBuffer ??= new byte[IpcProtocol.MaxMessageBytes];
-        // 只在长度校验通过后分配/复用缓冲（Plan A §5.1：接收长度先校验再分配内存）。
-        if (!await ReadExactAsync(new Memory<byte>(_payloadBuffer, 0, length), cancellationToken).ConfigureAwait(false))
-            return null;
-        return IpcCodec.DecodeJson(new ReadOnlySpan<byte>(_payloadBuffer, 0, length));
+        // 只在长度校验通过后按需从共享池借用缓冲，用完归还，避免每个实例常驻 1 MiB。
+        byte[] payloadBuffer = ArrayPool<byte>.Shared.Rent(length);
+        try
+        {
+            if (!await ReadExactAsync(new Memory<byte>(payloadBuffer, 0, length), cancellationToken).ConfigureAwait(false))
+                return null;
+            return IpcCodec.DecodeJson(new ReadOnlySpan<byte>(payloadBuffer, 0, length));
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(payloadBuffer);
+        }
     }
 
     private async Task<bool> ReadExactAsync(Memory<byte> target, CancellationToken cancellationToken)

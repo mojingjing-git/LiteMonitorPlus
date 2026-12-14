@@ -117,7 +117,7 @@ namespace LiteMonitor.src.Core.Scenarios
             "WebServerEnabled", "WebServerPort", "WebServerPassword", "WebServerAllowedHosts",
             "PluginInstances", "AutoStart", "AutoCheckUpdate", "DiskProbeMode",
             "ControllerProbeMode", "UseWinPerCounters", "IgnoreSmbTraffic",
-            "GpuThemeEffectsEnabled", "GpuLiveBackgroundEnabled", "GpuWdaCapturePolicyAccepted",
+            "GpuLiveBackgroundEnabled", "GpuWdaCapturePolicyAccepted",
             "HideTrayIcon", "Language", "SettingThemeMode", "AlertRules", "AlertMuteAll"
         };
 

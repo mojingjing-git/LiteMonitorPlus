@@ -12,7 +12,7 @@
 
 ### 1.1 主题文件是什么
 
-主题文件是一个 UTF-8 编码的 JSON 文档，扩展名 `.json`，描述一份外观定义：面板几何、字体、颜色、阈值、背景，以及可选的 GPU 材质参数。
+主题文件是一个 UTF-8 编码的 JSON 文档，扩展名 `.json`，描述一份 GPU 外观定义：面板几何、字体、颜色、阈值、可选背景配置，以及必填的 GPU `rendering` 渲染段。
 
 一个主题文件只描述一份外观，不含任何机器相关的运行时数据（窗口句柄、缓存、渲染状态）。运行时产生的对象（例如已创建的字体）不写回文件。
 
@@ -32,7 +32,7 @@
 
 ⇒ 因此**不存在独立的"用户目录"或"市场安装目录"**，三类主题共享同一个平铺命名空间，同一目录下文件名互不相同即视为不同主题。
 
-主题目录不存在时由 `ThemeManager` 创建。目录内只有扩展名为 `.json` 的文件会被枚举为可用主题；文件名去掉 `.json` 后的部分就是主题名（例如 `RefinedDark.json` 的主题名为 `RefinedDark`）。临时文件采用 `.litemonitor-tmp` 后缀，天然不会被 `*.json` 匹配。
+主题目录不存在时由 `ThemeManager` 创建。目录内只有扩展名为 `.json` 且声明合法 GPU `rendering` 段的文件会被枚举为可用主题；文件名去掉 `.json` 后的部分就是主题名（例如 `LiquidGlass_GPU.json` 的主题名为 `LiquidGlass_GPU`）。临时文件采用 `.litemonitor-tmp` 后缀，天然不会被 `*.json` 匹配。
 
 主题工作室的草稿恢复目录 `%LocalAppData%\LiteMonitor++\theme-studio\drafts` 只保存未提交的编辑草稿，**不是主题来源**，加载器不读取它。
 
@@ -59,8 +59,7 @@
 
 - **所有已知键名大小写不敏感**：`Background`、`background`、`BACKGROUND` 等价。
 - 未知键**必须被保留**并原样往返：顶层以及 `layout` / `font` / `color` / `thresholds` / `backdrop` / `rendering` 各层都支持扩展数据，未知键在读取、保存、导出后依然存在。
-- 该保留规则只有一个显式例外：经典主题携带的存量 `rendering` 块在保存时被整段剥离，块内的未知键随之一并删除（见 4.6）。除此之外，任何路径都不得删除扩展键。
-- 当未知键与已知属性同名（忽略大小写）时，**已知属性获胜**：扩展数据中的同名键在解析后被剔除，避免出现"同一个键有两个值"的歧义。
+- 当未知键与已知属性同名（忽略大小写）时，**已知属性获胜**：扩展数据中的同名键在解析后被剔除，避免出现「同一个键有两个值」的歧义。
 
 ### 2.3 顶层结构
 
@@ -68,24 +67,50 @@
 
 ```jsonc
 {
-  "version": 3,
-  "name": "Refined Dark",
-  "layout":   { "rowHeight": 40, "padding": 12, "cornerRadius": 12, "frameStyle": 2, "frameWidth": 1 },
-  "font":     { "family": "Microsoft YaHei UI", "valueFamily": "Consolas", "title": 11.5, "bold": true },
-  "thresholds": { "load": { "warn": 65, "crit": 85 }, "temp": { "warn": 50, "crit": 70 } },
-  "color":    { "background": "#202225", "textTitle": "#FFFFFF", "valueSafe": "#66FF99" },
-  "backdrop": { "mode": "gradient", "opacity": 0.75, "gradientStart": "#202225", "gradientEnd": "#2B2D31" },
+  "version": 5,
+  "name": "Liquid Glass GPU",
+  "layout":   { "width": 268, "rowHeight": 38, "padding": 12, "cornerRadius": 26, "groupRadius": 16, "barStyle": 1 },
+  "font":     { "family": "Segoe UI Variable", "valueFamily": "Segoe UI Variable", "title": 12.0, "bold": true },
+  "color":    { "background": "#0B1322", "groupBackground": "rgba(14,24,42,0.38)", "border": "#DCF2FF", "textTitle": "#FFFFFF", "valueSafe": "#5CF5CE" },
   "rendering": {
     "version": 1,
     "backend": "gpu",
+    "family": "liquid_glass",
     "material": "liquid_glass",
-    "parameters": { "cornerRadius": 26, "surfaceOpacity": 0.055, "glassStyle": "standard", "liveBackground": false },
-    "motion": { "motionEnabled": true, "targetFps": 30 }
+    "parameters": {
+      "backdropMode": "wallpaper",
+      "headerPlacement": "inside",
+      "cornerRadius": 26,
+      "thickness": 4.0,
+      "ior": 1.51,
+      "refraction": 3.6,
+      "dispersion": 0.90,
+      "blurRadius": 11,
+      "vibrancy": 1.48,
+      "adaptiveContrast": 0.95,
+      "sparklineEnabled": true,
+      "sparklineStyle": "area"
+    },
+    "motion": { "motionEnabled": false, "targetFps": 60 }
   }
 }
 ```
 
-一个主题要么是**经典主题**，要么是 **GPU 主题**，二者由 `rendering` 块的 `backend` 声明唯一区分（判定与互斥规则见 4.6）。应用内主题列表（设置页、托盘菜单、主题工作室）按渲染路线分组：**GPU 主题在前，经典主题在后**；组内按主题名排序，避免两种路线交错。
+主面板仅支持 GPU 主题，所有主题均须声明 `rendering.backend = "gpu"` 且通过 `ThemeSchemaRegistry` / `ThemeRenderingConfig.Validate()` 校验（准入规则见 4.6）。内置主题目录随包提供 10 套覆盖 6 大着色器家族的旗舰主题，默认出厂主题为 `LiquidGlass_GPU`（支持实时底层窗口穿透与明暗自适应）。
+
+### 2.4 开放 Schema 注册表与 AI 主题 CLI
+
+`ThemeSchemaRegistry` 是所有 GPU 着色器家族、开放参数元数据、取值区间与默认模板的单一真源，由运行时渲染器、主题工作室与 `LiteMonitor.Cli` 共同消费：
+
+- **6 大着色器家族（`rendering.family`）**：`liquid_glass`（液态玻璃）、`cyber_hud`（赛博装甲 HUD）、`vapor_synth`（蒸汽波合成器）、`nixie_brass`（辉光管黄铜仪表）、`crt_terminal`（复古 CRT 磷光终端）、`frosted_minimal`（极致性能极简雾面）。
+- **4 种背景源模式（`rendering.parameters.backdropMode`）**：`none`（纯不透明/极致性能，零背景 Pass）、`procedural`（程序化极光/渐变）、`wallpaper`（多显示器壁纸光学透镜，零 WDA 桌面捕获）、`live`（实时桌面穿透，需接受 WDA 捕获策略，拒绝时优雅回退至 `wallpaper`）。
+- **CLI 命令集（`LiteMonitor.Cli`）**：
+  - `theme-schema [--family=<id>]`：导出完整机器可读 JSON Schema（家族列表、参数类型/区间/分层与枚举）。
+  - `theme-init --family=<id> --out=<file> [--name=<title>] [--backdrop=<mode>]`：按指定家族生成零废弃字段的标准主题脚手架。
+  - `theme-validate --path=<file> [--route=gpu] [--material=auto|<id>]`：执行与客户端及市场一致的严格校验。
+  - `theme-inspect --path=<file>`：返回主题所属家族、背景模式、激活 Pass 链路与性能档位摘要。
+  - `theme-list [--dir=<themesDir>]`：枚举目录内所有主题及其有效性与家族归属。
+  - `theme-render --path=<file> --out=<png> [--mode=vertical|horizontal] [--backdrop=vibrant|light|dark|wallpaper|procedural|transparent] [--dpi=96|120|144]`：经无头 GPU 宿主 `ThemeRenderHost` 执行真实 D3D11/D2D 离屏渲染并输出 PNG 与 Pass/耗时/资源遥测 JSON。
 
 ---
 
@@ -211,17 +236,17 @@
 
 ---
 
-## 4. `rendering`：GPU 材质扩展段
+## 4. `rendering`：GPU 渲染必填段
 
-`rendering` 段声明渲染后端与材质，它同时是主题类型的判据：段存在且 `backend == "gpu"` 是 GPU 主题，其余情形是经典主题（走 GDI+ 渲染路径）。类型互斥规则见 4.6。
+`rendering` 段声明 GPU 渲染后端与材质，是所有主题文件的必填段。缺失 `rendering` 段或 `backend != "gpu"` 的文件将被加载器、主题工作室与主题市场校验器拒绝（准入规则见 4.6）。
 
 ### 4.1 结构与字段
 
 | 字段 | 类型 | 缺省 | 取值 | 语义 |
 | --- | --- | --- | --- | --- |
 | `version` | number | `1` | 必须为 `1` | 渲染配置版本。 |
-| `backend` | string | `"legacy"` | `gpu` / `legacy` | 渲染后端。GPU 主题必须显式写 `"gpu"`。 |
-| `material` | string | `"legacy"` | `liquid_glass` / `cyber_punk` / `legacy` | 材质。 |
+| `backend` | string | `"gpu"` | 必须为 `"gpu"` | 渲染后端，只接受 `"gpu"`。 |
+| `material` | string | `"liquid_glass"` | `liquid_glass` / `cyber_punk` | GPU 材质类型。 |
 | `parameters` | object | 空对象 | 键值见 4.3 | 材质参数。 |
 | `motion` | object | 见 4.5 | 键值见 4.5 | 动效参数。 |
 
@@ -229,15 +254,13 @@
 
 ### 4.2 致命校验规则
 
-下列规则不满足时，`rendering` 段被判定为无效（校验错误列表非空）。无效段不会让主题文件失效，但会决定它的渲染归宿：GPU 主题的 `rendering` 段无效 ⇒ 面板显示不可用占位（原因码 `rendering_configuration_invalid`）；声明 `backend = "legacy"` 的存量段无效 ⇒ 按经典路线渲染并携带同一诊断（见 4.8）：
+下列规则不满足时，`rendering` 段被判定为无效（校验错误列表非空），主题加载器与市场校验器拒绝该文件；若在运行期遇到非法渲染配置，路线判定将其导向 `GpuUnavailable` 占位（原因码 `rendering_configuration_invalid`）：
 
 | 规则 | 错误文案 |
 | --- | --- |
 | `version` 必须为 `1` | `rendering.version must be 1.` |
-| `backend` ∈ {`gpu`,`legacy`} | `rendering.backend must be gpu or legacy.` |
-| `material` ∈ {`liquid_glass`,`cyber_punk`,`legacy`} | `rendering.material is not supported.` |
-| `backend = legacy` ⇒ `material` 必须为 `legacy` | `rendering.backend=legacy requires rendering.material=legacy.` |
-| `backend = gpu` ⇒ `material` 不得为 `legacy` | `rendering.backend=gpu requires a GPU material.` |
+| `backend` 必须为 `gpu` | `rendering.backend must be gpu.` |
+| `material` ∈ {`liquid_glass`,`cyber_punk`} | `rendering.material must be liquid_glass or cyber_punk.` |
 | `material = liquid_glass` ⇒ `parameters.liveBackground` 必须是**已存在的布尔值** | `liquid_glass requires parameters.liveBackground.` |
 | `material = cyber_punk` ⇒ `parameters.liveBackground` 不得为 `true` | `cyber_punk must not request desktop capture.` |
 | `parameters.visualPreset` 存在时必须是字符串 | `rendering.parameters.visualPreset must be a string.` |
@@ -251,66 +274,28 @@
 
 数值参数与动效参数的越界规则见 4.3 与 4.5。
 
-### 4.3 `parameters`：材质参数
+### 4.3 `family`、`parameters` 与开放光学配置
 
-参数**仅在被显式写出时才校验**；缺失即表示采用材质缺省值。写出的数值必须是有限数且落在取值域内，否则报参数错误（文案形如 `rendering.parameters.X must be a finite number in [min, max].`）。
+`rendering.family` 声明主题所属着色器家族（`liquid_glass` / `cyber_hud` / `vapor_synth` / `nixie_brass` / `crt_terminal` / `frosted_minimal`）；未显式写出时按 `rendering.material` 与 `visualPreset` 兼容推导。全部 60 项开放参数的精确名称、类型、默认值、基础/高级分层与取值域以 `ThemeSchemaRegistry` 为唯一真源（可通过 `LiteMonitor.Cli theme-schema` 实时导出）。
 
-下表同时给出各材质的缺省值。`floatingtoolbar` 列是 `glassStyle = floatingtoolbar` 时的缺省值；"跟随"表示缺省值等于同组的 `surfaceOpacity`；"—"表示该参数对相应材质不适用。
+常用核心参数分组如下：
 
-| 参数 | 类型 | 取值域 | liquid_glass | floatingtoolbar | cyber_punk |
-| --- | --- | --- | --- | --- | --- |
-| `liveBackground` | bool | 必须存在（`liquid_glass`）；`cyber_punk` 禁止为 `true` | — | — | — |
-| `cornerRadius` | number | `0`–`64` | `26` | `30` | — |
-| `thickness` | number | `0`–`8` | `1` | `8` | — |
-| `refraction` | number | `0`–`8` | `1.6` | `8` | — |
-| `blurRadius` | number | `0`–`32` | `8` | `8` | — |
-| `clearCenterRatio` | number | `0`–`1` | `0` | `0` | — |
-| `surfaceOpacity` | number | `0`–`1` | `0.055` | `0.055` | `1` |
-| `highlight` | number | `0`–`1` | `1` | `0.72` | `1` |
-| `counterHighlight` | number | `0`–`1` | `1` | `1` | `1` |
-| `shadow` | number | `0`–`1` | `0.34` | `0.115` | `0.34` |
-| `shadowRadius` | number | `0`–`64` | `0` | `30` | — |
-| `fogStrength` | number | `0`–`1` | `0.42` | `0.16` | — |
-| `tintStrength` | number | `0`–`1` | 跟随 `surfaceOpacity` | `0.038` | — |
-| `glassStyle` | string | `standard` / `floatingtoolbar` | `standard` | — | — |
-| `primaryCut` | number | `0`–`64` | `0` | `0` | `14` |
-| `secondaryCut` | number | `0`–`32` | `0` | `0` | `9` |
-| `outlineWidth` | number | `0`–`8` | `0` | `0` | `1` |
-| `glow` | number | `0`–`100` | `0` | `0` | `12` |
-| `ambientRatio` | number | `0`–`1` | `0` | `0` | `0.12` |
-| `panelOpacity` | number | `0`–`1` | `1` | `1` | `0.965` |
-| `barShape` | string | `round` / `square` / `chamfer` | `round` | `round` | `round` |
-| `barHighlight` | number | `0`–`1` | `0` | `0` | `0` |
-| `barSegments` | integer | `0`–`64` | `0` | `0` | `0` |
-| `barSegmentGap` | number | `0`–`4` | `0` | `0` | `0` |
-| `barGlow` | number | `0`–`100` | `0` | `0` | `0` |
-| `barHeightScale` | number | `0.75`–`1.35` | `1` | `1` | `1` |
+| 分组 | 代表参数 | 语义说明 |
+| --- | --- | --- |
+| 背景与布局 | `backdropMode`、`headerPlacement`、`surfaceMargin`、`cornerRadius`、`cardRadius`、`squircleExponent`、`glassStyle` | 控制背景源（`none`/`procedural`/`wallpaper`/`live`）、组标题位置（`inside`/`outside`）、DirectComposition 外阴影留白及几何圆角 |
+| 玻璃光学 | `thickness`、`ior`、`refraction`、`dispersion`、`blurRadius`、`fogStrength`、`clearCenterRatio`、`vibrancy`、`surfaceOpacity`、`tintStrength`、`adaptiveContrast`、`causticStrength` | 驱动 3D 凸面弯月面斯涅尔折射、RGB 色散、Dual Kawase 模糊金字塔与亮暗壁纸自适应对比保护 |
+| 光照与泛光 | `highlight`、`counterHighlight`、`pointerLight`、`shadow`、`shadowRadius`、`glow`、`bloomIntensity`、`bloomThreshold`、`bloomRadius`、`ambientRatio`、`panelOpacity` | 驱动双瓣高光、指针高光、外投影与线性空间 HDR Dual Kawase 泛光 |
+| 家族专属 | `metalBrush`、`circuitIntensity`、`gridIntensity`、`gridSpeed`、`tubeSpecular`、`cathodeMesh`、`scanlineIntensity`、`phosphorMask`、`crtCurvature`、`vignetteStrength`、`flickerStrength` | 分别作用于 `cyber_hud`、`vapor_synth`、`nixie_brass` 与 `crt_terminal` 独立着色器 |
+| 前景与趋势 | `barShape`、`barHighlight`、`barSegments`、`barSegmentGap`、`barGlow`、`barHeightScale`、`sparklineEnabled`、`sparklineStyle`、`sparklineHeight`、`sparklineGlow` | 驱动 Direct2D 1.1 进度条形态、自发光与 `area`/`line`/`bars` 实时迷你趋势图 |
 
-`cyber_punk` 下玻璃族参数（`cornerRadius`、`thickness`、`refraction`、`blurRadius`、`clearCenterRatio`、`fogStrength`、`tintStrength`、`shadowRadius`）固定为 `0`；`legacy` 材质的所有材质参数为中性值，且动效关闭。
-
-`barShape` / `barHighlight` / `barSegments` / `barSegmentGap` / `barGlow` / `barHeightScale` 是 GPU 前景进度条的形态参数，缺省等价于 `round` / `0` / `0` / `0` / `0` / `1`；主题工作室检查器不暴露这些字段，只能通过主题文件配置。`barSegments` 为 `0` 表示连续条；实际段数按轨道宽度与最小段宽夹紧。`barSegmentGap` 单位为 DIP，运行时按 DPI 换算。`barGlow` 是静态假外发光的强度（`0`–`100`），由 3 层半透明圆角矩形近似并裁剪在轨道外 2px 的范围内；`barHeightScale` 以轨道中心缩放条高（`0.75`–`1.35`）。`barStyle` 仍由 `layout.barStyle` 控制（见 3.3）。
-
-### 4.3.1 `visualPreset`：命名 GPU 视觉预设
-
-`rendering.parameters.visualPreset` 是可选的字符串扩展参数。**键缺失时完全跳过预设校验**，旧主题和无预设 GPU 主题继续使用原材质算法；显式 `default` 只允许受支持的 GPU 材质，并等价于原默认外观。
-
-| 取值 | 要求材质 | 视觉语义 | 固定输入 |
-|---|---|---|---|
-| `default` | `liquid_glass` / `cyber_punk` | 原材质默认外观；不得产生画面差异 | 由材质和全局策略决定 |
-| `nebulaAurora` | `liquid_glass` | 深靛星云、青紫极光、稀疏星点与冷色玻璃分组框 | 必须为 `false`，且禁止 `floatingToolbar` |
-| `nixieBrass` | `cyber_punk` | 暖白正文、黄铜拉丝分组框、横向铆钉板与橙色热光 | 必须为 `false` |
-| `crtPhosphor` | `cyber_punk` | P1 绿磷光、固定 3 px 扫描线、终端框 | 必须为 `false` |
-
-命名预设继续复用 `liquid_glass` / `cyber_punk` 材质路由，不新增 `MaterialKind`。预设从主题 `font.*` 与 `color.*` 构造前景样式；`default` 继续使用内置默认前景记录。路由和 GPU 宿主对三种命名预设都必须覆盖全局实时背景请求，不能创建桌面捕获会话。
+所有 6 大着色器家族统一消费主题的 `font.*` 与全套 `color.*` 调色板；`rendering.parameters.visualPreset` 仅作为兼容扩展字段保留。
 
 ### 4.4 `glassStyle` 语义
 
-`glassStyle` 取 `standard` 或 `floatingtoolbar`（大小写不敏感，写成 `floatingToolbar` 等价）：
+`glassStyle` 适用于 `liquid_glass`，取 `standard` 或 `floatingtoolbar`（大小写不敏感）：
 
-- `standard`：标准玻璃卡片。圆角按逻辑半径换算为物理像素。
-- `floatingtoolbar`：悬浮工具栏玻璃。圆角按工具栏自身尺寸换算并夹到 `min(宽, 高) / 2`；`thickness`、`refraction`、`blurRadius`、`shadowRadius` 额外按缩放系数放大，以匹配工具栏的视觉厚度。
-
-非字符串或未知取值在运行时回落为 `standard`；在 `Validate` 中属于非法取值（错误文案 `rendering.parameters.glassStyle must be one of: standard, floatingtoolbar.`）。
+- `standard`：标准玻璃卡片面板。
+- `floatingtoolbar`：悬浮胶囊工具条玻璃，圆角夹紧至 `min(宽, 高) / 2` 并省略卡片内部分割线。
 
 ### 4.5 `motion`：动效参数
 
@@ -323,32 +308,20 @@
 
 `motion` 段缺失即全部采用缺省值。非法取值分别报 `rendering.motion.X must be an integer in [min, max].` 与 `rendering.motion.motionEnabled must be a boolean.`。
 
-### 4.6 主题类型判定与互斥规则
+### 4.6 GPU 主题判定与严格准入
 
-主题类型只有一个判定入口：`ThemeKindClassifier`。它对 JSON 原文（`FromJsonNode`）与反序列化后的主题对象（`FromTheme`）给出同一结论，且两者必须一致：
+主题判定入口为 `ThemeKindClassifier`，对 JSON 原文（`FromJsonNode`）与反序列化后的主题对象（`FromTheme`）给出一致结论：
 
 | 条件 | 类型 |
 | --- | --- |
-| `rendering` 块存在且 `backend == "gpu"`（trim 后大小写不敏感） | GPU 主题 |
-| 没有 `rendering` 块、`rendering: null`、或 `backend` 不是 `"gpu"` | 经典主题 |
+| `rendering` 块存在且 `backend == "gpu"`（trim 后大小写不敏感） | `ThemeKind.Gpu` |
+| 没有 `rendering` 块、`rendering: null`、或 `backend != "gpu"` | `ThemeKind.Unsupported` |
 
-托盘菜单与设置页的主题后缀、工作室的资料库标注与编辑入口都按这一条规则取值。两处渲染出口在它之上另加一道校验：市场卡片快照与效果图出图都要求 `rendering` 段整段通过校验，校验不过的主题不进 GPU 快照通道、也不按 GPU 路线出图（见 8.3）。
+`ThemeManager.Inspect` / `LoadWithResult`、`ThemeDocumentSession`（打开、按字节打开与恢复草稿）、`ThemeMarketValidator` 与 `LiteMonitor.Cli` 均执行严格 GPU 准入：
 
-`rendering` 块存在 ⇒ `backend` 必须为 `"gpu"`，这条互斥规则由主题工作室的编辑会话（`ThemeDocumentSession`）在**打开、按字节打开与恢复草稿**三个入口上执行；判定结果在保存与导出时落进载荷。三条路径：
-
-| 形态 | 处理 |
-| --- | --- |
-| 无 `rendering` 块，或 `backend == "gpu"` | 正常放行 |
-| `backend == "legacy"` 的存量形态（经典主题误带 `legacy`/`legacy` 块） | 按经典主题容错加载，保存时整段剥离该 `rendering` 块，并在保存结果里上报诊断码 `rendering_block_for_classic_theme` |
-| 其余非法形态（`backend` 未知值、拼写错误、类型不是字符串、键缺失） | **拒绝打开**，磁盘上的原始数据一个字节都不改 |
-
-- 剥离走的是编辑会话的覆盖层：写回载荷时删除 `rendering` 键，主题其它位置的未知键仍按 2.2 原样保留。**段内未知键随整段剥离而删除，这是未知键保留规则的唯一显式例外**（2.2）。
-- 容错路径以 `backend` 的取值为准；段内其余字段仍按 4.2 校验，校验不过时保存同样被拒绝，不会带着非法段落盘。
-- 容错剥离只发生在保存与导出载荷构建时；未保存的会话不改动磁盘。
-- 解析与校验都不认领 `rendering.fallback` 与 `rendering.fallbackStyle`：它们不是本规格的字段，出现在文件里只是未知扩展键——在 GPU 主题中按 2.2 原样保留（旧主题文件无需任何迁移），在经典主题的存量 `rendering` 块中随整段剥离而删除。
-- 渲染配置校验对这两项既不给错误也不给诊断：`ThemeRenderingConfig.Validate()` 的非致命诊断通道恒为空集合，校验结果只有致命错误列表一档。
-
-保存与另存为执行同一强度的渲染配置校验（校验失败即不写盘）；效果图与投稿资料对 `rendering` 段的依赖见第 8 章。
+- 合法 GPU 主题（`ThemeKind.Gpu` 且 `ThemeRenderingConfig.Validate()` 零错误）正常放行；
+- 缺少 `rendering` 块、`backend != "gpu"` 或校验失败的文件直接拒绝，磁盘原始字节保持不变；
+- 解析与校验忽略 `rendering.fallback` 与 `rendering.fallbackStyle`，将其作为未知扩展键在往返中保留，且 `Validate()` 仅输出致命错误列表。
 
 ### 4.7 运行时归一化与非法值回退
 
@@ -365,24 +338,20 @@
 
 ### 4.8 渲染路线裁决
 
-主题只声明"期望的路线"，实际路线由 `RenderingRoutePolicy.Decide` 裁决。裁决结果有三种语义：经典渲染（`Legacy`）、GPU 呈现（`GpuFixedInput` / `GpuLiveBackground`）与 **GPU 主题不可用占位**（`GpuUnavailable`，携带原因码）。主题文件侧的输入只有 `rendering` 段，其余输入（用户开关、安全模式）来自设置与进程：
+实际路线由 `RenderingRoutePolicy.Decide` 裁决，结果为 **GPU 固定输入**（`GpuFixedInput`）、**GPU 实时桌面背景**（`GpuLiveBackground`）或 **GPU 不可用占位**（`GpuUnavailable`，携带原因码）：
 
 | 条件 | 结果路线 | 原因码 |
 | --- | --- | --- |
-| `rendering` 段缺失 | 经典渲染 | `rendering_configuration_absent` |
-| `rendering` 校验失败且 `backend = "gpu"` | `GpuUnavailable`（占位） | `rendering_configuration_invalid` |
-| `rendering` 校验失败且 `backend = "legacy"` | 经典渲染 | `rendering_configuration_invalid` |
-| `backend = legacy`（通过校验的存量声明） | 经典渲染 | 无 |
+| `rendering` 段缺失 | `GpuUnavailable`（占位） | `rendering_configuration_absent` |
+| `rendering` 校验失败 | `GpuUnavailable`（占位） | `rendering_configuration_invalid` |
 | 安全模式 | `GpuUnavailable`（占位） | `safe_mode` |
-| 用户未开启 GPU 效果 | `GpuUnavailable`（占位） | `gpu_effects_opt_in_required` |
-| `material = cyber_punk` 或命名视觉预设 | GPU（固定输入） | 无 |
-| `material = liquid_glass`，用户未开启实时背景 | GPU（固定输入） | 无 |
-| 开启实时背景但未接受屏幕捕获策略 | GPU（固定输入） | `wda_capture_policy_not_accepted` |
-| 开启实时背景且策略已接受 | GPU（实时背景） | 无 |
+| `material = cyber_punk` 或命名视觉预设 | `GpuFixedInput` | 无 |
+| `material = liquid_glass`，用户未开启实时背景 | `GpuFixedInput` | 无 |
+| 开启实时背景但未接受屏幕捕获策略 | `GpuFixedInput` | `wda_capture_policy_not_accepted` |
+| 开启实时背景且策略已接受 | `GpuLiveBackground` | 无 |
 
-- **声明 GPU 的主题不会被改写成经典渲染**：GPU 条件不成立时的结果是占位（面板显示固定中性占位与原因码），不是回退到 GDI+ 外观，用户的主题选择不被改写。占位呈现的视觉与重试语义见 `docs/architecture/rendering.md` §2.7。
-- **主题声明 `backend = gpu` 不等于启用 GPU 渲染**：GPU 材质渲染与实时桌面背景都需要用户在设置中独立开启。
-- 「实时桌面背景」只在已进入 GPU 路线后参与判定，决定背景来源，不决定是否使用 GPU 材质。
+- GPU 不可用时主面板显示固定中性占位与原因码，用户的主题选择不被改写；占位视觉与重试语义见 `docs/architecture/rendering.md` §2.7。
+- 「实时桌面背景」只在已进入 GPU 路线后参与判定，决定背景来源。
 
 ---
 
@@ -464,8 +433,6 @@
 
 主题加载完成后必须调用一次 `Theme.Scale(dpiScale, userScale)`：它把 `layout.layoutScale` 置为 `dpiScale × userScale`、对布局几何缩放、并按 `userScale` 重建四类字体。
 
-外观选项（`ThemeAppearanceOptions`）**必须使用同一对系数**，否则装饰尺寸与布局尺寸的比例会不一致。
-
 在竖排布局下，主题中的 `layout.width` 不参与窗体宽度计算：窗体宽度由设置项 `PanelWidth` 与同一缩放系数决定。
 
 ---
@@ -480,19 +447,17 @@
 4. 创建字体（失败时回落到系统标题字体）。
 5. 主题生效，随后按第 6 章执行缩放。
 
-### 7.2 失败回退
+### 7.2 失败回退与配置迁移
 
-任何一步失败（文件不存在、JSON 非法、主题名非法、读取异常）时：
+任何一步失败（文件不存在、JSON 非法、缺少合法 GPU `rendering` 段、主题名非法、读取异常）时：
 
-- 主题被替换为缺省主题（模型缺省值）；
-- 加载结果被标记为"使用了缺省主题"，并记录失败原因；
+- `ThemeManager.LoadWithResult` 回退加载默认内置 GPU 主题 `LiquidGlass_GPU`（`ThemeManager.DefaultSkin`）；若默认主题亦缺失，再回退为内置 GPU 缺省对象；
+- `SettingsHelper.Load()` 启动时检查 `Settings.Skin`，若对应主题不存在或未通过 GPU 主题准入校验，则自动迁移为 `LiquidGlass_GPU`；
 - 加载结果（请求名、来源路径、来源摘要、是否成功、是否使用缺省、错误信息）保存在最近一次加载结果中，供诊断中心与状态行读取。
 
-⇒ 主题加载失败不会导致程序无法启动，界面以缺省外观继续运行。
+`IsGpuTheme(name)` 读取文件中的 `rendering` 段并验证 `ThemeKind.Gpu` 与 `Validate()`，不触发完整加载，也不改变当前主题。
 
-`IsGpuTheme(name)` 只读取文件中的 `rendering.backend`（与 4.6 的判据同源），不触发完整加载，也不改变当前主题；文件缺失、JSON 非法、缺少 `rendering` 或该字段不是字符串时一律返回 `false`。
-
-设置页与托盘菜单的主题条目按这条判据加路线后缀（GPU 材质 / GDI+）；启动期的 GPU 能力预探测判定本机不可用时，GPU 主题条目追加「本机不可用」后缀（`Menu.RouteSuffixGpuUnavailable`）。后缀只是标注，选择不被改写：选中被标注的 GPU 主题仍然落盘生效，面板显示不可用占位（见 4.8）。
+启动期的 GPU 能力预探测判定本机不可用时，设置页与托盘菜单的主题条目追加「本机不可用」后缀（`Menu.RouteSuffixGpuUnavailable`）；选择后仍落盘生效，主面板显示不可用占位。
 
 ### 7.3 优先级
 
@@ -540,8 +505,7 @@
 导出 JSON 时：
 
 - 导出载荷与工作室会话当前修订**同源**：会话载荷由源文件字节与未提交的路径补丁构建，导出结果与该载荷逐字节一致。
-- 未知扩展键被保留；模型缺省值**不会被物化**（源文件里没有的 `rendering`、`backdrop` 等块不会被写出）。
-- 经典主题携带的存量 `rendering` 块在载荷构建时整段剥离（4.6），保存与导出走同一份载荷，两者的剥离结果一致。
+- 未知扩展键被保留；模型缺省值**不会被物化**（源文件里没有的块不会被写出）。
 - 导出不改变会话状态，也不写入源主题文件。
 - 导出的文件是符合本规格的主题文件：把它以合法文件名放入主题目录后，加载器与工作室都能读取，且与导出时的会话语义等价（同一套反序列化口径、同样的未知键保留与缺省不物化规则）。
 - 导出前只做结构校验与 `rendering` 段校验；校验问题以诊断形式随导出结果返回，不改变导出本身是否成功。
@@ -565,16 +529,12 @@
 
 ### 8.3 效果图与投稿资料
 
-出图路线只有两条（`ThemeExportImageRoute`）：`Classic`（GDI+ 同源渲染）与 `Gpu`（GPU 渲染器真实产出）。走 GPU 路线的条件是 `rendering` 段存在、`backend == "gpu"` **且整段通过校验**；4.6 的类型判定给出主题类型，出图条件在此之上多一道校验。
+出图路线枚举 `ThemeExportImageRoute` 包含 `Gpu`（主面板竖向/横向 GPU 渲染器真实产出）与 `Taskbar`（独立轻量任务栏渲染器产出）。
 
-- **经典主题**：`Auto` 与 `Classic` 偏好都产出 `Classic` 图；偏好显式要求 `Gpu` 时导出失败并说明主题未声明 GPU 路线。
-- **校验通过的 GPU 主题**：只有 `Gpu` 路线。`Auto` 与 `Gpu` 偏好在它身上同义——都尝试 GPU 出图；**GPU 不可用即导出不成功、不产出任何图片**，删除半成品并给出原因。偏好显式要求 `Classic` 时直接报错，不产出经典渲染冒充的图。
-- `rendering` 段校验不通过时主题不作为 GPU 主题出图，产出的是如实标注为 `Classic` 的 GDI 图；投稿资料路径在同一条校验上直接阻断，所以这类图不会混进市场材料（见本节末）。
-- 经典路线按画幅分派到同源渲染器，使用固定输入与固定画幅，结果可复现，不抓取真实桌面内容。GPU 路线由 `GpuSceneRenderer` 固定输入渲染后回读帧缓冲。
-- 任务栏形态由 GDI 任务栏渲染器产出，路线标记恒为 `Classic`，配色直接取主题本体的 `color.*`；它不是 GPU 效果图，按 `Gpu` 偏好请求时明确失败。
-- 投稿资料包含 `theme.json`、`submission.json`、`README.txt`、`preview.png`。`submission.json` 的 `route` 字段记录主题**声明的**路线（由 4.6 的类型判定给出），不改写；实际出图路线由 `previewRoute` 承载。
-- **效果图未产出时投稿资料整体不生成**：`theme.json` 与 `submission.json` 已写出的部分保留，但结果标记为失败并给出效果图失败原因。颜色校验不通过、`rendering` 校验不通过同样阻断投稿资料生成。
-- `submission.json` 的 `previewIsFallback` 恒为 `false`（保留该字段只为读旧记录时不歧义）；效果图未产出时该字段缺省不写。
+- **主面板形态（竖向 240×420 / 横向 400×120）**：仅支持通过校验的 GPU 主题，由 `GpuSceneRenderer` 固定输入渲染后回读帧缓冲。GPU 不可用、主题校验失败或产物校验失败时删除半成品并返回失败，不产图。
+- **任务栏形态（400×32）**：由 `TaskbarRenderer` 常规绘制产出，路线标记为 `Taskbar`，配色取主题 `color.*` 或设置配色；请求 `Gpu` 偏好导出任务栏形态时报错失败。
+- **投稿资料**：包含 `theme.json`、`submission.json`、`README.txt`、`preview.png`（竖向 GPU 效果图）。`submission.json` 的 `route` 字段固定为 `"gpu"`，`previewRoute` 为 `"gpu"`，`previewIsFallback` 恒为 `false`。
+- 颜色校验不通过、`rendering` 校验不通过或 GPU 效果图未产出时，直接阻断投稿资料生成并返回失败原因。
 
 ---
 
@@ -594,20 +554,18 @@
 | 6 | 根节点为对象 | `theme_root_not_object` |
 | 7 | 属性名与字符串值都不含 `http://` / `https://` | `theme_remote_reference` |
 | 8 | 已知颜色字段全部可解析 | `theme_color_invalid` |
-| 9 | 索引声明的路线为 `gpu` 或 `legacy`（`fallback` 等其它取值判非法） | `theme_route_invalid` |
-| 10 | 索引声明的材质为 `liquid_glass`/`cyber_punk`/`legacy` | `theme_material_invalid` |
-| 11 | `rendering` 段为对象或缺省 | `theme_rendering_invalid` |
-| 12 | `rendering.backend` 存在且为字符串 | `theme_rendering_backend_missing` |
+| 9 | 索引声明的路线为 `gpu`（`legacy` / `fallback` 等均非法） | `theme_route_invalid` |
+| 10 | 索引声明的材质为 `liquid_glass` 或 `cyber_punk` | `theme_material_invalid` |
+| 11 | `rendering` 段存在且为对象 | `theme_rendering_required` / `theme_rendering_invalid` |
+| 12 | `rendering.backend` 存在且为字符串 `"gpu"` | `theme_rendering_backend_missing` / `theme_route_mismatch` |
 | 13 | `rendering.backend` 与索引路线一致 | `theme_route_mismatch` |
 | 14 | `rendering.material` 与索引材质一致 | `theme_material_mismatch` |
 | 15 | `rendering` 段通过渲染配置校验 | `theme_rendering_invalid` |
 | 16 | 文件可读 | `theme_read_failed` |
 
-关于第 13 条：`rendering` 段缺省时按 `legacy` 解释，与索引声明的路线不一致时报 `theme_route_mismatch`。
-
 全部通过时错误码为 `ok`。
 
-颜色检查（`theme_color_invalid`）只在主程序侧参与，命令行与市场校验器共用的共享编译配置不执行该检查，其余规则一致。渲染配置校验只给出致命错误列表，`rendering` 段没有"仅诊断不致命"的第三档。
+颜色检查（`theme_color_invalid`）只在主程序侧参与，命令行与市场校验器共用的共享编译配置不执行该检查，其余规则一致。
 
 ### 9.2 错误码表
 
@@ -622,8 +580,9 @@
 | `theme_root_not_object` | 根节点不是对象。 |
 | `theme_remote_reference` | 含远程引用。 |
 | `theme_color_invalid` | 颜色取值非法。 |
-| `theme_route_invalid` | 索引路线非法。 |
-| `theme_material_invalid` | 索引材质非法。 |
+| `theme_route_invalid` | 索引路线非法（仅支持 `gpu`）。 |
+| `theme_material_invalid` | 索引材质非法（仅支持 `liquid_glass` / `cyber_punk`）。 |
+| `theme_rendering_required` | 主题缺少 `rendering` 对象。 |
 | `theme_rendering_invalid` | `rendering` 段非法或未通过渲染配置校验。 |
 | `theme_rendering_backend_missing` | 缺少 `rendering.backend`。 |
 | `theme_route_mismatch` | 主题声明路线与索引不一致。 |
@@ -635,7 +594,7 @@
 命令行只提供一条命令：
 
 ```
-theme-validate --path=<file> [--route=gpu|legacy] [--material=liquid_glass|cyber_punk|legacy] [--declared-size=<bytes>]
+theme-validate --path=<file> [--route=gpu] [--material=liquid_glass|cyber_punk] [--declared-size=<bytes>]
 ```
 
 - `--path` 必填；`--route` 默认 `gpu`；`--material` 默认 `liquid_glass`；`--declared-size` 可选。

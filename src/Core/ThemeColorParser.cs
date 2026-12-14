@@ -5,7 +5,6 @@ using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
-using LiteMonitor.Rendering.Configuration;
 
 namespace LiteMonitor.src.Core
 {

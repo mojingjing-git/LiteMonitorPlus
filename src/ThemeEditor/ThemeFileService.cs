@@ -208,49 +208,34 @@ namespace LiteMonitor.ThemeEditor
             SafeWrite(fullPath, Utf8NoBom.GetBytes(json));
         }
 
-        /// <summary>
-        /// 在指定目录下新建主题（复制模板）
-        /// </summary>
+        /// <summary>在指定目录下新建主题（从默认 GPU 模板复制）。</summary>
         public static void CreateTheme(string dir, string name)
+        {
+            CreateGpuTheme(dir, name, ThemeManager.DefaultSkin);
+        }
+
+        /// <summary>新建 GPU 主题：从随应用分发的 GPU 模板复制（找不到模板时报错，不落半成品）。</summary>
+        public static void CreateGpuTheme(string name, string gpuTemplateName = ThemeManager.DefaultSkin)
+        {
+            CreateGpuTheme(Dir, name, gpuTemplateName);
+        }
+
+        public static void CreateGpuTheme(string dir, string name, string gpuTemplateName = ThemeManager.DefaultSkin)
         {
             ValidateThemeName(name);
             if (!Directory.Exists(dir))
                 Directory.CreateDirectory(dir);
 
             string path = Path.Combine(dir, name + ".json");
-
             if (File.Exists(path))
                 throw new Exception("Theme already exists: " + name);
 
-            // 默认复制当前主题模板
-            string template = Path.Combine(dir, "DarkFlat_Classic.json");
-
-            if (File.Exists(template))
+            string template = Path.Combine(dir, gpuTemplateName + ".json");
+            if (!File.Exists(template))
             {
-                // 走安全写入：复制中途失败不会留下半个主题文件
-                SafeWrite(path, File.ReadAllBytes(template));
+                template = Path.Combine(
+                    AppContext.BaseDirectory, "resources", "themes", gpuTemplateName + ".json");
             }
-            else
-            {
-                SafeWrite(path, Utf8NoBom.GetBytes("{}"));
-            }
-        }
-
-        /// <summary>
-        /// 新建 GPU 主题：从随应用分发的 GPU 模板复制（找不到模板时报错，不落半成品）。
-        /// </summary>
-        public static void CreateGpuTheme(string name, string gpuTemplateName = "LiquidGlass_GPU")
-        {
-            ValidateThemeName(name);
-            if (!Directory.Exists(Dir))
-                Directory.CreateDirectory(Dir);
-
-            string path = Path.Combine(Dir, name + ".json");
-            if (File.Exists(path))
-                throw new Exception("Theme already exists: " + name);
-
-            string template = Path.Combine(
-                AppContext.BaseDirectory, "resources", "themes", gpuTemplateName + ".json");
             if (!File.Exists(template))
                 throw new FileNotFoundException("GPU theme template missing: " + template);
 

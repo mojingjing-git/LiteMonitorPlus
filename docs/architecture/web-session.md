@@ -29,11 +29,17 @@
 
 | 组件 | 位置 | 职责 | 明确不负责 |
 |---|---|---|---|
-| `LiteWebServer` | `src/System/WebServer/LiteWebServer.cs` | 监听套接字、在途连接上限、冷启动守卫、快照序列化、需求同步 | 不做会话与边界判定 |
-| `WebSessionManager` | `src/System/WebServer/WebSessionManager.cs` | 请求解析、会话与票据生命周期、Host/Origin 判定、HTTP 路由、WebSocket 握手与广播 | 不解释配置语义，只消费访问边界快照 |
+| `LiteWebServer` | `src/System/WebServer/LiteWebServer.cs` | 监听套接字、在途连接上限、冷启动守卫、快照序列化、需求同步、可选远程控制宿主挂载 | 不做会话与边界判定 |
+| `WebSessionManager` | `src/System/WebServer/WebSessionManager.cs` | 门面与广播循环调度，协调编解码、鉴权存储、边界解析、API 路由、静态资源与 WS 传输 | 不直接内联协议解析与页面资产 |
+| `WebHttpCodec` | `src/System/WebServer/WebHttpCodec.cs` | 严格 HTTP 报文解析、状态码短语、长度与头唯一性校验、安全响应头与错误写入 | 不持有会话或配置状态 |
+| `WebAuthSessionStore` | `src/System/WebServer/WebAuthSessionStore.cs` | 主会话与短期票据内存表、单调时钟 TTL 淘汰、HMAC-SHA256 CSRF 校验 | 不做套接字读写 |
+| `WebRequestAuthorityResolver` | `src/System/WebServer/WebRequestAuthorityResolver.cs` | 有效 authority、可信反向代理、Host / Origin 与策略代次判定 | 不持有会话表 |
+| `WebStaticAssetHandler` | `src/System/WebServer/WebStaticAssetHandler.cs` | 首页 HTML 与 `/assets/{app.css,app.js,theme.css}` 零硬件需求静态分发，输出严格无 `'unsafe-inline'` CSP 头 | 不触发硬件采样或修改会话 |
+| `WebApiRouter` | `src/System/WebServer/WebApiRouter.cs` | `/api/auth/*`、`/api/snapshot` 与默认关闭的白名单 `/api/control/*` 路由分发（经 `IWebRemoteControlHost` 委托主窗体 UI 线程） | 不直接修改磁盘配置 |
+| `WebSocketTransport` | `src/System/WebServer/WebSocketTransport.cs` | RFC 6455 升级分类、握手、读泵与帧写回 | 不判定 HTTP 路由 |
 | `WebServerAccessPolicy` | `src/System/WebServer/WebServerAccessPolicy.cs` | 访问边界快照与指纹、authority 解析与匹配、可信反向代理判定、冷启动守卫判定 | 不持有任何会话状态 |
-| `WebPageContent` | `src/System/WebServer/WebPageContent.cs` | 内嵌前端：登录、票据、注销、快照轮询、WebSocket 订阅、DOM 渲染 | 不做安全判定 |
-| `Settings` | `src/Core/Settings.cs` | 网页服务配置项与口令哈希 / 盐 | 不做运行时判定 |
+| `WebPageContent` + `resources/web/*` | `src/System/WebServer/WebPageContent.cs`、`resources/web/{index.html,app.css,app.js}` | 编译期内嵌前端（6 大家族配色同步、Grid/Deck/Compact 视图、60s 实时 Canvas 波形、可选远程切换栏） | 不做安全判定 |
+| `Settings` | `src/Core/Settings.cs` | 网页服务配置项（含 `WebServerRemoteControlEnabled`，默认 `false`）与口令哈希 / 盐 | 不做运行时判定 |
 | `AppActions.ApplyWebServerWithResult` | `src/Core/Actions/AppActions.cs` | 运行中应用网页服务设置；决定停止 / 重启 / 拒绝 | 不实现判定细节，只调用 `WebServerAccessPolicy` |
 
 ---
@@ -372,6 +378,7 @@ Host 头缺失、重复、格式非法一律 403（重复头明确报"Host 头�
 | 408 | 读取请求体超时 | 短文本说明 |
 | 431 | 请求头块超过 8 KB 上限或未以空行正常结束 | 短文本说明 |
 | 500 | 口令迁移失败（无法写入新配置） | 短文本说明 |
+| 503 | 登录口令校验并发达到上限（4）且排队等待超过 1 秒 | 短文本说明 |
 
 错误响应只包含短文本说明，**不得**包含口令、Cookie、票据原文，也不得把解析异常细节原样回给客户端。
 
@@ -395,7 +402,8 @@ HTTP 路径上，查询串口令参数（`?pwd=`）的判定排在最前，早�
 |---|---|---|
 | 读取请求头 | 5 秒（`WebSessionManager.HeaderReadTimeout`） | 到期直接断开连接（对抗慢速连接与半开连接） |
 | 读取请求体 | 复用 5 秒请求头期限 | 到期 408 |
-| 同步写（响应 / 握手） | 5 秒（`WebSessionManager.StreamWriteTimeoutMs`） | 到期抛异常，连接关闭 |
+| 异步写（HTTP 响应 / 握手） | 5 秒（`WebSessionManager.StreamWriteTimeoutMs`） | 按次独立 `CancellationTokenSource` 计时（不链接服务级取消令牌，保证 `Stop()` 期间在途响应完整发出），到期取消并关闭连接 |
+| 异步写（WebSocket 广播帧） | 2 秒 | 到期取消，关闭对应客户端连接 |
 | 共享采样等待 | 2 秒（`WebSessionManager.SamplingWaitTimeout`） | 超时后**降级**：照常序列化缓存值并返回，不挂死请求线程 |
 | HTTP 快照需求租期 | 2 秒 | 未在窗口内被续期 ⇒ 采集层进入空闲 |
 
@@ -422,12 +430,15 @@ HTTP 路径上，查询串口令参数（`?pwd=`）的判定排在最前，早�
 
 | 方法与路径 | 凭据 | 成功 | 失败 |
 |---|---|---|---|
-| 其它路径（默认路由，返回登录页 / 首页） | 无（仍需通过 Host / Origin 校验） | 200 + HTML | 400 / 403 |
+| 其它路径（默认路由，返回首页 HTML） | 无（仍需通过 Host / Origin 校验） | 200 + HTML（含严格零 `'unsafe-inline'` CSP 头） | 400 / 403 |
+| `GET /assets/app.css`、`GET /assets/app.js`、`GET /assets/theme.css` | 无（仍需通过 Host / Origin 校验；零硬件采样需求） | 200 + 静态资源 / 实时主题 CSS 变量 | 403 |
 | `GET /favicon.ico` | 无 | 404 + 空体 | — |
-| `POST /api/auth/login` | 请求体 `{"password":"…"}` | 200 + `Set-Cookie: lmsid=…; HttpOnly; SameSite=Strict; Path=/; Max-Age=1800` + 体 `{"csrf":"…"}` | 400 / 401 / 403 / 405 / 500 |
+| `POST /api/auth/login` | 请求体 `{"password":"…"}` | 200 + `Set-Cookie: lmsid=…; HttpOnly; SameSite=Strict; Path=/; Max-Age=1800` + 体 `{"csrf":"…"}` | 400 / 401 / 403 / 405 / 500 / 503 |
 | `POST /api/auth/ticket` | `lmsid` Cookie + `X-LiteMonitor-CSRF` 头 | 200 + 体 `{"ticket":"…"}` | 401 / 403 / 405 |
 | `POST /api/auth/logout` | `lmsid` Cookie + `X-LiteMonitor-CSRF` 头 | 204 + 清除 Cookie 的 `Set-Cookie` | 401 / 403 / 405 |
 | `GET /api/snapshot` | `lmsid` Cookie | 200 + 快照 JSON | 401 / 405 |
+| `GET /api/control/capabilities` | `lmsid` Cookie | 200 + 远程控制开关状态及白名单主题/情景列表（默认 `enabled:false`） | 401 / 405 |
+| `POST /api/control/theme`、`POST /api/control/scenario` | `lmsid` Cookie + `X-LiteMonitor-CSRF` 头 + 开启 `WebServerRemoteControlEnabled` | 200 + `{"ok":true}`（仅允许白名单目标，在主窗体 UI 线程执行） | 400 / 401 / 403 / 405 |
 | `GET /ws?ticket=…` | 短期票据 | 101 Switching Protocols | 400 / 401 / 403 / 405 / 431 |
 
 端点契约补充：
@@ -457,6 +468,7 @@ HTTP 路径上，查询串口令参数（`?pwd=`）的判定排在最前，早�
 | 请求体上限 | 4 KB | `WebSessionManager.MaxRequestBodyBytes` |
 | 请求头缓冲上限 | 8 KB | `WebSessionManager.HandleClientAsync` |
 | 在途连接上限 | 64 | `LiteWebServer.MaxConcurrentConnections` |
+| 登录口令校验并发上限 | 4（等待超时 1 秒，超限回 503） | `WebSessionManager`（`SemaphoreSlim(4, 4)`） |
 | 共享采样等待上限 | 2 秒 | `WebSessionManager.SamplingWaitTimeout` |
 | WebSocket 广播频率 | 每秒 1 帧；无客户端时每 2 秒一轮 | `WebSessionManager.BroadcastLoop` |
 
@@ -475,7 +487,7 @@ HTTP 路径上，查询串口令参数（`?pwd=`）的判定排在最前，早�
 - **可信反向代理只支持精确 IP。** 不支持 CIDR、不支持转发链；多层转发时只能登记最外层那一跳的实际对端 IP。
 - **会话与票据全部在进程内存。** 服务重启即全部失效；多实例部署或水平扩展不成立（实例之间也无法共享会话）。
 - **票据出现在 URL 上。** 30 秒 TTL + 一次性 + 仅限 WS 是缓解，不是消除——它仍可能出现在浏览器历史、Referer 与转发节点日志中。
-- **没有登录失败限速或锁定。** 反复尝试口令不会被限流或锁定；在途连接上限 64 只提供背压。
+- **没有按账号或 IP 的登录失败限速或锁定。** 反复尝试口令不会被锁定；在途连接上限 64 与登录口令校验并发上限 4（1 秒等待超时返回 503）仅提供并发背压。
 - **未配置口令时，访问边界只剩 Host 与 Origin。** 任何能连到监听地址的客户端都可以走"空口令登录"取得主会话。
 - **Host 头校验依赖客户端如实填写。** 它防的是 DNS Rebinding（恶意站点把受害者的 DNS 指向本机并以 `Host: attacker.com` 访问），不阻止同一台机器上的其它本机进程访问环回监听端口。
 - **跨源白名单是含协议的精确字符串匹配。** `http://` 与 `https://` 是两条不同条目，配置时必须写全。

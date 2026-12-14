@@ -61,55 +61,44 @@ IP 字面量目标直接分类，不经 DNS。走代理的主机名目标不做�
 - 预检覆盖连接链上的每一跳，使重定向到本地地址的目标同样被拦下。
 - 对代理路径的目标，地址类别判定不在本地完成，授权粒度落在具体 origin 上。
 
-### 1.3 顶层主题 `version` 字段尚未形成校验与迁移合同
+### 1.3 顶层主题 `version` 字段的兼容窗口与校验边界
 
 **现象**
 
-主题文件顶层的 `version` 字段映射到 `Theme.Version`（缺省 `3`）。加载器只把它记录下来并透出到诊断日志与外观快照（`ThemeAppearanceOptions.ThemeVersion`），既不校验取值范围，也不按版本迁移字段语义。同层的 `rendering.version` 有硬约束（必须为 `1`，否则产生校验错误 `rendering.version must be 1.`），顶层 `version` 没有对应规则。情景档案走的是另一套版本机制：`ScenarioProfile.SchemaVersion` 与 `ScenarioFieldCatalog.CurrentSchemaVersion`，版本不受支持即以 `unsupported-schema` 拒绝。
+主题文件顶层的 `version` 字段映射到 `Theme.Version`（缺省 `3`）。`ThemeManager`、`ThemeMarketValidator` 与 `LiteMonitor.Cli` 将支持的顶层版本范围限定在 `Theme.MinSupportedVersion`（`1`）至 `Theme.CurrentVersion`（`3`）：超出该区间或非法取值的文件会被直接拒绝，并在诊断信息中给出明确错误；同层的 `rendering.version` 必须为 `1`。
 
 **涉及模块**
 
-`src/Core/ThemeManager.cs`（`Theme.Version`、`ThemeManager`）、`src/Core/ThemeAppearanceOptions.cs`、`src/Core/ThemeColorParser.cs`、`src/Plugins/ThemeMarketValidator.cs`、`src/Core/Scenarios/ScenarioFieldCatalog.cs`。
+`src/Core/ThemeManager.cs`（`Theme.Version`、`Theme.MinSupportedVersion`、`Theme.CurrentVersion`、`ThemeManager`）、`src/Core/ThemeColorParser.cs`、`src/Plugins/ThemeMarketValidator.cs`、`src/Core/Scenarios/ScenarioFieldCatalog.cs`。
 
 **当前影响**
 
-不同主题文件里的顶层 `version` 取值可以不同，加载器一律按同一套字段语义解释。主题作者无法用该字段声明字段语义的变化，客户端也不会因为版本不符而拒绝加载 ⇒ 该字段目前只有记录价值。未知键进入 `ExtensionData` 扩展槽、缺省段不被写入，这两点是当前实际承担向前兼容的机制。
+版本 `1..3` 范围内的主题仍共享同一套字段语义解释，缺省字段依赖默认值补齐，未知键保存在 `ExtensionData` 扩展槽内；客户端尚未为后续更高版本建立自动字段迁移器。
 
 **当前可用的规避方式**
 
-- 主题作者不依赖顶层 `version` 表达兼容性；向后兼容只能靠字段缺省语义保证。
-- 需要严格形状与语义校验时走主题校验接口与 `LiteMonitor.Cli` 的 `theme-validate`，该路径的规则与市场校验器同源。
+- 主题文件显式声明 `"version": 3` 与 `"rendering": { "version": 1, ... }`。
+- 发布前使用 `LiteMonitor.Cli theme-validate` 做契约与范围校验，该路径与市场校验器同源。
 
-### 1.4 GPU 资源账本的字节计量覆盖不完整
+### 1.4 GPU 资源账本的估算口径边界
 
 **现象**
 
-`GpuResourceLedger` 是 GPU 资源的唯一登记处，但账本里的字节数是调用方申报的口径值，不是从驱动读回的实际占用：
-
-| 资源种类 | 申报口径 |
-| --- | --- |
-| `GpuResourceKind.Device` | 0 字节（`D3D11DeviceService.TryCreate`） |
-| `GpuResourceKind.Shader` | 0 字节（`GpuSceneRenderer`） |
-| `GpuResourceKind.Query` | 0 字节（`GpuSceneRenderer`） |
-| 着色器资源视图 | 0 字节（`D3D11DeviceService.CreateShaderResourceView`） |
-| `GpuResourceKind.Texture` | `width × height × 4`（`D3D11DeviceService.CreateTexture`），与实际 `Format` 的字节宽无关 |
-| `GpuResourceKind.SwapChain` | `width × height × 4 × 2`（`GpuSceneRenderer`） |
-
-生产宿主的预算是 1 GiB 字节与 256 个资源。
+`GpuResourceLedger` 是 GPU 资源的统一登记处，按实际 `DXGI_FORMAT` 位宽与表面尺寸核算资源字节估算值（含 `R16G16B16A16_Float` 8 Bpp 与 `B8G8R8A8_UNorm` 4 Bpp，交换链按双缓冲计，着色器与查询按固定元数据开销计）。该数值反映应用层申请的资源容量，独立于驱动私有的页表与对齐开销。生产宿主的预算是 1 GiB 字节与 256 个资源，任务栏独立 D2D 渲染器拥有单独的 64 MiB / 32 资源账本。
 
 **涉及模块**
 
-`src/Rendering/Gpu/Device/GpuResourceLedger.cs`（`GpuResourceLedger`、`GpuResourceLease`、`GpuResourceSnapshot`、`GpuResourceKind`）、`src/Rendering/Gpu/Device/D3D11DeviceService.cs`、`src/Rendering/Presentation/GpuSceneRenderer.cs`、`src/Rendering/Presentation/GpuPresentationHostController.cs`。
+`src/Rendering/Gpu/Device/GpuResourceLedger.cs`（`GpuResourceLedger`、`GpuResourceLease`、`GpuResourceSnapshot`、`GpuResourceKind`）、`src/Rendering/Gpu/Device/D3D11DeviceService.cs`、`src/Rendering/Presentation/GpuSceneRenderer.cs`、`src/Rendering/Presentation/GpuPresentationHostController.cs`、`src/Rendering/Gpu/Taskbar/TaskbarDirect2DRenderer.cs`。
 
 **当前影响**
 
-`GpuResourceSnapshot` 的 `ActiveBytes`、`PeakBytes` 与 `BytesByKind` 与真实显存占用不是同一口径 ⇒ 1 GiB 字节预算不能被当作真实显存占用的上界判据，按种类分布的字节数也不能用于定位显存压力来自哪一类资源。
+`GpuResourceSnapshot` 的 `ActiveBytes`、`PeakBytes` 与 `BytesByKind` 用于约束应用自身资源申请上界与泄漏监测，与驱动侧报告的全局显存占用存在口径差异。
 
 **当前可用的规避方式**
 
-- 资源压力优先看 `ActiveResourceCount` 与 `PeakResourceCount`——资源条数预算（256）的口径与字节无关。
-- 真实显存占用看硬件层的 `GPU.VRAM.Used` / `GPU.VRAM.Total` / `GPU.VRAM.Load`，它们与账本字节数互不替代。
-- 判定预算是否被突破时同时读 `RejectedReservations` 计数。
+- 资源压力同时结合 `ActiveResourceCount`、`PeakResourceCount` 与 `ActiveBytes` 观察。
+- 整卡显存占用查看硬件层指标 `GPU.VRAM.Used` / `GPU.VRAM.Total` / `GPU.VRAM.Load`。
+- 判定预算是否触发拦截时检查 `RejectedReservations` 计数。
 
 ### 1.5 GPU 资源超预算时的行为取决于下层拒绝路径
 
@@ -164,36 +153,26 @@ IP 字面量目标直接分类，不经 DNS。走代理的主机名目标不做�
 
 **现象**
 
-`tests/` 下的探针工程（`AppearanceThemeCheck`、`AppearanceStaticBackdropProbe`、`AppearanceM2Probe`、`AppearanceWiringProbe`、`AppearanceDecorProbe`、`AppearanceDecorRendererProbe`、`AppearanceWindowShapeProbe`、`AppearanceSettingsProbe`、`AppearanceResourceProbe`、`AppearanceBackdropProbe`、`WebProbe` 等）不在 `LiteMonitor.sln` 内；CI 工作流只构建 `LiteMonitor.sln` 与 `tools/GpuHostLifecycleProbe`。探针的统一入口是 `scripts/run-probes.ps1`，它串行构建并运行全部外观探针（默认组）并附带单元测试。
+`tests/` 与 `tools/` 下的独立探针工程（`AppearanceSettingsProbe`、`WebProbe`、`LiteMonitor.PerformanceProbe`、`ProductionRenderProbe`、`GpuUiProbe`、`GpuEditorPreviewProbe`、`ThemeStudioAuditProbe` 等）不在 `LiteMonitor.sln` 内；CI 工作流只构建 `LiteMonitor.sln` 与 `tools/GpuHostLifecycleProbe`。探针的统一入口是 `scripts/run-probes.ps1`，串行构建并运行保留的设置/Web 探针。
 
 **涉及模块**
 
-`tests/*Probe*`、`scripts/run-probes.ps1`、`.github/workflows/ci.yml`。
+`tests/*Probe*`、`tools/*Probe*`、`scripts/run-probes.ps1`、`.github/workflows/ci.yml`。
 
 **当前影响**
 
-探针工程的编译错误不会让 CI 变红 ⇒ 探针侧的防回退能力只在有人手动运行探针时成立。探针与主工程之间的漂移（源码哈希比对、`AppearanceM2Probe` 的合同门槛）同样只由本地运行覆盖。
+探针工程的编译错误不会让 CI 变红 ⇒ 探针侧的防回退能力只在有人手动运行探针时成立。
 
 **当前可用的规避方式**
 
-- 改动探针工程、探针依赖的主工程代码或探针夹具后本地执行 `scripts/run-probes.ps1`；需要实机抓屏时加 `-IncludeBackdrop`，需要 Web 协议矩阵时用 `-Groups web`。
+- 改动探针工程或探针依赖的主工程代码后本地执行 `scripts/run-probes.ps1`（需要 Web 协议矩阵时加 `-Groups web`）。
 - CI 侧对主工程与三个测试程序集（`LiteMonitor.Tests`、`LiteMonitor.Updater.Tests`、`LiteMonitor.GpuNonperformance.Tests`）的覆盖不受此影响。
 
-### 1.8 架构分层断言有五项处于不满足状态，且未接入持续集成强制档
+### 1.8 架构分层历史耦合仍由棘轮基线约束
 
 **现象**
 
-`scripts/architecture-assert.ps1` 采用棘轮判定：实测值与 `scripts/architecture-baseline.json` 记录的基线比对，实测值不超过基线即通过，只拦截「变差」、允许「改善」。当前有五项实测值超出基线：
-
-| 断言 | 检查内容 | 基线 | 实测 |
-| --- | --- | --- | --- |
-| C-1 | 全仓不得存在 `LiteMonitor.src.` 前缀的命名空间 | 148 | 170 |
-| C-3 | `src/` 下文件的声明命名空间必须与所在目录一致 | 173 | 197 |
-| C-4 | `LiteMonitor.src.*` 命名空间下不得暴露 public 类型 | 353 | 405 |
-| A-2 | `src/Core` 不得 `using` SystemServices 与 WebServer 命名空间 | 5 | 6 |
-| A-4 | `src/Core` 不得 `using` Rendering 命名空间 | 1 | 2 |
-
-其余七项（C-2、A-1、A-3、A-5、A-6、A-7、A-8）满足。断言脚本默认模式在任一断言失败时以退出码 1 结束，因此当前无法直接接入 CI 强制档；脚本只在本地手动执行。
+`scripts/architecture-assert.ps1` 采用严格棘轮判定，当前 12 项断言（C-1..C-4、A-1..A-8）全部满足并默认以退出码 `0` 通过。但 `scripts/architecture-baseline.json` 中仍保留了一定数量的历史 `LiteMonitor.src.*` 命名空间与 `src/Core` 横向引用基线（例如 C-1 = 148、A-2 = 5、A-3 = 3、A-7 = 0），脚本在本地执行并可接入 CI 防止新增反向依赖。
 
 **涉及模块**
 
@@ -201,65 +180,31 @@ IP 字面量目标直接分类，不经 DNS。走代理的主机名目标不做�
 
 **当前影响**
 
-`src/Core` 的跨层反向依赖仍然存在（Core → SystemServices / Plugins / Rendering / UI / WebServer / WinForms），`LiteMonitor.src.*` 前缀命名空间与干净命名空间并存，`src/Core` 仍是「名义核心层、实际混合层」。这两类问题都不会被 CI 拦住。
+新增代码必须遵循目录与干净命名空间一致的原则，不得增加 `src/Core` 对外层的跨层依赖；既有历史命名空间仍与干净命名空间并存。
 
 **当前可用的规避方式**
 
-- 本地执行 `pwsh -NoProfile -File scripts/architecture-assert.ps1` 查看断言结果；`-WarnOnly` 只告警不阻断，`-UpdateBaseline` 以当前实测值刷新基线。
-- 棘轮方向上，新增跨层 `using` 会让命中数上升并触发断言 ⇒ 改动 `src/Core` 的引用时以「命中数不上升」为约束。
+- 本地执行 `pwsh -NoProfile -File scripts/architecture-assert.ps1` 核验全部 12 项门禁。
 - 断言的完整口径与分层现状见 `docs/architecture/layering.md`。
 
-### 1.9 Host 模式本地硬件源重复（已关闭）
-
-**原问题**
-
-Host 模式曾在主进程保留一个 `HardwareMonitor`，同时 Host 子进程运行 LHM CPU/GPU。主进程展示、历史、告警和部分 Gateway 数据可能来自本地树，而其他调用来自 Host 快照，形成同机重复采集和批次不一致。
-
-**当前状态**
-
-- `UIController` 的硬件源已收口到 `ApplicationHardwareRuntime`。Host 分支只创建 `PipeHardwareClient`，不创建本地 `HardwareMonitor`。
-- `HardwareGateway.GetSampleValue`、`HasFpsData`、`NetworkIP`、`DetectedGpuCount` 和 Web 展示均从 client 快照取值；本地 monitor 仅保留默认模式的维护能力命令。
-- 每个 UI Tick、Web 响应和诊断读取分别固定自己的快照批次。UI 读取失败时保留旧画面，但不会重放旧批次到历史或告警。
-- 设置页不再直接调用 `HardwareMonitor.ListAll*`。Host 目录中没有候选的来源被禁用，磁盘探测、控制器探测、IP 流量排除与主进程驱动检查显示为不可用。
-- Host `SessionEpoch` 变化会清空 GPU 注册表，新目录成功加载后再重建，避免旧会话卡名污染新会话。
-
-**仍存在的产品边界**
-
-首批 Host 只提供 CPU/GPU 指标。内存、磁盘、网络、主板、风扇、FPS 等扩展传感器尚未迁移，缺失时必须显示不可用，禁止由主进程本地补数。验证覆盖与后续扩展项见 `docs/development/hardware-data-source-unification-plan.md`。
-### 1.10 跳过用例门禁的上限与允许清单
+### 1.9 Host 采样子进程当前仅覆盖 CPU 与 GPU
 
 **现象**
 
-CI 的跳过用例数门禁由 `MAX_SKIPPED_TESTS = 2` 与 `.github/workflows/assert-test-counts.ps1` 共同实现，包含三层判定：
-
-1. **数量上限**：三个测试程序集的跳过数合计超过上限即失败。
-2. **身份核对**：允许被跳过的用例有且只有两条——`LiteMonitor.Tests.MarketE2ETests.端到端_拉索引_安装_校验_卸载` 与 `LiteMonitor.Tests.R10GpuFrameGateTests.R10_真实GPU_首帧与目标切换后持续出帧_且不重建设备`；其余任何被跳过的用例都产生「未获允许的跳过用例」。
-3. **硬门禁类**：`MUST_EXECUTE_TEST_CLASS` 清单里的测试类「必须被发现、必须不少于下限、必须一条都没被跳过」。
-
-门控变量与跳过来源：
-
-| 被跳过的用例 | 门控变量 | 条数 |
-| --- | --- | --- |
-| `MarketIndexContractTests` 的插件市场契约用例 | `LITEMONITOR_PLUGIN_REPO` 需指向插件仓库副本 | 6 |
-| `MarketE2ETests` 的端到端用例 | `LITEMONITOR_E2E=1` | 1 |
-| `R10GpuFrameGateTests` 的真实 GPU 出帧门禁 | `LITEMONITOR_GPU_TESTS=1` | 1 |
+在 Host 隔离模式下，ApplicationHardwareRuntime 仅构造 PipeHardwareClient，不创建本地 HardwareMonitor；但 LiteMonitor.HardwareHost 当前只采集 CPU 与 GPU 指标。内存、磁盘、网络、主板、风扇、FPS 等扩展传感器尚未迁入 Host，本地维护动作（磁盘探测、控制器探测、IP 流量排除、主进程驱动检查）在 Host 模式下禁用。
 
 **涉及模块**
 
-`.github/workflows/ci.yml`、`.github/workflows/release.yml`、`.github/workflows/assert-test-counts.ps1`、`tests/LiteMonitor.Tests/GpuFactAttribute.cs`、`tests/LiteMonitor.Tests/PluginRepoFactAttribute.cs`、`tests/LiteMonitor.Tests/E2EFactAttribute.cs`。
+src/System/HardwareServices/ApplicationHardwareRuntime.cs、src/HardwareHost/MinimalHardwareSampler.cs、src/System/AppHardwareGateway.cs。
 
 **当前影响**
 
-CI 工作流设置了 `LITEMONITOR_PLUGIN_REPO`（指向 `tests/fixtures/plugin-repo`），6 条插件市场契约用例因此真正执行而不被跳过；未设置 `LITEMONITOR_GPU_TESTS`，GPU 出帧门禁被记为 Skipped 并落在允许清单内。⇒ CI 上的跳过数为 2，恰好等于上限。
-
-在**未设置** `LITEMONITOR_PLUGIN_REPO` 的环境里跑同一套用例，跳过数为 8 > 2 ⇒ 数量上限门禁不满足；此时 `MarketIndexContractTests` 属硬门禁类，其 6 条用例被跳过会额外触发「契约用例必须真正执行」的判定。
+开启 --hardware-host 后，未迁入 Host 的指标按缺失占位显示，且不从主进程本地采集器补数；设置页保留原配置但禁用对应的本地维护控件。
 
 **当前可用的规避方式**
 
-- 设置 `LITEMONITOR_PLUGIN_REPO` 指向仓库内的插件仓库副本（`tests/fixtures/plugin-repo`），6 条插件市场契约用例即真正执行而不是被跳过；该类已在 `MUST_EXECUTE_TEST_CLASS` 清单内。
-- 需要真实 GPU 出帧门禁时设置 `LITEMONITOR_GPU_TESTS=1`（要求机器具备可用图形设备）；需要联网端到端时设置 `LITEMONITOR_E2E=1`。
-- 修改跳过上限时，`ci.yml` 与 `release.yml` 的 `MAX_SKIPPED_TESTS` 必须**逐字一致**，否则两个工作流的可满足状态会分叉。
-
+- 需要完整传感器覆盖与本地维护能力时使用默认进程内模式。
+- 需要隔离 CPU/GPU 采集故障时再显式启用 --hardware-host 或 LITEMONITOR_HARDWARE_HOST=1。
 ---
 
 ## 2. 产品侧已知限制

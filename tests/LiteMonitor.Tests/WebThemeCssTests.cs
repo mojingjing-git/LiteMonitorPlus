@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using LiteMonitor.src.Core;
 using LiteMonitor.src.WebServer;
+using LiteMonitor.WebServer;
 using Xunit;
 
 namespace LiteMonitor.Tests
@@ -28,6 +29,7 @@ namespace LiteMonitor.Tests
     ///  - HTML / 图标请求**不产生**任何硬件采样需求
     ///  - 换主题后重新生成 HTML 得到新配色（刷新跟随，不推送不轮询）
     /// </summary>
+    [Collection("cfgfile")]
     public class WebThemeCssTests
     {
         // ================================================================
@@ -48,10 +50,11 @@ namespace LiteMonitor.Tests
         /// </summary>
         private static string BuildHtml(string themeCss)
         {
-            return WebPageContent.IndexHtml
+            return WebPageContent.AppCss + "\n" + themeCss + "\n" + WebPageContent.IndexHtml
                 .Replace("{{FAVICON}}", "")
                 .Replace("{{AUTH_REQUIRED}}", "false")
-                .Replace(WebPageContent.ThemeCssPlaceholder, themeCss);
+                .Replace("{{THEME_SKIN}}", "frosted-minimal")
+                .Replace("{{REMOTE_CONTROL}}", "false");
         }
 
         /// <summary>统计子串出现次数。</summary>
@@ -326,19 +329,19 @@ namespace LiteMonitor.Tests
         [Fact]
         public void 模板_含有主题CSS占位符()
         {
-            Assert.Contains(WebPageContent.ThemeCssPlaceholder, WebPageContent.IndexHtml);
+            // 严格零内联 CSP 架构：index.html 仅引用外链 /assets/app.css 与 /assets/theme.css，
+            // 且 /assets/theme.css 必须排在 /assets/app.css 之后以保证级联覆盖基础 :root 默认变量。
+            string html = WebPageContent.IndexHtml;
+            int appCss = html.IndexOf("/assets/app.css", StringComparison.Ordinal);
+            int themeCss = html.IndexOf("/assets/theme.css", StringComparison.Ordinal);
+            Assert.True(appCss >= 0, "index.html 必须引用 /assets/app.css");
+            Assert.True(themeCss > appCss, "/assets/theme.css 必须在 /assets/app.css 之后加载");
+            Assert.DoesNotContain("<style", html, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(":root {", WebPageContent.AppCss, StringComparison.Ordinal);
 
-            // ★ 级联正确性：占位符必须在基础 :root 变量块**之后**，
-            //   否则后出现的默认值会把主题变量覆盖掉（主题就"不生效"了）。
-            int baseRoot = WebPageContent.IndexHtml.IndexOf(":root {", StringComparison.Ordinal);
-            int placeholder = WebPageContent.IndexHtml.IndexOf(WebPageContent.ThemeCssPlaceholder, StringComparison.Ordinal);
-            Assert.True(baseRoot >= 0, "找不到基础 :root 变量块");
-            Assert.True(placeholder > baseRoot, "占位符必须位于基础 :root 变量块之后");
-
-            // 组装后的整页也验证一次同样的级联关系
-            string html = BuildHtml(WebThemeCss.BuildCssVariables(WebThemeColorSnapshot.FromTheme(NewTheme("#112233"))));
-            int baseEnd = html.IndexOf("--c-2: #ef4444;", StringComparison.Ordinal);
-            int themeBlock = html.IndexOf("--bg: rgba(17,34,51,1);", StringComparison.Ordinal);
+            string combined = BuildHtml(WebThemeCss.BuildCssVariables(WebThemeColorSnapshot.FromTheme(NewTheme("#112233"))));
+            int baseEnd = combined.IndexOf("--c-2: #ef4444;", StringComparison.Ordinal);
+            int themeBlock = combined.IndexOf("--bg: rgba(17,34,51,1);", StringComparison.Ordinal);
             Assert.True(baseEnd >= 0, "找不到基础变量块的结尾");
             Assert.True(themeBlock > baseEnd, "主题变量块必须出现在基础变量块之后");
         }
@@ -416,8 +419,19 @@ namespace LiteMonitor.Tests
             {
                 string html = await HttpGetAsync(manager, "/");
                 Assert.Contains("HTTP/1.1 200", html);
-                Assert.Contains("--bg: rgba(17,34,51,1);", html);
-                Assert.DoesNotContain(WebPageContent.ThemeCssPlaceholder, html);
+                Assert.Contains("Content-Security-Policy:", html);
+                Assert.DoesNotContain("unsafe-inline", html, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("/assets/theme.css", html);
+
+                string themeCssResp = await HttpGetAsync(manager, "/assets/theme.css");
+                Assert.Contains("HTTP/1.1 200", themeCssResp);
+                Assert.Contains("--bg: rgba(17,34,51,1);", themeCssResp);
+
+                string appCssResp = await HttpGetAsync(manager, "/assets/app.css");
+                Assert.Contains("HTTP/1.1 200", appCssResp);
+
+                string appJsResp = await HttpGetAsync(manager, "/assets/app.js");
+                Assert.Contains("HTTP/1.1 200", appJsResp);
 
                 string favicon = await HttpGetAsync(manager, "/favicon.ico");
                 Assert.Contains("HTTP/1.1 404", favicon);
@@ -427,10 +441,176 @@ namespace LiteMonitor.Tests
                 Assert.False(manager.HasWebDataDemand);
                 Assert.Equal(0, manager.AuthenticatedConnectionCount);
                 Assert.False(manager.HasHttpLease);
+
+                // 验证可选远程控制接口：默认关闭、开启后必须携带 CSRF 且严格校验白名单
+                await VerifyRemoteControlSecurityAsync();
             }
             finally
             {
                 WebThemeColorPublisher.Clear();
+            }
+        }
+
+        private sealed class StubRemoteControlHost : IWebRemoteControlHost
+        {
+            public string CurrentTheme { get; private set; } = "LiquidGlass_GPU";
+            public string LastScenario { get; private set; } = "";
+            public string GetCurrentTheme() => CurrentTheme;
+            public IReadOnlyList<string> GetAvailableThemes() => new[] { "LiquidGlass_GPU", "CyberHUD_GPU" };
+            public IReadOnlyList<(string Id, string Name)> GetAvailableScenarios() => new[] { ("gaming", "Gaming") };
+            public bool TrySwitchTheme(string themeName, out string error)
+            {
+                if (string.Equals(themeName, "LiquidGlass_GPU", StringComparison.Ordinal) ||
+                    string.Equals(themeName, "CyberHUD_GPU", StringComparison.Ordinal))
+                {
+                    CurrentTheme = themeName;
+                    error = null;
+                    return true;
+                }
+                error = "unknown theme";
+                return false;
+            }
+            public bool TrySwitchScenario(string scenarioId, out string error)
+            {
+                if (string.Equals(scenarioId, "gaming", StringComparison.Ordinal))
+                {
+                    LastScenario = scenarioId;
+                    error = null;
+                    return true;
+                }
+                error = "unknown scenario";
+                return false;
+            }
+        }
+
+        private static async Task VerifyRemoteControlSecurityAsync()
+        {
+            var cfg = Settings.Load();
+            string oldPwd = cfg.WebServerPassword;
+            string oldHash = cfg.WebServerPasswordHash;
+            string oldSalt = cfg.WebServerPasswordSalt;
+            cfg.WebServerPassword = "";
+            cfg.WebServerPasswordHash = "";
+            cfg.WebServerPasswordSalt = "";
+            try
+            {
+            var stub = new StubRemoteControlHost();
+            bool enabled = false;
+            var mgr = new WebSessionManager(w => { w.WriteStartObject(); w.WriteEndObject(); })
+            {
+                RemoteControlHost = stub,
+                RemoteControlEnabledOverride = () => enabled
+            };
+
+            string loginResp = await HttpRawAsync(mgr, "POST /api/auth/login HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+            Assert.Contains("HTTP/1.1 200", loginResp);
+            string cookieHeader = ExtractCookiePair(loginResp);
+            string csrf = ExtractJsonStringField(loginResp, "csrf");
+            Assert.False(string.IsNullOrEmpty(cookieHeader));
+            Assert.False(string.IsNullOrEmpty(csrf));
+
+            // 1. 默认关闭：capabilities 返回 enabled:false，POST 切换返回 403
+            string capsOff = await HttpRawAsync(mgr, $"GET /api/control/capabilities HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: {cookieHeader}\r\nConnection: close\r\n\r\n");
+            Assert.Contains("HTTP/1.1 200", capsOff);
+            Assert.Contains("\"enabled\":false", capsOff);
+
+            string switchOff = await HttpRawAsync(mgr, $"POST /api/control/theme HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: {cookieHeader}\r\nX-LiteMonitor-CSRF: {csrf}\r\nContent-Type: application/json\r\nContent-Length: 24\r\nConnection: close\r\n\r\n{{\"theme\":\"CyberHUD_GPU\"}}");
+            Assert.Contains("HTTP/1.1 403", switchOff);
+
+            // 2. 开启后：缺少 CSRF 返回 403；非白名单返回 400；合法目标返回 200 并触发宿主切换
+            enabled = true;
+            string capsOn = await HttpRawAsync(mgr, $"GET /api/control/capabilities HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: {cookieHeader}\r\nConnection: close\r\n\r\n");
+            Assert.Contains("\"enabled\":true", capsOn);
+            Assert.Contains("CyberHUD_GPU", capsOn);
+
+            string noCsrf = await HttpRawAsync(mgr, $"POST /api/control/theme HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: {cookieHeader}\r\nContent-Type: application/json\r\nContent-Length: 24\r\nConnection: close\r\n\r\n{{\"theme\":\"CyberHUD_GPU\"}}");
+            Assert.Contains("HTTP/1.1 403", noCsrf);
+
+            string badTargetBody = "{\"theme\":\"../evil\"}";
+            string badTarget = await HttpRawAsync(mgr, $"POST /api/control/theme HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: {cookieHeader}\r\nX-LiteMonitor-CSRF: {csrf}\r\nContent-Type: application/json\r\nContent-Length: {Encoding.UTF8.GetByteCount(badTargetBody)}\r\nConnection: close\r\n\r\n{badTargetBody}");
+            Assert.Contains("HTTP/1.1 400", badTarget);
+
+            string okThemeBody = "{\"theme\":\"CyberHUD_GPU\"}";
+            string okTheme = await HttpRawAsync(mgr, $"POST /api/control/theme HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: {cookieHeader}\r\nX-LiteMonitor-CSRF: {csrf}\r\nContent-Type: application/json\r\nContent-Length: {Encoding.UTF8.GetByteCount(okThemeBody)}\r\nConnection: close\r\n\r\n{okThemeBody}");
+            Assert.Contains("HTTP/1.1 200", okTheme);
+            Assert.Equal("CyberHUD_GPU", stub.CurrentTheme);
+
+            string okScenarioBody = "{\"scenarioId\":\"gaming\"}";
+            string okScenario = await HttpRawAsync(mgr, $"POST /api/control/scenario HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: {cookieHeader}\r\nX-LiteMonitor-CSRF: {csrf}\r\nContent-Type: application/json\r\nContent-Length: {Encoding.UTF8.GetByteCount(okScenarioBody)}\r\nConnection: close\r\n\r\n{okScenarioBody}");
+            Assert.Contains("HTTP/1.1 200", okScenario);
+            Assert.Equal("gaming", stub.LastScenario);
+            }
+            finally
+            {
+                cfg.WebServerPassword = oldPwd;
+                cfg.WebServerPasswordHash = oldHash;
+                cfg.WebServerPasswordSalt = oldSalt;
+            }
+        }
+
+        private static string ExtractCookiePair(string httpResponse)
+        {
+            foreach (string line in httpResponse.Split("\r\n"))
+            {
+                if (line.StartsWith("Set-Cookie:", StringComparison.OrdinalIgnoreCase))
+                {
+                    string val = line.Substring("Set-Cookie:".Length).Trim();
+                    int semi = val.IndexOf(';');
+                    return semi > 0 ? val.Substring(0, semi) : val;
+                }
+            }
+            return "";
+        }
+
+        private static string ExtractJsonStringField(string httpResponse, string field)
+        {
+            int bodyStart = httpResponse.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+            if (bodyStart < 0) return "";
+            string body = httpResponse.Substring(bodyStart + 4);
+            string marker = "\"" + field + "\":\"";
+            int idx = body.IndexOf(marker, StringComparison.Ordinal);
+            if (idx < 0) return "";
+            int start = idx + marker.Length;
+            int end = body.IndexOf('"', start);
+            return end > start ? body.Substring(start, end - start) : "";
+        }
+
+        private static async Task<string> HttpRawAsync(WebSessionManager manager, string rawRequest)
+        {
+            TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            try
+            {
+                int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                Task<TcpClient> acceptTask = listener.AcceptTcpClientAsync();
+
+                using (TcpClient client = new TcpClient())
+                {
+                    await client.ConnectAsync(IPAddress.Loopback, port);
+                    using (TcpClient serverClient = await acceptTask)
+                    {
+                        Task handle = manager.HandleClientAsync(serverClient);
+                        byte[] request = Encoding.UTF8.GetBytes(rawRequest);
+                        NetworkStream stream = client.GetStream();
+                        await stream.WriteAsync(request, 0, request.Length);
+                        await stream.FlushAsync();
+
+                        StringBuilder sb = new StringBuilder();
+                        byte[] buffer = new byte[8192];
+                        int read;
+                        while ((read = await stream.ReadAsync(buffer, 0, buffer.Length)) > 0)
+                        {
+                            sb.Append(Encoding.UTF8.GetString(buffer, 0, read));
+                        }
+
+                        await handle;
+                        return sb.ToString();
+                    }
+                }
+            }
+            finally
+            {
+                listener.Stop();
             }
         }
 
@@ -506,22 +686,21 @@ namespace LiteMonitor.Tests
         [Fact]
         public void 快照只在HTML组装处被读取_广播与采样路径不引用它()
         {
-            string path = FindRepoFile(Path.Combine("src", "System", "WebServer", "WebSessionManager.cs"));
-            Assert.True(path != null && File.Exists(path), "找不到 WebSessionManager.cs（仓库根定位失败）");
-            string code = StripLineComments(File.ReadAllText(path));
+            string sessionPath = FindRepoFile(Path.Combine("src", "System", "WebServer", "WebSessionManager.cs"));
+            string routerPath = FindRepoFile(Path.Combine("src", "System", "WebServer", "WebApiRouter.cs"));
+            string staticPath = FindRepoFile(Path.Combine("src", "System", "WebServer", "WebStaticAssetHandler.cs"));
+            Assert.True(sessionPath != null && File.Exists(sessionPath), "找不到 WebSessionManager.cs");
+            Assert.True(routerPath != null && File.Exists(routerPath), "找不到 WebApiRouter.cs");
+            Assert.True(staticPath != null && File.Exists(staticPath), "找不到 WebStaticAssetHandler.cs");
 
-            // 整份文件里只允许出现一次引用 → 不存在"顺手在广播/采样路径也读一次"的推送或轮询
-            Assert.Equal(1, CountOccurrences(code, "WebThemeColorPublisher"));
+            string sessionCode = StripLineComments(File.ReadAllText(sessionPath));
+            string routerCode = StripLineComments(File.ReadAllText(routerPath));
+            string staticCode = StripLineComments(File.ReadAllText(staticPath));
 
-            int htmlBranch = code.IndexOf("WebPageContent.IndexHtml", StringComparison.Ordinal);
-            int snapshotBranch = code.IndexOf("path.StartsWith(\"/api/snapshot\")", StringComparison.Ordinal);
-            int usage = code.IndexOf("WebThemeColorPublisher", StringComparison.Ordinal);
-            Assert.True(htmlBranch >= 0, "找不到 HTML 组装分支");
-            Assert.True(snapshotBranch >= 0, "找不到快照接口分支");
-            // 快照不得出现在快照接口路径里（那里才允许触发采样）
-            Assert.True(usage > snapshotBranch, "快照不能在快照接口路径里被读取");
-            // 且必须紧挨着 HTML 组装分支（同一段代码里）
-            Assert.True(Math.Abs(usage - htmlBranch) < 1000, "快照必须在 HTML 组装分支里被读取");
+            // 广播门面与 API 路由绝不触碰主题快照；仅静态资产处理器单点读取一次。
+            Assert.Equal(0, CountOccurrences(sessionCode, "WebThemeColorPublisher"));
+            Assert.Equal(0, CountOccurrences(routerCode, "WebThemeColorPublisher"));
+            Assert.Equal(1, CountOccurrences(staticCode, "WebThemeColorPublisher"));
         }
 
         /// <summary>去掉行注释（只留代码），用于源码级不变量断言。</summary>

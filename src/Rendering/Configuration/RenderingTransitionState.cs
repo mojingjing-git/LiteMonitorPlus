@@ -2,9 +2,7 @@ using System;
 
 namespace LiteMonitor.Rendering.Configuration;
 
-/// <summary>
-/// 【T02 合同 §3.2】GPU ↔ legacy 运行时切换的阶段。取值与计划 §4.2 :156 **逐字一致，不增不减**。
-/// </summary>
+/// <summary>GPU 呈现与不可用占位切换阶段。</summary>
 public enum RenderingTransitionPhase
 {
     Stable = 0,
@@ -62,7 +60,6 @@ public enum FirstFrameOutcome
 public enum RenderingTransitionTrigger
 {
     UserThemeChange = 0,
-    UserGpuToggle = 1,
     UserLiveToggle = 2,
     UserWdaAcceptance = 3,
     RuntimeFailure = 4,

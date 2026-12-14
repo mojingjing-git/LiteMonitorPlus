@@ -350,7 +350,7 @@ namespace LiteMonitor.Tests
 
             Assert.NotNull(field);
             Assert.Equal(
-                "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAElF/yF1mc8EdJOeUhr/u5vxFJQXVm7oI1cEDuugjRmj5vWM9b14bZ5os1OZD9pDm0Gvj8GXevjHnl10G7kMeOuw==",
+                "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEciv0QkE/IgAZRgjCRqehUFXOh3Hg/EvCGj/6hEGM6sc2XwrZngh4Cdanl5aNbMRv4P4ZFhM6sqbbgb2vkOA/4Q==",
                 (string?)field!.GetRawConstantValue());
         }
 

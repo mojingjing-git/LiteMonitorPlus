@@ -201,7 +201,15 @@ namespace LiteMonitor
         /// <summary>
         /// Build：横屏/任务栏共用布局
         /// </summary>
-        public int Build(List<Column> cols, int taskbarHeight = 32)
+        public int Build(List<Column> cols, int taskbarHeight = 32) =>
+            Build(cols, taskbarHeight, maxPanelWidth: 0);
+
+        /// <summary>
+        /// Build：横屏/任务栏共用布局。
+        /// 横屏模式下传入正数 <paramref name="maxPanelWidth"/> 时，若单行总宽超过屏幕可用宽度，
+        /// 自动将溢出列折行排列，避免窗体超出屏幕工作区或被 Win32 最大尺寸截断。
+        /// </summary>
+        public int Build(List<Column> cols, int taskbarHeight, int maxPanelWidth)
         {
             // ★【F12】受控布局阶段：行高在"有效字体 + 稳定 DPI"下测量并缓存；
             //   绘制帧只消费缓存结果（缓存命中即零成本，DPI/主题代次变化时才重算）。
@@ -213,39 +221,59 @@ namespace LiteMonitor
             if (cols == null || cols.Count == 0) return MinPanelHeight;
             
             var s = _settings.GetStyle();
-            int pad = _padding;
-            int padV = _padding / 2;
+            float dpi = _dpiScale;
+            float userScale = (_settings.UIScale > 0 && double.IsFinite(_settings.UIScale))
+                ? (float)_settings.UIScale
+                : 1.0f;
+            float layoutScale = _mode == LayoutMode.Horizontal ? dpi * userScale : dpi;
+
             bool isTaskbarSingle = (_mode == LayoutMode.Taskbar && _settings.TaskbarSingleLine);
             bool isHorizontalSingle = (_mode == LayoutMode.Horizontal && _settings.HorizontalSingleLine);
+
+            int pad = _padding;
+            int padV = _padding / 2;
+            int cardPadX = 0;
+            int cardPadY = 0;
+            int rowGap = 0;
 
             if (_mode == LayoutMode.Taskbar)
             {
                 padV = 0;
                 _rowH = isTaskbarSingle ? taskbarHeight : taskbarHeight / 2;
             }
+            else
+            {
+                // 横屏 GPU 模式每列是一张带圆角/切角与描边的独立卡片：
+                // 必须预留卡片内边距与行距，避免左侧状态点、底部行和右侧数值撞进卡片圆角边框。
+                pad = Math.Max(_padding, (int)Math.Ceiling(10 * layoutScale));
+                padV = Math.Max((_padding * 2) / 3, (int)Math.Ceiling(8 * layoutScale));
+                cardPadX = Math.Max((int)Math.Ceiling(8 * layoutScale), (int)Math.Round(_t.Layout.GroupPadding * 0.85f));
+                cardPadY = Math.Max((int)Math.Ceiling(5 * layoutScale), (int)Math.Round(_t.Layout.GroupPadding * 0.55f));
+                rowGap = isHorizontalSingle ? 0 : Math.Max((int)Math.Ceiling(2 * layoutScale), 2);
+            }
 
             int totalWidth = pad * 2;
-            float dpi = _dpiScale;
 
             using (var g = CreateMeasurementGraphics())
             {
+                using Font? ownedTaskbarFont = (_mode == LayoutMode.Taskbar)
+                    ? new Font(s.Font, s.Size, s.Bold ? FontStyle.Bold : FontStyle.Regular)
+                    : null;
+
                 foreach (var col in cols)
                 {
-                    // 分别计算 Top 和 Bottom 的所需宽度，然后取最大值
-                    int widthTop = 0;
-                    int widthBottom = 0;
+                    // 分别计算 Top 和 Bottom 的所需宽度（含精确标签/数值拆分宽度），列宽取两者最大值
+                    MetricMeasure topMeasure = MeasureMetricItem(g, col.Top, s, layoutScale, ownedTaskbarFont);
+                    MetricMeasure bottomMeasure = MeasureMetricItem(g, col.Bottom, s, layoutScale, ownedTaskbarFont);
 
+                    col.TopLabelWidth = topMeasure.LabelWidth;
+                    col.TopValueWidth = topMeasure.ValueWidth;
+                    col.BottomLabelWidth = bottomMeasure.LabelWidth;
+                    col.BottomValueWidth = bottomMeasure.ValueWidth;
 
+                    int contentWidth = Math.Max(topMeasure.TotalWidth, bottomMeasure.TotalWidth);
+                    col.ColumnWidth = contentWidth + cardPadX * 2;
 
-                    // 执行测量
-                    widthTop = MeasureMetricItem(g, col.Top, s);
-                    widthBottom = MeasureMetricItem(g, col.Bottom, s);
-
-                    // ★★★ 核心修复：列宽取上下两者的最大值 ★★★
-                    // 这样即使 IP 在下面，列宽也会被 IP 撑大；
-                    // 同时上面的普通项也能利用这个宽度正常显示（虽然左右会有空余，但不会重叠）
-                    col.ColumnWidth = Math.Max(widthTop, widthBottom);
-                    
                     totalWidth += col.ColumnWidth;
                 }
             }
@@ -253,23 +281,42 @@ namespace LiteMonitor
 
              // 组间距逻辑
             int gapBase = (_mode == LayoutMode.Taskbar) ? s.Gap : _settings.HorizontalItemSpacing; 
-            int gap = (int)Math.Round(gapBase * dpi); 
+            int gap = (int)Math.Round(gapBase * layoutScale); 
 
             if (cols.Count > 1) totalWidth += (cols.Count - 1) * gap;
-            PanelWidth = totalWidth;
-            
+
+            int colHeight;
+            if (_mode == LayoutMode.Taskbar)
+            {
+                colHeight = isTaskbarSingle ? _rowH : _rowH * 2;
+            }
+            else
+            {
+                colHeight = isHorizontalSingle
+                    ? _rowH + cardPadY * 2
+                    : _rowH * 2 + rowGap + cardPadY * 2;
+            }
+
+            bool wrapRows = _mode == LayoutMode.Horizontal && maxPanelWidth > 0 && totalWidth > maxPanelWidth;
+            int rowStripGap = wrapRows ? Math.Max((int)Math.Ceiling(6 * layoutScale), Math.Max(gap / 2, 4)) : 0;
+
             // ===== 设置列 Bounds =====
             int x = pad;
+            int y = padV;
+            int colsInRow = 0;
+            int maxRowWidth = 0;
 
             foreach (var col in cols)
             {
-                int colHeight;
-                if (isTaskbarSingle || isHorizontalSingle)
-                    colHeight = _rowH;
-                else
-                    colHeight = _rowH * 2;
-                
-                col.Bounds = new Rectangle(x, padV, col.ColumnWidth, colHeight);
+                if (wrapRows && colsInRow > 0 && x + col.ColumnWidth + pad > maxPanelWidth)
+                {
+                    maxRowWidth = Math.Max(maxRowWidth, x - gap + pad);
+                    x = pad;
+                    y += colHeight + rowStripGap;
+                    colsInRow = 0;
+                }
+
+                col.Bounds = new Rectangle(x, y, col.ColumnWidth, colHeight);
 
                 if (_mode == LayoutMode.Taskbar)
                 {
@@ -286,70 +333,120 @@ namespace LiteMonitor
                 }
                 else
                 {
-                    // 横屏模式
+                    // 横屏模式：内容行严格内缩在卡片安全区内
+                    int innerX = col.Bounds.X + cardPadX;
+                    int innerW = Math.Max(1, col.Bounds.Width - cardPadX * 2);
+                    int topY = col.Bounds.Y + cardPadY;
+
                     if (isHorizontalSingle)
                     {
-                        // 单行模式：Top 居中显示，隐藏 Bottom
-                        col.BoundsTop = new Rectangle(col.Bounds.X, col.Bounds.Y, col.Bounds.Width, _rowH);
+                        col.BoundsTop = new Rectangle(innerX, topY, innerW, _rowH);
                         col.BoundsBottom = Rectangle.Empty;
                     }
                     else
                     {
-                        // 默认双行模式
-                        col.BoundsTop = new Rectangle(col.Bounds.X, col.Bounds.Y, col.Bounds.Width, _rowH);
-                        col.BoundsBottom = new Rectangle(col.Bounds.X, col.Bounds.Y + _rowH, col.Bounds.Width, _rowH);
+                        col.BoundsTop = new Rectangle(innerX, topY, innerW, _rowH);
+                        col.BoundsBottom = new Rectangle(innerX, topY + _rowH + rowGap, innerW, _rowH);
                     }
                 }
-                
-                // [补充修正] 如果是 NET.IP 混合列，我们需要告诉 Renderer 不要画 Label 区域，而是全宽显示
-                // 但由于 Renderer 是根据 (LabelRect, ValueRect) 绘图的，而 HorizontalLayout 不负责计算具体的 LabelRect
-                // 所以我们依赖 TaskbarRenderer 的逻辑：它会看 Label 是否为空。
-                // 只要列宽足够（ColumnWidth 够大），TaskbarRenderer 右对齐 Value 时就不会出问题。
 
                 x += col.ColumnWidth + gap;
+                colsInRow++;
             }
 
-            return padV * 2 + ((isTaskbarSingle || isHorizontalSingle) ? _rowH : _rowH * 2);
+            if (wrapRows)
+            {
+                if (colsInRow > 0)
+                {
+                    maxRowWidth = Math.Max(maxRowWidth, x - gap + pad);
+                }
+                PanelWidth = Math.Max(maxRowWidth, pad * 2);
+                return y + colHeight + padV;
+            }
+
+            PanelWidth = totalWidth;
+            return padV * 2 + colHeight;
         }
+
+        private int MeasureTextWidth(Graphics g, string text, Font font)
+        {
+            int measured = TextRenderer.MeasureText(
+                g,
+                text,
+                font,
+                new Size(int.MaxValue, int.MaxValue),
+                TextFormatFlags.NoPadding).Width;
+
+            if (_mode != LayoutMode.Horizontal) return measured;
+
+            // GPU 横屏前景使用 DirectWrite（DIP 单位，1pt = 4/3 DIP），而 Theme.FontItem/FontValue
+            // 为 GDI Point 单位；将 GDI 测量宽按 72/96 (=0.75) 并叠加 12% DirectWrite 字形余量换算，
+            // 兼顾与实际绘制字宽精确对齐、零截断且不在卡片中间留下多余空白。
+            const float GdiPointToDirectWriteWidthFactor = 0.84f;
+            float gDpiScale = g.DpiX > 0 ? g.DpiX / 96f : 1f;
+            float dpiRatio = (MathF.Abs(gDpiScale - _dpiScale) > 0.05f && gDpiScale > 0.1f)
+                ? (_dpiScale / gDpiScale)
+                : 1f;
+            return (int)Math.Ceiling(measured * dpiRatio * GdiPointToDirectWriteWidthFactor);
+        }
+
+        private readonly record struct MetricMeasure(int TotalWidth, int LabelWidth, int ValueWidth);
 
         // ★ 运行期事实：调用方传的是 Column.Top / Column.Bottom（两者都是 MetricItem?），
         //   而本方法体第一行就有既存的 null 守卫（item == null → 返回 0）⇒ 形参如实声明为可空，
         //   守卫从"多余检查"变成"真正的契约"，行为不变。
-        private int MeasureMetricItem(Graphics g, MetricItem? item, Settings.TBStyle s)
+        private MetricMeasure MeasureMetricItem(Graphics g, MetricItem? item, Settings.TBStyle s, float layoutScale, Font? ownedTaskbarFont = null)
         {
-            if (item == null) return 0;
+            if (item == null) return default;
 
             float dpi = _dpiScale;
+            float horizontalScale = Math.Max(dpi, layoutScale);
 
             // [通用逻辑] 如果隐藏标签 (ShortLabel 为空 或 " ")，则只计算文本宽
             if (string.IsNullOrEmpty(item.ShortLabel) || item.ShortLabel == " ")
             {
-                // 对于 Dashboard/IP 类，直接使用当前文本作为测量依据
+                // 对于 Dashboard/IP 类，直接使用当前文本作为测量依据；缺失态退回状态文案
                 string valText = item.TextValue ?? item.GetFormattedText(true);
-                if (string.IsNullOrEmpty(valText)) return 0;
+                if (string.IsNullOrEmpty(valText) && _mode != LayoutMode.Taskbar && item.HardwarePresentation is { HasValue: false } missingEmpty)
+                {
+                    valText = missingEmpty.StatusText;
+                }
+                if (string.IsNullOrEmpty(valText)) return default;
 
                 Font valFont;
                 bool disposeFont = false;
 
                 if (_mode == LayoutMode.Taskbar)
                 {
-                    valFont = new Font(s.Font, s.Size, s.Bold ? FontStyle.Bold : FontStyle.Regular);
-                    disposeFont = true;
+                    if (ownedTaskbarFont != null)
+                    {
+                        valFont = ownedTaskbarFont;
+                    }
+                    else
+                    {
+                        valFont = new Font(s.Font, s.Size, s.Bold ? FontStyle.Bold : FontStyle.Regular);
+                        disposeFont = true;
+                    }
                 }
                 else
                 {
-                    // ★【F12】主题字体可能已被释放 ⇒ 走可测量字体（必要时退回系统字体）。
-                    valFont = ResolveFont(_t.FontItem);
+                    // 横屏 GPU 前景以 ForegroundTextRole.Body（即 FontValue 等宽粗体）绘制隐藏标签项，
+                    // 必须用 FontValue 测量，避免按较窄的 FontItem 测量导致长值文本（如运行时间/IP）挤压裁切。
+                    valFont = ResolveFont(_t.FontValue);
                 }
 
                 try
                 {
-                    int w = TextRenderer.MeasureText(g, valText, valFont,
-                        new Size(int.MaxValue, int.MaxValue),
-                        TextFormatFlags.NoPadding).Width;
-                    
-                    // 纯文本项建议稍微加一点点左右 padding，防止紧贴
-                    return w + 4;
+                    int w = MeasureTextWidth(g, valText, valFont);
+
+                    if (_mode == LayoutMode.Horizontal)
+                    {
+                        int statusPrefix = (int)Math.Ceiling(9 * horizontalScale);
+                        int safety = (int)Math.Ceiling(4 * horizontalScale);
+                        return new MetricMeasure(statusPrefix + w + safety, 0, w + safety);
+                    }
+
+                    return new MetricMeasure(w + 4, 0, w + 4);
                 }
                 finally
                 {
@@ -366,10 +463,18 @@ namespace LiteMonitor
 
                 if (_mode == LayoutMode.Taskbar)
                 {
-                    var fs = s.Bold ? FontStyle.Bold : FontStyle.Regular;
-                    var f = new Font(s.Font, s.Size, fs);
-                    labelFont = f; valueFont = f;
-                    disposeFont = true;
+                    if (ownedTaskbarFont != null)
+                    {
+                        labelFont = ownedTaskbarFont;
+                        valueFont = ownedTaskbarFont;
+                    }
+                    else
+                    {
+                        var fs = s.Bold ? FontStyle.Bold : FontStyle.Regular;
+                        var f = new Font(s.Font, s.Size, fs);
+                        labelFont = f; valueFont = f;
+                        disposeFont = true;
+                    }
                 }
                 else
                 {
@@ -380,23 +485,54 @@ namespace LiteMonitor
 
                 try
                 {
-                    int wLabel = TextRenderer.MeasureText(g, label, labelFont,
-                        new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding).Width;
+                    int wLabel = MeasureTextWidth(g, label, labelFont);
 
-                    // 2. Value (使用样本值估算 或 真实值)
+                    // 2. Value (使用样本值估算 与 当前真实值取较大者，避免真实值超宽溢出)
                     string sample = GenerateSampleText(item);
+                    if (_mode == LayoutMode.Taskbar && !item.Key.StartsWith("DASH.", StringComparison.OrdinalIgnoreCase))
+                        sample = "! " + sample;
 
-                    int wValue = TextRenderer.MeasureText(g, sample, valueFont,
-                        new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding).Width;
+                    int wValue = MeasureTextWidth(g, sample, valueFont);
+
+                    if (_mode == LayoutMode.Horizontal)
+                    {
+                        string actualText = item.TextValue ?? item.GetFormattedText(true);
+                        if (!string.IsNullOrEmpty(actualText))
+                        {
+                            int actualWidth = MeasureTextWidth(g, actualText, valueFont);
+                            wValue = Math.Max(wValue, actualWidth);
+                        }
+                    }
+
+                    if (_mode != LayoutMode.Taskbar && item.HardwarePresentation is { HasValue: false } missing)
+                    {
+                        int statusWidth = MeasureTextWidth(g, missing.StatusText, valueFont);
+                        wValue = Math.Max(wValue, statusWidth);
+                    }
 
                     // 3. Padding
                     int paddingX;
-                    if (_mode == LayoutMode.Taskbar || _settings.HorizontalFollowsTaskbar)
+                    if (_mode == LayoutMode.Taskbar)
                         paddingX = (int)Math.Round(s.Inner * dpi);
+                    else if (_settings.HorizontalFollowsTaskbar)
+                        paddingX = Math.Max((int)Math.Round(s.Inner * layoutScale), (int)Math.Ceiling(6 * horizontalScale));
                     else
-                        paddingX = (int)Math.Round(_settings.HorizontalInnerSpacing * dpi);
+                        paddingX = Math.Max((int)Math.Round(_settings.HorizontalInnerSpacing * layoutScale), (int)Math.Ceiling(6 * horizontalScale));
 
-                    return wLabel + wValue + paddingX;
+                    if (_mode == LayoutMode.Horizontal)
+                    {
+                        int labelSafety = (int)Math.Ceiling(2 * horizontalScale);
+                        int valueSafety = (int)Math.Ceiling(3 * horizontalScale);
+                        int statusPrefix = (int)Math.Ceiling(9 * horizontalScale);
+                        int measuredLabel = wLabel + labelSafety;
+                        int measuredValue = wValue + valueSafety;
+                        return new MetricMeasure(
+                            statusPrefix + measuredLabel + paddingX + measuredValue,
+                            measuredLabel,
+                            measuredValue);
+                    }
+
+                    return new MetricMeasure(wLabel + wValue + paddingX, wLabel, wValue);
                 }
                 finally
                 {
@@ -474,14 +610,27 @@ namespace LiteMonitor
                 int hash = 17;
                 foreach (var col in cols)
                 {
-                    // 直接计算 Top 和 Bottom 的特征哈希，不再生成中间样本字符串
+                    // 直接计算 Top 和 Bottom 的特征哈希（含短标签与缺失态文案，避免显卡简称就绪后列宽滞后）
                     void AddItemToHash(MetricItem? item)
                     {
                         if (item == null) return;
+                        string shortLabel = item.ShortLabel ?? "";
+                        hash = hash * 31 + shortLabel.Length;
+                        foreach (char c in shortLabel) hash = (hash << 5) - hash + c;
+
                         string text = item.TextValue ?? item.GetFormattedText(true);
                         hash = hash * 31 + text.Length;
                         // 关键：数字位宽一致，所以只对非数字字符（单位、小数点）做哈希
                         foreach (char c in text) if (!char.IsDigit(c)) hash = (hash << 5) - hash + c;
+
+                        string? statusText = item.HardwarePresentation is { HasValue: false } missing
+                            ? missing.StatusText
+                            : null;
+                        if (!string.IsNullOrEmpty(statusText))
+                        {
+                            hash = hash * 31 + statusText.Length;
+                            foreach (char c in statusText) hash = (hash << 5) - hash + c;
+                        }
                     }
 
                     AddItemToHash(col.Top);
@@ -503,5 +652,11 @@ namespace LiteMonitor
         // ★★ B 方案新增：上下行布局由 Layout 计算，不再由 Renderer 处理
         public Rectangle BoundsTop = Rectangle.Empty;
         public Rectangle BoundsBottom = Rectangle.Empty;
+
+        // 横屏 GPU 前景消费的精确标签/数值测量宽度（物理像素；0 表示未测量，前景回退按比例拆分）
+        public int TopLabelWidth;
+        public int TopValueWidth;
+        public int BottomLabelWidth;
+        public int BottomValueWidth;
     }
 }

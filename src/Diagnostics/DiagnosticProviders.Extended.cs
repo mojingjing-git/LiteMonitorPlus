@@ -31,7 +31,6 @@ public sealed class RenderingDiagnosticProvider : IDiagnosticProvider
         var facts = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["themeUsesGpuMaterial"] = s.ThemeUsesGpuMaterial.ToString(),
-            ["gpuEffectsEnabled"] = s.GpuEffectsEnabled.ToString(),
             ["presentationActive"] = s.PresentationActive.ToString(),
             ["liveBackgroundActive"] = s.LiveBackgroundActive.ToString(),
             ["liveBackgroundRequested"] = s.LiveBackgroundRequested.ToString(),
@@ -41,7 +40,10 @@ public sealed class RenderingDiagnosticProvider : IDiagnosticProvider
         if (!string.IsNullOrWhiteSpace(s.FailureOrFallbackCode)) facts["failureOrFallbackCode"] = s.FailureOrFallbackCode!;
 
         bool warning = lines.Any(l =>
-            l.Kind is RenderingRouteStatusKind.NotStarted or RenderingRouteStatusKind.LiveBackgroundUnavailable);
+            l.Kind is RenderingRouteStatusKind.NotStarted
+                or RenderingRouteStatusKind.LiveBackgroundUnavailable
+                or RenderingRouteStatusKind.GpuThemeUnavailable
+                or RenderingRouteStatusKind.GpuGuardConservative);
         string summary = lines.Count == 0 ? "no route state" : string.Join("; ", lines.Select(l => l.Kind));
         string? reason = warning ? s.FailureOrFallbackCode ?? "rendering_not_active" : null;
         return new DiagnosticModuleSnapshot(

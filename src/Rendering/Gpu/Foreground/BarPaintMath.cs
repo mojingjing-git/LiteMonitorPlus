@@ -3,8 +3,7 @@ using LiteMonitor.Rendering.Contracts;
 namespace LiteMonitor.Rendering.Gpu.Foreground;
 
 /// <summary>
-/// Pure color and texture math shared by the GPU bar painter. The classic
-/// GDI+ route keeps its own implementation; parity tests pin the two together.
+/// Pure color and texture math used by the GPU bar painter.
 /// </summary>
 public static class BarPaintMath
 {

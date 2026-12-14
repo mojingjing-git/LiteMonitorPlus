@@ -4,22 +4,15 @@ namespace LiteMonitor.Rendering.Configuration;
 
 public enum RenderingRoute
 {
-    Legacy,
-    GpuFixedInput,
-    GpuLiveBackground,
-    /// <summary>GPU 主题在本机不可用（设备创建失败/安全模式/特效开关关闭）：面板显示占位，不派生经典外观。</summary>
-    GpuUnavailable
+    /// <summary>GPU 渲染不可用（安全模式、配置缺失/非法或硬件初始化失败）：面板显示轻量中性占位。</summary>
+    GpuUnavailable = 0,
+    GpuFixedInput = 1,
+    GpuLiveBackground = 2
 }
 
-/// <summary>
-/// 【T02 合同 §3.1 / 裁决 D9 配套】期望路由的输入。
-/// <para><c>WindowIsLayered</c> 是**唯一**新增成员，且为**尾部可选参数、默认 false</c>：
-/// 既有 <c>src/UI/UIController.cs:941-946</c> 的 4 处具名参数构造**无需改动即可编译**，
-/// 且未显式传入时 <c>Decide</c> 的输出与改造前**逐位相同**（合同 §3.1"既有行为零变化"）。</para>
-/// </summary>
+/// <summary>主面板 GPU 渲染路线判定输入。</summary>
 public sealed record RenderingRouteRequest(
     ThemeRenderingConfig? Configuration,
-    bool GpuEffectsEnabled,
     bool LiveBackgroundEnabled,
     bool WdaCapturePolicyAccepted,
     bool SafeMode,
@@ -33,12 +26,14 @@ public sealed record RenderingRouteDecision(
     string? FallbackCode,
     IReadOnlyList<string> Errors)
 {
+    /// <summary>当前生效的着色器家族。</summary>
+    public ShaderFamily EffectiveFamily { get; init; } = ShaderFamily.LiquidGlass;
+
+    /// <summary>当前生效的背景源模式（wallpaper 无需 WDA；live 在未授权时优雅降级为 wallpaper）。</summary>
+    public BackdropSourceMode EffectiveBackdropMode { get; init; } = BackdropSourceMode.None;
+
     /// <summary>
-    /// 是否要求 GPU 呈现（仅 GpuFixedInput/GpuLiveBackground）。
-    /// <para>★ 路由三态语义：Classic（<see cref="RenderingRoute.Legacy"/>）/
-    /// GPU 呈现（本属性为 true）/ GPU 主题不可用占位（<see cref="RenderingRoute.GpuUnavailable"/>）。
-    /// "启动宿主 / 出帧 / 发布场景 / 自动重试"类判定必须用本属性；
-    /// GpuUnavailable 与 Legacy 同属"非 GPU 呈现"，但前者面板显示占位而非经典渲染。</para>
+    /// 是否要求启动 GPU 呈现（仅 <see cref="RenderingRoute.GpuFixedInput"/> 与 <see cref="RenderingRoute.GpuLiveBackground"/>）。
     /// </summary>
     public bool GpuPresentationRequested =>
         Route is RenderingRoute.GpuFixedInput or RenderingRoute.GpuLiveBackground;
@@ -53,53 +48,36 @@ public static class RenderingRoutePolicy
         ThemeRenderingConfig? configuration = request.Configuration;
         if (configuration is null)
         {
-            return Legacy("rendering_configuration_absent");
+            return GpuUnavailable("rendering_configuration_absent", MaterialKind.None, ShaderFamily.LiquidGlass, []);
         }
 
         IReadOnlyList<string> errors = configuration.Validate();
         if (errors.Count > 0)
         {
-            // GPU 主题配置非法 ⇒ 占位（不再派生经典外观）；经典主题非法 ⇒ 照旧 legacy + 诊断。
-            return configuration.IsGpuRequested
-                ? GpuUnavailable("rendering_configuration_invalid", MaterialKind.Legacy, errors)
-                : new RenderingRouteDecision(
-                    RenderingRoute.Legacy,
-                    RenderBackendKind.LegacyGdiPlus,
-                    MaterialKind.Legacy,
-                    CaptureRequested: false,
-                    FallbackCode: "rendering_configuration_invalid",
-                    errors);
+            return GpuUnavailable("rendering_configuration_invalid", MaterialKind.None, ShaderFamily.LiquidGlass, errors);
         }
 
-        string backend = configuration.Backend.Trim().ToLowerInvariant();
-        string material = configuration.Material.Trim().ToLowerInvariant();
-        if (backend == ThemeRenderingConfig.LegacyBackend)
+        if (!ThemeSchemaRegistry.TryResolveFamily(configuration, out ShaderFamily family))
         {
-            return Legacy(null);
+            return GpuUnavailable("rendering_configuration_invalid", MaterialKind.None, ShaderFamily.LiquidGlass, errors);
         }
 
-        // 走到这里必为 GPU 主题（Validate 保证 backend ∈ {gpu, legacy}）。
-        // ★ 安全模式 / 用户关闭 GPU 特效 ⇒ GPU 主题"本机不可用"占位，
-        //   不再派生经典外观；期望路由保留占位语义，用户选择不被改写。
-        MaterialKind materialKind = material switch
-        {
-            ThemeRenderingConfig.LiquidGlassMaterial => MaterialKind.LiquidGlass,
-            ThemeRenderingConfig.CyberPunkMaterial => MaterialKind.CyberPunk,
-            _ => MaterialKind.Legacy
-        };
+        MaterialKind materialKind = ThemeSchemaRegistry.ToLegacyMaterialId(family) == ThemeRenderingConfig.LiquidGlassMaterial
+            ? MaterialKind.LiquidGlass
+            : MaterialKind.CyberPunk;
 
         if (request.SafeMode)
         {
-            return GpuUnavailable("safe_mode", materialKind, errors);
+            return GpuUnavailable("safe_mode", materialKind, family, errors);
         }
 
-        if (!request.GpuEffectsEnabled)
-        {
-            return GpuUnavailable("gpu_effects_opt_in_required", materialKind, errors);
-        }
+        BackdropSourceMode requestedBackdrop = ThemeSchemaRegistry.ResolveBackdropMode(configuration, family);
 
-        if (materialKind == MaterialKind.CyberPunk ||
-            UsesFixedNamedVisualPreset(configuration))
+        // 非透传家族或显式指定纯色/程序化背景的主题永不触发桌面捕获。
+        if (family is ShaderFamily.CyberHud or ShaderFamily.VaporSynth or ShaderFamily.NixieBrass or ShaderFamily.CrtTerminal ||
+            UsesFixedNamedVisualPreset(configuration) ||
+            requestedBackdrop == BackdropSourceMode.None ||
+            (requestedBackdrop == BackdropSourceMode.Procedural && HasExplicitBackdropMode(configuration)))
         {
             return new RenderingRouteDecision(
                 RenderingRoute.GpuFixedInput,
@@ -107,22 +85,53 @@ public static class RenderingRoutePolicy
                 materialKind,
                 CaptureRequested: false,
                 FallbackCode: null,
-                errors);
+                errors)
+            {
+                EffectiveFamily = family,
+                EffectiveBackdropMode = requestedBackdrop
+            };
         }
 
-        // The material declares live-background capability/default in the theme,
-        // while the user setting is the independent opt-in. A packaged default
-        // of false must not make the settings switch ineffective.
-        bool liveBackground = request.LiveBackgroundEnabled;
-        if (!liveBackground)
+        // FrostedMinimal 若仅要求 wallpaper，不强制升级到 live。
+        if (family == ShaderFamily.FrostedMinimal && requestedBackdrop == BackdropSourceMode.Wallpaper)
         {
             return new RenderingRouteDecision(
                 RenderingRoute.GpuFixedInput,
                 RenderBackendKind.Gpu,
-                MaterialKind.LiquidGlass,
+                materialKind,
                 CaptureRequested: false,
                 FallbackCode: null,
-                errors);
+                errors)
+            {
+                EffectiveFamily = family,
+                EffectiveBackdropMode = BackdropSourceMode.Wallpaper
+            };
+        }
+
+        // LiquidGlass：
+        // - 主题显式声明 backdropMode="live"（如内置统一 LiquidGlass_GPU）时直接请求实时桌面捕获，
+        //   不再被全局开关静默降级为壁纸，仅需一次 WDA 隐私确认；
+        // - 主题声明 backdropMode="wallpaper" 或遗留 liveBackground 字段时，默认走零 WDA 壁纸光学透镜；
+        //   当用户在设置中显式开启「实时桌面背景」（LiveBackgroundEnabled）时统一升级为实时捕获。
+        bool explicitLiveTheme =
+            HasExplicitBackdropMode(configuration) &&
+            requestedBackdrop == BackdropSourceMode.Live;
+
+        if (!explicitLiveTheme && !request.LiveBackgroundEnabled)
+        {
+            return new RenderingRouteDecision(
+                RenderingRoute.GpuFixedInput,
+                RenderBackendKind.Gpu,
+                materialKind,
+                CaptureRequested: false,
+                FallbackCode: null,
+                errors)
+            {
+                EffectiveFamily = family,
+                EffectiveBackdropMode = requestedBackdrop == BackdropSourceMode.Procedural
+                    ? BackdropSourceMode.Procedural
+                    : BackdropSourceMode.Wallpaper
+            };
         }
 
         if (!request.WdaCapturePolicyAccepted)
@@ -130,18 +139,16 @@ public static class RenderingRoutePolicy
             return new RenderingRouteDecision(
                 RenderingRoute.GpuFixedInput,
                 RenderBackendKind.Gpu,
-                MaterialKind.LiquidGlass,
+                materialKind,
                 CaptureRequested: false,
                 FallbackCode: "wda_capture_policy_not_accepted",
-                errors);
+                errors)
+            {
+                EffectiveFamily = family,
+                EffectiveBackdropMode = BackdropSourceMode.Wallpaper
+            };
         }
 
-        // 【步0 实验 2026-10-24 / R3 §3.2】layered 判定降级为**仅诊断**。
-        // 原硬闸（T02 合同 GPU-003："分层 ⇒ GpuFixedInput + wda_capture_policy_unsupported_on_layered_window"）
-        // 的前提"WS_EX_LAYERED 与 WDA_EXCLUDEFROMCAPTURE 互斥"已被 legacy 路线在**同一块分层窗口**
-        // （Opacity=0.85）上实测证伪（R3 §1.4：生效模式=Glass、已发布帧持续增长、亲和性 0x11）。
-        // 本实验不再因分层改变 Route；分层事实以诊断条目记入 Errors，供状态行与排障读取。
-        // 实测结论决定本改动去留（R3 §3.4 三分支：A 保留 / C 强制不透明 / B 另出计划）。
         if (request.WindowIsLayered)
         {
             errors = errors.Append("diagnostic_window_is_layered").ToList();
@@ -150,11 +157,21 @@ public static class RenderingRoutePolicy
         return new RenderingRouteDecision(
             RenderingRoute.GpuLiveBackground,
             RenderBackendKind.Gpu,
-            MaterialKind.LiquidGlass,
+            materialKind,
             CaptureRequested: true,
             FallbackCode: null,
-            errors);
+            errors)
+        {
+            EffectiveFamily = family,
+            EffectiveBackdropMode = BackdropSourceMode.Live
+        };
     }
+
+    private static bool HasExplicitBackdropMode(ThemeRenderingConfig configuration) =>
+        configuration.Parameters is { } parameters &&
+        parameters.TryGetValue("backdropMode", out System.Text.Json.JsonElement value) &&
+        value.ValueKind == System.Text.Json.JsonValueKind.String &&
+        !string.IsNullOrWhiteSpace(value.GetString());
 
     private static bool UsesFixedNamedVisualPreset(
         ThemeRenderingConfig configuration)
@@ -183,31 +200,20 @@ public static class RenderingRoutePolicy
                    StringComparison.OrdinalIgnoreCase);
     }
 
-    private static RenderingRouteDecision Legacy(string? fallbackCode) =>
-        new(
-            RenderingRoute.Legacy,
-            RenderBackendKind.LegacyGdiPlus,
-            MaterialKind.Legacy,
-            CaptureRequested: false,
-            fallbackCode,
-            []);
-
-    /// <summary>GPU 主题在本机不可用（安全模式 / 特效开关关闭 / 配置非法）：面板显示占位。</summary>
     private static RenderingRouteDecision GpuUnavailable(
         string reasonCode,
         MaterialKind material,
+        ShaderFamily family,
         IReadOnlyList<string> errors) =>
         new(
             RenderingRoute.GpuUnavailable,
-            RenderBackendKind.Gpu,
+            RenderBackendKind.None,
             material,
             CaptureRequested: false,
             reasonCode,
-            errors);
-
-    private static bool GetBoolean(
-        IReadOnlyDictionary<string, System.Text.Json.JsonElement> values,
-        string key) =>
-        values.TryGetValue(key, out System.Text.Json.JsonElement value) &&
-        value.ValueKind == System.Text.Json.JsonValueKind.True;
+            errors)
+        {
+            EffectiveFamily = family,
+            EffectiveBackdropMode = BackdropSourceMode.None
+        };
 }

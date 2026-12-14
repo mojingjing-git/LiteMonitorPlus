@@ -12,7 +12,7 @@
 |---|---|---|---|
 | `INetworkTrafficEventSource` | `src/System/NetworkTraffic/INetworkTrafficEventSource.cs` | 事件源抽象：生命周期（Start/Stop）、源状态、丢事件计数、解码成功的传输事件回调 | 不做排除判定，不做窗口统计 |
 | `EtwNetworkTrafficEventSource` | `src/System/NetworkTraffic/EtwNetworkTrafficEventSource.cs` | 私有 ETW 会话生命周期、provider 启用、载荷解码、事件分类 | 不做统计，不做排除 |
-| `TrafficPayloadReader` / `NativePayloadReader` / `ArrayPayloadReader` | `src/System/NetworkTraffic/TrafficPayloadReader.cs` | 载荷读取抽象与两种实现（原生内存零拷贝 / 托管字节数组） | 不解释载荷语义 |
+| `ITrafficPayloadReader` / `NativePayloadReader` / `ArrayPayloadReader` | `src/System/NetworkTraffic/TrafficPayloadReader.cs` | 载荷读取接口与两种只读值类型实现（原生内存零拷贝 / 托管字节数组），配合泛型解码方法避免堆分配 | 不解释载荷语义 |
 | `IpKey`、`NetworkTrafficEvent`、`NetworkTrafficProtocol` / `NetworkTrafficDirection` / `NetworkTrafficEventKind` / `RetransmitPolicy` / `TrafficSourceStatus` | `src/System/NetworkTraffic/NetworkTrafficModel.cs`、`INetworkTrafficEventSource.cs` | 免分配的地址键、事件记录与契约枚举 | 不含行为 |
 | `IpExclusionRules` / `IpRuleError` / `IpRuleCompilationResult` | `src/System/NetworkTraffic/IpExclusionRules.cs` | 规则解析、规范化、去重、上限、编译后的精确匹配集合、逐条错误 | 不接触事件 |
 | `INetworkAdapterAttributor` / `NetworkAdapterResolver` / `NetworkAdapterInfo` | `src/System/NetworkTraffic/NetworkAdapterResolver.cs` | 本地地址 → 网卡索引映射，归属歧义判定 | 不做统计 |

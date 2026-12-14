@@ -23,29 +23,23 @@ namespace LiteMonitor.src.UI.SettingsPage
                 ThemeRenderingConfig.GpuBackend,
                 StringComparison.OrdinalIgnoreCase);
 
-        /// <summary>「主题声明路线」行文本。</summary>
         public static string ThemeRouteText(bool chinese)
         {
             ThemeRenderingConfig? rendering = ThemeManager.Current.Rendering;
             if (!IsGpuTheme(rendering))
             {
                 return ZH(chinese,
-                    "GDI+ 旧路线（主题未声明 GPU 材质）",
-                    "GDI+ legacy (theme declares no GPU material)");
+                    "无效渲染配置（需要 GPU 主题）",
+                    "Invalid rendering configuration (GPU theme required)");
             }
 
             string material = rendering!.Material ?? string.Empty;
             return ZH(chinese, $"GPU 材质（{material}）", $"GPU material ({material})");
         }
 
-        /// <summary>
-        /// 状态行取数的唯一入口：设置页、诊断中心与诊断包共用，避免两处字段漂移
-        /// （漏传一个字段就会让诊断包看不到"本机不可用"）。
-        /// </summary>
         public static RenderingRouteStatusSnapshot ComposeSnapshot(
             Settings config, UIController? ui, bool windowIsLayered) => new(
             ThemeUsesGpuMaterial: IsGpuTheme(ThemeManager.Current.Rendering),
-            GpuEffectsEnabled: config.GpuThemeEffectsEnabled,
             PresentationActive: ui?.IsGpuPresentationActive == true,
             LiveBackgroundActive: ui?.IsGpuLiveBackgroundActive == true,
             LiveBackgroundRequested: ui?.IsGpuLiveBackgroundRequested == true,
@@ -59,7 +53,7 @@ namespace LiteMonitor.src.UI.SettingsPage
 
         /// <summary>状态行聚合（取数自 Config / UI / MainForm；null 传播安全）。</summary>
         public static IReadOnlyList<string> ComposeStatusLines(
-            Settings config, UIController? ui, MainForm? mainForm, bool chinese)
+            Settings config, UIController? ui, MainForm? mainForm, bool chinese, bool includeDetails = true)
         {
             var snapshot = ComposeSnapshot(
                 config,
@@ -71,13 +65,11 @@ namespace LiteMonitor.src.UI.SettingsPage
             {
                 string key = line.Kind switch
                 {
-                    RenderingRouteStatusKind.ThemeDeclaresLegacy => "Menu.RouteStatus.LegacyTheme",
                     RenderingRouteStatusKind.GpuRunning => "Menu.RouteStatus.GpuRunning",
                     RenderingRouteStatusKind.LiveBackgroundOn => "Menu.RouteStatus.LiveBackgroundOn",
                     RenderingRouteStatusKind.LiveBackgroundOff => "Menu.RouteStatus.LiveBackgroundOff",
                     RenderingRouteStatusKind.LiveBackgroundUnavailable => "Menu.RouteStatus.LiveBackgroundUnavailable",
                     RenderingRouteStatusKind.NotStarted => "Menu.RouteStatus.NotStarted",
-                    // 【S06】守卫原因码转易懂文案；原码已由 Detail 追加展示，排障信息不丢。
                     RenderingRouteStatusKind.GpuGuardConservative => string.Equals(
                         line.Detail,
                         "gpu_startup_guard_storage_unavailable",
@@ -90,17 +82,29 @@ namespace LiteMonitor.src.UI.SettingsPage
                     _ => "Menu.RouteStatus.NotStarted"
                 };
                 string text = LanguageManager.T(key);
-                lines.Add(string.IsNullOrWhiteSpace(line.Detail) ? text : $"{text} [{line.Detail}]");
+                lines.Add(!includeDetails || string.IsNullOrWhiteSpace(line.Detail) ? text : $"{text} [{line.Detail}]");
             }
 
             return lines;
         }
 
-        /// <summary>单行摘要（表格行用）：取第一条状态行。</summary>
+        /// <summary>当前主题特效与背景状态的简短摘要。</summary>
         public static string ComposeStatusSummary(
-            Settings config, UIController? ui, MainForm? mainForm, bool chinese) =>
-            ComposeStatusLines(config, ui, mainForm, chinese).FirstOrDefault()
+            Settings config, UIController? ui, MainForm? mainForm, bool chinese)
+        {
+            var snapshot = ComposeSnapshot(config, ui, windowIsLayered: false);
+            if (snapshot.ThemeUsesGpuMaterial && snapshot.PresentationActive)
+            {
+                return LanguageManager.T(snapshot.LiveBackgroundActive
+                    ? "Menu.ThemeEffectStatus.Live"
+                    : snapshot.LiveBackgroundRequested
+                        ? "Menu.ThemeEffectStatus.Unavailable"
+                        : "Menu.ThemeEffectStatus.Fixed");
+            }
+
+            return ComposeStatusLines(config, ui, mainForm, chinese, includeDetails: false).FirstOrDefault()
                 ?? ZH(chinese, "（无状态）", "(no status)");
+        }
 
         /// <summary>多行详情（全行块用）：全部状态行。</summary>
         public static string ComposeStatusDetail(

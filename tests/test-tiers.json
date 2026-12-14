@@ -29,20 +29,6 @@
     },
     {
       "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.AppearanceBackdropSourceTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.AppearanceOptionsTests",
-      "tier": 2,
-      "capabilities": [],
-      "methods": []
-    },
-    {
-      "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.ApplyOperationResultContractTests",
       "tier": 1,
       "capabilities": [],
@@ -312,6 +298,13 @@
     },
     {
       "assembly": "LiteMonitor.Tests",
+      "class": "LiteMonitor.Tests.GpuOnlyV2ContractTests",
+      "tier": 2,
+      "capabilities": [],
+      "methods": []
+    },
+    {
+      "assembly": "LiteMonitor.Tests",
       "class": "LiteMonitor.Tests.GpuPresentationTransitionTests",
       "tier": 4,
       "capabilities": [
@@ -425,11 +418,9 @@
     },
     {
       "assembly": "LiteMonitor.Tests",
-      "class": "LiteMonitor.Tests.LiveGlassLifecycleTests",
-      "tier": 4,
-      "capabilities": [
-        "Desktop"
-      ],
+      "class": "LiteMonitor.Tests.LayoutConfigTests",
+      "tier": 2,
+      "capabilities": [],
       "methods": []
     },
     {
@@ -906,7 +897,7 @@
           "capabilities": []
         },
         {
-          "method": "场景4_真实GPU主题真实目标切换200次_主效果与兼容外观交替_资源增量不累积",
+          "method": "场景4_真实GPU主题切换200次_材质交替_资源增量不累积",
           "capabilities": [
             "Desktop",
             "Gpu"
@@ -1111,6 +1102,23 @@
       "class": "LiteMonitor.Tests.GpuCapabilityProbeTests",
       "tier": 2,
       "capabilities": [],
+      "methods": []
+    },
+    {
+      "assembly": "LiteMonitor.Tests",
+      "class": "LiteMonitor.Tests.GpuThemePlatformV2Tests",
+      "tier": 2,
+      "capabilities": [],
+      "methods": []
+    },
+    {
+      "assembly": "LiteMonitor.Tests",
+      "class": "LiteMonitor.Tests.GpuThemePlatformV2RenderingTests",
+      "tier": 4,
+      "capabilities": [
+        "Desktop",
+        "Gpu"
+      ],
       "methods": []
     }
   ]

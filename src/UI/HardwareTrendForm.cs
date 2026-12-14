@@ -5,12 +5,17 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Windows.Forms;
+using LiteMonitor.Contracts;
 using LiteMonitor.src.Core;
 using LiteMonitor.src.Core.Trends;
 using LiteMonitor.src.UI.SettingsPage;
+using LiteMonitor.UI.Helpers;
 
 namespace LiteMonitor
 {
+    internal sealed record AlertTrendTarget(
+        string MetricKey, string DeviceId, DateTimeOffset Time, int SessionEpoch, string Label, float? Threshold);
+
     public class HardwareTrendForm : Form
     {
         private enum TrendCategory { Temperature, Load, Power, Frequency, Fps }
@@ -30,6 +35,8 @@ namespace LiteMonitor
         private TrendRange _range = TrendRange.Hour1;
         private List<TrendChartSeries> _currentSeries = new List<TrendChartSeries>();
         private string? _selectedSeriesKey;
+        private AlertTrendTarget? _alertTarget;
+        private ShortTermTrendBuffer? _alertBuffer;
         private bool _fillingGrid;
         private float _scale = 1.0f;
 
@@ -62,6 +69,66 @@ namespace LiteMonitor
         {
             base.OnResizeEnd(e);
             ResumeLayout(true);
+        }
+
+        internal static void Open(Settings cfg, ShortTermTrendBuffer? buffer = null, AlertTrendTarget? target = null)
+        {
+            var window = Application.OpenForms.OfType<HardwareTrendForm>().FirstOrDefault();
+            bool newWindow = window is null;
+            window ??= new HardwareTrendForm(cfg);
+            if (target is not null || window._alertTarget is not null)
+            {
+                window._alertTarget = target;
+                window._alertBuffer = buffer;
+                window._selectedSeriesKey = target?.MetricKey;
+                window.LoadData();
+            }
+            if (newWindow) window.Show();
+            if (window.WindowState == FormWindowState.Minimized) window.WindowState = FormWindowState.Normal;
+            window.Activate();
+        }
+
+        internal static void OpenAlerts(Settings cfg, ShortTermTrendBuffer buffer, IReadOnlyList<AlertTrendTarget> targets)
+        {
+            if (targets.Count == 0) return;
+            if (targets.Count == 1)
+            {
+                Open(cfg, buffer, targets[0]);
+                return;
+            }
+
+            using var chooser = new Form
+            {
+                Text = LanguageManager.T("Menu.AlertPresentation.SelectAlert"),
+                StartPosition = FormStartPosition.CenterScreen,
+                AutoScaleMode = AutoScaleMode.Dpi,
+                ClientSize = new Size(420, 220),
+                MinimizeBox = false,
+                MaximizeBox = false,
+                ShowInTaskbar = false
+            };
+            using var list = new ListBox { Dock = DockStyle.Fill };
+            var labels = targets.GroupBy(target => target.Label)
+                .ToDictionary(group => group.Key, group => group.Count());
+            foreach (AlertTrendTarget target in targets)
+            {
+                string device = labels[target.Label] > 1 ? $" ({target.DeviceId})" : "";
+                list.Items.Add($"{target.Label}{device}  {target.Time.LocalDateTime:T}");
+            }
+            list.SelectedIndex = 0;
+            using var open = new Button
+            {
+                Text = LanguageManager.T("Menu.AlertPresentation.ViewTrend"),
+                Dock = DockStyle.Bottom,
+                Height = 36,
+                DialogResult = DialogResult.OK
+            };
+            chooser.Controls.Add(list);
+            chooser.Controls.Add(open);
+            chooser.AcceptButton = open;
+            list.DoubleClick += (_, _) => chooser.DialogResult = DialogResult.OK;
+            if (chooser.ShowDialog() == DialogResult.OK && list.SelectedIndex >= 0)
+                Open(cfg, buffer, targets[list.SelectedIndex]);
         }
 
         public HardwareTrendForm(Settings cfg)
@@ -135,6 +202,13 @@ namespace LiteMonitor
             _timer.Start();
         }
 
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            var palette = SettingsThemeManager.CurrentPalette;
+            DwmWindowChromeHelper.ApplyToForm(this, palette.IsDark, palette.MainBg, palette.Border, palette.TextMain);
+        }
+
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
@@ -176,6 +250,7 @@ namespace LiteMonitor
             _grid.DefaultCellStyle.ForeColor = C_TextMain;
 
             _chart.ApplyPalette(C_GridBack, C_GridLine, C_TextMain, C_TextDim);
+            DwmWindowChromeHelper.ApplyToForm(this, palette.IsDark, palette.MainBg, palette.Border, palette.TextMain);
             Invalidate(true);
         }
 
@@ -261,7 +336,13 @@ namespace LiteMonitor
         private void LoadData()
         {
             SetActiveButtons();
+            if (_alertTarget is { } target && _alertBuffer is { } buffer)
+            {
+                LoadAlertData(target, buffer);
+                return;
+            }
 
+            _chart.MarkerTime = null;
             DateTime from = DateTime.Now - GetRangeSpan();
             int bucketMinutes = GetBucketMinutes();
             var raw = HardwareHistoryLogger.GetPoints(from);
@@ -283,6 +364,48 @@ namespace LiteMonitor
             _chart.SetSeries(_currentSeries);
             RebuildMetricShortcuts();
 
+            FillSummary();
+            FillGrid();
+        }
+
+        private void LoadAlertData(AlertTrendTarget target, ShortTermTrendBuffer buffer)
+        {
+            DateTimeOffset from = target.Time.AddMinutes(-5);
+            DateTimeOffset to = target.Time.AddMinutes(5);
+            var points = buffer.GetSeries(target.MetricKey, target.DeviceId, target.SessionEpoch)
+                .Where(bucket => bucket.Quality == SampleQuality.Good && bucket.Value.HasValue &&
+                    bucket.TimeUtc >= from && bucket.TimeUtc <= to)
+                .Select(bucket =>
+                {
+                    float value = NormalizeValue(target.MetricKey, bucket.Value!.Value);
+                    return new TrendChartPoint
+                    {
+                        Time = bucket.TimeUtc.LocalDateTime,
+                        Avg = value,
+                        Max = value,
+                        Min = value,
+                        Count = 1
+                    };
+                }).ToList();
+
+            _currentSeries = points.Count == 0 ? new() : new()
+            {
+                new TrendChartSeries
+                {
+                    Key = target.MetricKey,
+                    Label = target.Label,
+                    Unit = GetUnit(target.MetricKey),
+                    Color = GetSeriesColor(0),
+                    Points = points
+                }
+            };
+            _chart.Title = string.Format(LanguageManager.T("Menu.AlertPresentation.TrendTitle"),
+                target.Label, target.Time.LocalDateTime);
+            _chart.EmptyText = LanguageManager.T("Menu.AlertPresentation.NoDeviceHistory");
+            _chart.Threshold = target.Threshold is float threshold ? NormalizeValue(target.MetricKey, threshold) : null;
+            _chart.MarkerTime = target.Time.LocalDateTime;
+            _chart.SetSeries(_currentSeries);
+            RebuildMetricShortcuts();
             FillSummary();
             FillGrid();
         }
@@ -664,6 +787,8 @@ namespace LiteMonitor
             var btn = CreateButton(text, GetTextButtonWidth(text, category == TrendCategory.Temperature ? 70 : 64));
             btn.Click += (_, __) =>
             {
+                _alertTarget = null;
+                _alertBuffer = null;
                 _category = category;
                 LoadData();
             };
@@ -676,6 +801,8 @@ namespace LiteMonitor
             var btn = CreateButton(text, GetTextButtonWidth(text, 64));
             btn.Click += (_, __) =>
             {
+                _alertTarget = null;
+                _alertBuffer = null;
                 _range = range;
                 LoadData();
             };
@@ -687,14 +814,14 @@ namespace LiteMonitor
         {
             foreach (var kv in _categoryButtons)
             {
-                bool active = kv.Key == _category;
+                bool active = _alertTarget is null && kv.Key == _category;
                 kv.Value.BackColor = active ? C_Accent : C_Back;
                 kv.Value.ForeColor = active ? Color.White : C_TextDim;
             }
 
             foreach (var kv in _rangeButtons)
             {
-                bool active = kv.Key == _range;
+                bool active = _alertTarget is null && kv.Key == _range;
                 kv.Value.BackColor = active ? C_Accent : C_Back;
                 kv.Value.ForeColor = active ? Color.White : C_TextDim;
             }

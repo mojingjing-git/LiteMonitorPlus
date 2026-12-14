@@ -212,6 +212,9 @@ namespace LiteMonitor.src.Plugins
         // [New] Simplified Key-Value Map for Thresholds (e.g. { "0": "0", "80": "2" })
         [JsonPropertyName("value_map")]
         public Dictionary<string, string>? ValueMap { get; set; }
+
+        [JsonIgnore]
+        internal (Dictionary<string, string> Source, int Count, List<(double Th, string Val)> Sorted)? CachedThresholds;
     }
 
     public class PluginOutput
@@ -242,6 +245,52 @@ namespace LiteMonitor.src.Plugins
 
         [JsonPropertyName("unit")]
         public string Unit { get; set; } = ""; // 单位
+
+        /// <summary>可选：声明式可视化类型（text / bar / ring / sparkline / badge）。</summary>
+        [JsonPropertyName("viz")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? Viz { get; set; }
+
+        /// <summary>可选：用于进度、阈值或曲线采样的原始数值模板（如 "{{pct}}"）。</summary>
+        [JsonPropertyName("value")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? ValueTemplate { get; set; }
+
+        /// <summary>可选：显式归一化比例模板（0..1 或 0..100）。</summary>
+        [JsonPropertyName("ratio")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? RatioTemplate { get; set; }
+
+        [JsonPropertyName("min")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public double? Min { get; set; }
+
+        [JsonPropertyName("max")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public double? Max { get; set; }
+
+        [JsonPropertyName("sparkline")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Sparkline { get; set; }
+
+        [JsonPropertyName("thresholds")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public PluginThresholdSpec? Thresholds { get; set; }
+    }
+
+    public class PluginThresholdSpec
+    {
+        [JsonPropertyName("warn")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public double? Warn { get; set; }
+
+        [JsonPropertyName("crit")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public double? Crit { get; set; }
+
+        [JsonPropertyName("invert")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Invert { get; set; }
     }
 
     public class PluginInputOption

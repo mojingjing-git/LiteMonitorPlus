@@ -21,14 +21,14 @@
 
 | 通路 | 数据来源 | 存储 | 消费方 |
 | --- | --- | --- | --- |
-| 短时趋势缓冲 | 已发布快照 `HardwareSnapshot` | 内存环形缓冲（每序列定长队列） | 暂无界面消费方，仅由 `UIController` 持续写入 |
-| 长期趋势历史 | 界面指标缓存（`HardwareMonitor.Get`） | 按天分段 JSONL + manifest | 趋势窗口、覆盖率统计、CSV 导出 |
-| 规则化报警 | 已发布快照 `HardwareSnapshot` | 仅状态机（内存），事件写诊断中心 | 托盘气泡通知、诊断中心 |
+| 短时趋势缓冲 | 已发布快照 `HardwareSnapshot` | 内存环形缓冲（每序列定长队列） | `UIController` 持续写入；告警托盘气泡点击打开的趋势弹窗（`HardwareTrendForm.OpenAlerts`）直接消费秒级序列 |
+| 长期趋势历史 | 已发布快照索引（`HardwareSnapshotValueIndex`，仅 `Good` 样本） | 按天分段 JSONL + manifest | 趋势窗口、覆盖率统计、CSV 导出 |
+| 规则化报警 | 已发布快照 `HardwareSnapshot` | 仅状态机（内存），事件写诊断中心 | 面板/任务栏/Web 告警呈现（`HardwareAlertPresentation`）、托盘气泡通知、诊断中心 |
 
 两条通路的差异必须保持明确：
 
-- 短时缓冲与报警**只消费采集层发布的快照**，不得读取界面缓存 ⇒ 同一份快照在多处被读到时不会产生重复采样。
-- 长期历史**只消费界面指标缓存**，其采样节流与界面刷新节拍一致，指标集合取决于用户在面板/任务栏中开启的监控项。
+- 短时缓冲、长期历史与报警均消费同一份采集层发布的快照批次（`UIController` 在每个 Tick 构建 `HardwareSnapshotValueIndex` 共享），不会驱动额外采样。
+- 长期历史仅采纳 `SampleQuality.Good` 样本（`Stale` 不写入），采样节流为 10 秒、按分钟聚合，指标集合取决于用户在面板/任务栏中开启的监控项。
 
 ---
 
@@ -40,7 +40,7 @@
 
 - `ShortTermTrendBuffer`：线程安全的定长序列集合，构造参数 `capacityPerSeries`（默认 `DefaultCapacityPerSeries = 3600`）与 `maxSeries`（默认 `DefaultMaxSeries = 32`）。任一参数 `<= 0` 必须抛出 `ArgumentOutOfRangeException`。
 - `TrendBucket`：单点记录，字段为 `TimeUtc`（观测时刻）、`Value`（可空）、`Quality`（`SampleQuality`）、`SampleAgeMs`、`StableDeviceId`、`Max`、`Min`、`Count`。
-- `TrendSeriesKey`：序列身份 = `MetricKey` + `StableDeviceId`；设备身份缺失时 `StableDeviceId` 为 `null`。
+- `TrendSeriesKey`：只读值类型（`readonly record struct`），序列身份 = `MetricKey` + `StableDeviceId`；设备身份缺失时 `StableDeviceId` 为 `null`。
 - `TrendBufferStats`：计数快照，字段为 `SeriesCount`、`PointCount`、`MaxSeries`、`CapacityPerSeries`、`AcceptedSnapshots`、`DuplicateBatches`、`OutOfOrderBatches`、`RejectedSamples`、`SessionResets`、`DroppedPoints`。
 - `IngestResult`：单次摄入结果，`Accepted`、`AcceptedSamples`、`RejectedSamples`、`SessionReset`。
 
@@ -53,12 +53,12 @@
 1. **会话纪元变化**：当已摄入过快照且 `snapshot.SessionEpoch` 与上次不同 ⇒ 清空全部序列（会话纪元 = 采集端重启/重建的标识），`SessionResets` 计数加一，并把批号（`BatchId`）水位重置为"未建立"状态。新会话的首个快照即使 `BatchId` 小于上一会话的值也必须被接受。
 2. **重复检测**：`BatchId` 等于上一次摄入的 `BatchId` ⇒ 计入 `DuplicateBatches`，整批丢弃，不写入任何点。
 3. **倒序检测**：`BatchId` 小于上一次摄入的 `BatchId` ⇒ 计入 `OutOfOrderBatches`，整批丢弃。
-4. **样本级校验**：`MetricSample.Key` 为空白或 `Value` 为 `null` 的样本被拒，计入 `RejectedSamples`。
+4. **样本级校验与原始路径过滤**：以 `'/'` 开头的原始传感器路径直接跳过（不占 `maxSeries` 槽位，也不计入 `RejectedSamples`）；`MetricSample.Key` 为空白或 `Value` 为 `null` 的样本被拒，计入 `RejectedSamples`。
 5. **序列数上限**：出现新序列且当前序列数已达 `maxSeries` ⇒ 该样本被拒（计入 `RejectedSamples`），已有序列不受影响。
 6. **入队**：桶的 `TimeUtc` 取调用方传入的 `observedAtUtc`，`Quality`、`SampleAgeMs`、`StableDeviceId` 原样保留 ⇒ 质量与样本年龄在短时层可见。
 7. **容量淘汰**：序列内点数超过 `capacityPerSeries` ⇒ 出队最旧的一个点，`DroppedPoints` 加一。
 
-`GetSeries`、`GetStats`、`Clear` 必须在锁内完成，保证并发读到的集合一致。
+`GetSeries(metricKey, stableDeviceId, sessionEpoch)`、`GetStats`、`Clear` 必须在锁内完成，保证并发读到的集合一致；`GetSeries` 支持按可选 `sessionEpoch` 过滤，纪元不匹配时返回空集合。
 
 ### 2.3 容量语义
 
@@ -103,7 +103,7 @@ JSON 采用 camelCase 命名。
 
 ### 3.2 写入路径的唯一性
 
-- 长期历史的**唯一写入点**是 `TrendHistoryV2Store.Append`。生产调用方只有 `HardwareHistoryLogger.AppendPointToV2`。
+- 长期历史的**唯一写入点**是 `TrendHistoryV2Store.Append`。生产路径由 `HardwareHistoryLogger.EnqueuePointForV2` 将分钟聚合点入队，经后台单任务异步排空写入（`ScheduleV2Drain` → `DrainPendingV2PointsLocked` → `WritePointToV2Locked`）；调用 `Save()` 时先排空待写队列再执行淘汰。
 - `TrendHistoryV2Store.AppendBuckets` 提供从 `TrendBucket` 转换写入的入口，生产路径不使用它。
 - v1 格式文件 `HardwareHistory.json`（位于程序目录，含 `.bak`/`.tmp` 伴随文件）**只作为导入源**，任何运行路径都不得写入该文件 ⇒ v2 JSONL 与 v1 JSON 不得出现双写分歧。
 - 趋势窗口、覆盖率统计、CSV 导出全部从同一份 v2 数据派生 ⇒ 各视图之间不得出现口径差异。
@@ -118,7 +118,7 @@ JSON 采用 camelCase 命名。
 
 ### 3.3 采样来源、节流与值域
 
-`HardwareHistoryLogger.RecordSnapshot(Settings cfg, Func<string, float?> readValue)`：
+`HardwareHistoryLogger.RecordSnapshot(Settings cfg, HardwareSnapshotValueIndex snapshotIndex)`（保留 `Func<string, float?>` 重载供兼容/测试）：
 
 - 采样节流：两次采样间隔不得小于 **10 秒**；不足时直接返回。
 - 聚合粒度：按**分钟**聚合。跨入新的分钟时，把上一分钟的聚合结果落盘并开启新的一分钟。
@@ -185,11 +185,11 @@ JSON 采用 camelCase 命名。
 `AlertRuntime.Evaluate(IReadOnlyList<AlertRule> rules, HardwareSnapshot snapshot, DateTimeOffset now)` 是生产的求值入口：
 
 - 必须消费采集层发布的快照，**不得**用界面缓存读数伪造批号与采样时刻。
-- 同一 `snapshot.BatchId` 的重复求值由评估器按 `BatchId` 丢弃 ⇒ 重复刷新不会产生重复事件。
-- 会话标识为 `"snapshot:" + snapshot.SessionEpoch`；`SessionEpoch` 变化时重置源时间原点。
-- 同一 `MetricKey` 出现多个样本时只保留第一条（该键首次出现的样本）。
+- 同一 `(SessionEpoch, BatchId)` 的重复或倒序求值先在 `AlertRuntime` 层短路丢弃；但当规则集发生行为变更（`rulesChanged`）时，允许重评当前批次使新规则立即生效。
+- 会话标识为 `"snapshot:" + snapshot.SessionEpoch`；`SessionEpoch` 变化时重置源时间原点并清空已知设备映射 `_devicesByMetric`。
+- 同一 `MetricKey` 出现多个样本时，遍历 `HardwareSnapshotValueIndex.GetSamples(rule.MetricKey)` 中所有非空且去重后的 `StableDeviceId`，逐设备独立评估。
 - **样本有效性**：样本存在、`Value` 有值、`Quality == Good`、且 `SampleAgeMs <= rule.MaxSampleInterval`（毫秒）时才算有效输入。
-- **设备身份缺失**（`StableDeviceId` 为空白）时，该指标**已知的所有设备**都被判定为输入不可用，不得新建 `"default"` 身份为原设备保活 ⇒ 采集失败区间不会被计入越限持续时间。
+- **设备身份缺失**（`StableDeviceId` 为空白）时：若该指标在当前纪元已有已知设备，则将所有已知设备判为输入不可用（不新建 `"default"` 为原设备保活）；若该指标当前纪元尚无任何已知设备，则以 `"default"` 评估一次无效样本。
 - **规则集合变化**：规则的签名（`MetricKey`、方向、触发/恢复阈值、触发/恢复持续时间、采样窗口、冷却、提醒间隔、`Enabled`、`Muted`）变化时，只重置该规则的状态；被移除的规则同样被清理；等价规则集合保持原有计时。
 
 ### 4.4 源时间映射
@@ -374,13 +374,12 @@ JSON 采用 camelCase 命名。
    - `context` 字段：`ruleId`、`deviceId`、`state`、`notification`、`reason`、`incidentId`。
    - `utcTime` 取事件的观测时刻。
    - 诊断出口失败不得阻塞告警流程。
-2. **托盘气泡通知（受控）**：仅当事件的 `Notification` 为 `Notify`、且全局静音未开启时触发。通知标题取语言项 `Menu.AlertTemp`，内容为多行文本：
-   - 触发：`{规则名}: {读数}（阈值 {阈值}）`
-   - 恢复：`{规则名}: 已恢复`
+2. **呈现状态发布（恒执行）**：汇总当前处于 `Active` / `Recovering` 状态的 `(MetricKey, DeviceId)`，以 `HardwareAlertPresentation` 发布到 `HardwareGateway`，驱动主面板、任务栏与 Web 页面展示告警前缀与高亮。
+3. **托盘气泡通知（受控）**：仅当事件的 `Notification` 为 `Notify`、且全局静音未开启时触发。存在触发目标时标题取 `Menu.AlertPresentation.ViewTrend`（否则取 `Menu.AlertTemp`），正文按 `Menu.AlertPresentation.AboveFor` / `BelowFor` / `Above` / `Below` / `Recovered` 本地化模板格式化（含指标名、带单位读数、阈值与持续秒数）。
    - 其它事件种类不产生气泡文本。
-   - 气泡由 `MainForm.ShowNotification` → `MainFormBizHelper.ShowNotification` 发出（`NotifyIcon.ShowBalloonTip`，显示时长 5000 毫秒）；托盘图标不可见时不显示气泡。
+   - 气泡由 `MainForm.ShowNotification` → `MainFormBizHelper.ShowNotification` 发出（`NotifyIcon.ShowBalloonTip`，显示时长 5000 毫秒）；点击气泡打开 `HardwareTrendForm.OpenAlerts` 查看对应指标的秒级趋势；托盘图标不可见时不显示气泡。
    - 通知发出后更新配置的 `LastAlertTime`。
-3. **声音：当前动作集合中不存在该动作**——事件不产生任何声音输出。
+4. **声音：当前动作集合中不存在该动作**——事件不产生任何声音输出。
 
 ### 6.6 全局静音
 
@@ -489,7 +488,7 @@ JSON 采用 camelCase 命名。
 
 ## 9. 已知限制
 
-- 短时秒桶缓冲（`ShortTermTrendBuffer`）目前只有写入方，没有任何界面消费其序列；趋势窗口的数据完全来自长期历史的分钟聚合 ⇒ 秒级明细不可见。
+- 常规趋势窗口（按分类查看历史曲线）的数据来自长期历史的分钟聚合；短时秒桶缓冲（`ShortTermTrendBuffer`）目前由告警气泡点击触发的 `HardwareTrendForm.OpenAlerts` 视图消费。
 - 规则求值当前在界面线程随刷新节拍执行；引擎虽无界面依赖，但接线尚未移出界面线程 ⇒ 规则数量增长时求值耗时会占用刷新时间。
 - 规则集合没有逐条编辑界面。设置页只提供「温度告警开关」「温度阈值」「全局静音」三项；调整开关或阈值会以迁移参数重建全部内置规则（`Settings.RebuildMigratedAlertRules`），会覆盖 `settings.json` 中对内置规则的阈值改动。
 - 通知动作只有托盘气泡一种；提醒类事件（`Reminder`）不产生气泡文本，仅写入诊断事件。音频提示未纳入当前实现。

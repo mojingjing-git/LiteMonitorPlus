@@ -1,6 +1,5 @@
 using LiteMonitor.Rendering.Contracts;
 using LiteMonitor.Rendering.Gpu.Foreground;
-using LiteMonitor.src.UI.Decor;
 using Xunit;
 
 namespace LiteMonitor.Tests;
@@ -8,20 +7,16 @@ namespace LiteMonitor.Tests;
 public sealed class BarPaintMathTests
 {
     [Theory]
-    [InlineData(4, 4)]
-    [InlineData(9, 9)]
-    [InlineData(18, 18)]
-    [InlineData(36, 36)]
-    [InlineData(100, 9)]
-    [InlineData(200, 18)]
-    public void TextureParametersMatchTheClassicRoute(int width, int height)
+    [InlineData(4, 4, 2, 4)]
+    [InlineData(9, 9, 2, 9)]
+    [InlineData(18, 18, 2, 9)]
+    [InlineData(36, 36, 4, 18)]
+    [InlineData(100, 9, 2, 1)]
+    [InlineData(200, 18, 2, 2)]
+    public void TextureParametersMatchExpectedTilingFormula(int width, int height, int expectedThickness, int expectedPeriod)
     {
-        Assert.Equal(
-            DecorTextureFactory.GetBarTextureThickness(width, height),
-            BarPaintMath.GetTextureThickness(width, height));
-        Assert.Equal(
-            DecorTextureFactory.GetBarTexturePeriod(width, height),
-            BarPaintMath.GetTexturePeriod(width, height));
+        Assert.Equal(expectedThickness, BarPaintMath.GetTextureThickness(width, height));
+        Assert.Equal(expectedPeriod, BarPaintMath.GetTexturePeriod(width, height));
     }
 
     [Fact]

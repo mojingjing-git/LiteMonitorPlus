@@ -142,8 +142,11 @@ public sealed class PipeServerEndpoint : IDisposable
     private NamedPipeServerStream CreateListenerInstance()
     {
         var security = new PipeSecurity();
+        using WindowsIdentity currentUser = WindowsIdentity.GetCurrent();
+        SecurityIdentifier userSid = currentUser.User
+            ?? throw new InvalidOperationException("无法取得当前用户 SID");
         security.AddAccessRule(new PipeAccessRule(
-            WindowsIdentity.GetCurrent().User ?? throw new InvalidOperationException("无法取得当前用户 SID"),
+            userSid,
             PipeAccessRights.ReadWrite | PipeAccessRights.CreateNewInstance,
             AccessControlType.Allow));
 

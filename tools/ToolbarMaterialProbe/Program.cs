@@ -77,9 +77,13 @@ internal sealed class ProbeForm : Form
         Directory.CreateDirectory(Path.GetDirectoryName(_output)!);
         try
         {
-            string themePath = Path.Combine(AppContext.BaseDirectory, "resources", "themes", "LiquidGlass_Toolbar_GPU.json");
+            string themePath = Path.Combine(AppContext.BaseDirectory, "resources", "themes", "LiquidGlass_GPU.json");
             var theme = JsonSerializer.Deserialize<Theme>(File.ReadAllText(themePath), ThemeManager.CreateSerializerOptions())!;
-            var settings = MaterialRuntimeSettings.Create(theme.Rendering, MaterialKind.LiquidGlass, theme) with { BlurRadius = _blur };
+            var settings = MaterialRuntimeSettings.Create(theme.Rendering, MaterialKind.LiquidGlass, theme) with
+            {
+                GlassStyle = GlassSurfaceStyle.FloatingToolbar,
+                BlurRadius = _blur
+            };
             if (!GpuSceneRenderer.TryCreate(Handle, _generations, 1280, 900, MaterialKind.LiquidGlass, _ledger,
                     settings, 96, 1, null, out _renderer, out var code, out var message))
                 throw new InvalidOperationException(code + ": " + message);

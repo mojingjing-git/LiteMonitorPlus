@@ -39,9 +39,9 @@
     <Company>mojingjing-git</Company>
     <Copyright>Copyright © 2026 mojingjing-git. Based on LiteMonitor by Diorser (MIT).</Copyright>
     <Description>LiteMonitor++ — 轻量级桌面硬件监控工具，基于 LiteMonitor 派生</Description>
-    <Version>1.0.0</Version><!-- 程序主版本（UpdateChecker / About用） -->
+    <Version>2.0.0</Version><!-- 程序主版本（UpdateChecker / About用） -->
     <AssemblyVersion>1.0.0.0</AssemblyVersion><!-- 稳定不动 -->
-    <FileVersion>1.0.0.0</FileVersion><!-- 文件属性显示 -->
+    <FileVersion>2.0.0.0</FileVersion><!-- 文件属性显示 -->
   </PropertyGroup>
 
   <!--
@@ -66,9 +66,8 @@
 
 	<ItemGroup>
     <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
-    <!-- System.Text.Json 10.0.3：被强制的 Microsoft.Diagnostics.Tracing.TraceEvent 4.0.0 依赖（>= 10.0.3）拉高，
-         否则还原期 NU1605（包降级）直接失败。产品侧用法（Serialize/Deserialize/JsonDocument）不受影响。 -->
-    <PackageReference Include="System.Text.Json" Version="10.0.3" />
+    <!-- System.Text.Json 10.0.16：满足 Microsoft.Diagnostics.Tracing.TraceEvent 4.0.0 依赖并修复 NU1903 已知高危漏洞。 -->
+    <PackageReference Include="System.Text.Json" Version="10.0.16" />
     <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="4.0.0" />
     <PackageReference Include="Vortice.Direct2D1" Version="3.8.3" />
     <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
@@ -197,19 +196,22 @@
     </EmbeddedResource>
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="resources\web\index.html" LogicalName="LiteMonitor.Web.index.html" />
+    <EmbeddedResource Include="resources\web\app.css" LogicalName="LiteMonitor.Web.app.css" />
+    <EmbeddedResource Include="resources\web\app.js" LogicalName="LiteMonitor.Web.app.js" />
+  </ItemGroup>
+  <ItemGroup>
     <Folder Include="src\UI\Settings\" />
   </ItemGroup>
 
   <!--
     内部测试钩子的可见性出口。
     · LiteMonitor.Tests          —— 单元测试工程（ThemeFileService 的故障注入钩子）
-    · AppearanceWindowShapeProbe —— 窗口轮廓自证探针（DWM 调用拦截接缝）
     这些成员在生产代码里收为 internal，避免扩大对外公开面。
   -->
   <ItemGroup>
     <InternalsVisibleTo Include="LiteMonitor.Tests" />
     <InternalsVisibleTo Include="LiteMonitor.GpuNonperformance.Tests" />
-    <InternalsVisibleTo Include="AppearanceWindowShapeProbe" />
     <!-- B3：Instance 降 internal 后，主窗生命周期探针同样需要可见（与其他测试工程同待遇） -->
     <InternalsVisibleTo Include="GpuHostLifecycleProbe" />
     <!-- 主题工作室验收探针（tools/ThemeStudioAuditProbe）：需要 SettingsHelper.PathOverride、

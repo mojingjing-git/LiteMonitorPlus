@@ -1,9 +1,11 @@
 using System.Diagnostics;
 using System.Windows.Forms;
+using LiteMonitor.Rendering.Capture;
 using LiteMonitor.Rendering.Configuration;
 using LiteMonitor.Rendering.Contracts;
 using LiteMonitor.Rendering.Gpu.Device;
 using LiteMonitor.Rendering.Gpu.Effects;
+using LiteMonitor.Rendering.Gpu.Surface;
 using LiteMonitor.Rendering.Power;
 using LiteMonitor.src.Core;
 using LiteMonitor.Rendering.Materials;
@@ -28,6 +30,9 @@ public sealed class GpuPresentationHostController : IDisposable
         resourceBudget: 256);
     private readonly GpuDeviceLifecycle _lifecycle = new();
     private readonly FrameScheduler _scheduler;
+    private readonly RenderDemandTracker _demand = new();
+    private readonly WallpaperBackdropService _wallpaperService = new();
+    private readonly SurfaceTargetKind _surfaceKind;
     private readonly System.Windows.Forms.Timer _timer;
     private readonly int _ownerThreadId;
     private readonly GpuPresentationSessionOwner _sessionOwner = new();
@@ -38,6 +43,9 @@ public sealed class GpuPresentationHostController : IDisposable
     private GpuSceneRenderer? _renderer;
     private SceneSnapshot? _scene;
     private RenderGenerations _generations;
+    private Rectangle? _panelRectInClient;
+    private float _windowOpacity = 1.0f;
+    private string? _uploadedWallpaperVersion;
     private bool _suspended;
     private bool _disposed;
     private bool _liveCaptureStarted;
@@ -95,7 +103,8 @@ public sealed class GpuPresentationHostController : IDisposable
         IPresentationWindowAdapter? windowAdapter = null,
         WindowHandleGeneration? handleGeneration = null,
         PowerMode powerMode = PowerMode.Off,
-        bool onBattery = false)
+        bool onBattery = false,
+        SurfaceTargetKind surfaceKind = SurfaceTargetKind.HwndSwapChain)
     {
         ArgumentNullException.ThrowIfNull(form);
         if (material is not MaterialKind.LiquidGlass and not MaterialKind.CyberPunk)
@@ -106,6 +115,7 @@ public sealed class GpuPresentationHostController : IDisposable
         _form = form;
         _material = material;
         _horizontalLayout = horizontalLayout;
+        _surfaceKind = surfaceKind;
         _runtimeSettings = MaterialRuntimeSettings.Create(renderingConfig, material, theme);
         _liveBackgroundRequested =
             liveBackgroundRequested &&
@@ -122,6 +132,7 @@ public sealed class GpuPresentationHostController : IDisposable
         _timer = new System.Windows.Forms.Timer { Interval = 8 };
         _timer.Tick += OnTimerTick;
         _form.VisibleChanged += OnFormVisibleChanged;
+        _wallpaperService.WallpaperReady += OnWallpaperReady;
     }
 
     public bool IsActive =>
@@ -168,6 +179,7 @@ public sealed class GpuPresentationHostController : IDisposable
             _scheduler.UpdateTargetFramesPerSecond(cadence.Fps);
         }
 
+        _timer.Interval = Math.Clamp(333 / Math.Max(1, cadence.Fps), 8, 45);
         if (!_timer.Enabled)
         {
             _scheduler.Reset();
@@ -254,6 +266,78 @@ public sealed class GpuPresentationHostController : IDisposable
     public BackgroundInputDiagnostics? BackgroundInput => _renderer?.CurrentBackgroundInput;
 
     public bool IsSuspended => _suspended;
+
+    /// <summary>脏驱动调度器当前是否处于合法省电休眠态（看门狗据此豁免误重建）。</summary>
+    public bool IsIdleSleeping => _demand.IsIdleSleeping;
+
+    /// <summary>当前是否存在尚未完成的渲染需求。</summary>
+    public bool HasPendingRenderDemand => _demand.HasPendingDemand;
+
+    /// <summary>当前宿主是否运行于 DirectComposition 逐像素透明模式。</summary>
+    public bool IsDirectComposition => _surfaceKind == SurfaceTargetKind.DirectComposition;
+
+    public MaterialRuntimeSettings RuntimeSettings => _runtimeSettings;
+
+    public void SetWindowOpacity(float opacity)
+    {
+        if (_disposed) return;
+        float clamped = Math.Clamp(opacity, 0f, 1f);
+        if (MathF.Abs(_windowOpacity - clamped) < 0.001f) return;
+        _windowOpacity = clamped;
+        _renderer?.SetWindowOpacity(clamped);
+        _demand.MarkVisualDirty();
+    }
+
+    public void SetPanelRect(Rectangle? panelRectInClient)
+    {
+        if (_disposed) return;
+        if (_panelRectInClient == panelRectInClient) return;
+        _panelRectInClient = panelRectInClient;
+        _demand.MarkVisualDirty();
+    }
+
+    public void NotifyWindowMoved()
+    {
+        if (_disposed) return;
+        _demand.MarkWindowMoved();
+    }
+
+    public void UpdatePointer(float xPx, float yPx, bool hovered)
+    {
+        if (_disposed) return;
+        _demand.UpdatePointer(xPx, yPx, hovered);
+    }
+
+    public void NotifyWallpaperChanged()
+    {
+        if (_disposed) return;
+        _uploadedWallpaperVersion = null;
+        _wallpaperService.InvalidateCache();
+        _renderer?.RefreshHdrMetadata();
+        _demand.MarkVisualDirty();
+    }
+
+    public void NotifyHdrMetadataChanged()
+    {
+        if (_disposed) return;
+        _renderer?.RefreshHdrMetadata();
+        _demand.MarkVisualDirty();
+    }
+
+    private void OnWallpaperReady()
+    {
+        if (_disposed || _form.IsDisposed || !_form.IsHandleCreated) return;
+        try
+        {
+            _form.BeginInvoke(new Action(() =>
+            {
+                if (_disposed) return;
+                _uploadedWallpaperVersion = null;
+                _demand.MarkVisualDirty();
+            }));
+        }
+        catch { }
+    }
 
     public int CaptureSessionsCreated =>
         _renderer?.CaptureSessionsCreated ?? 0;
@@ -396,7 +480,8 @@ public sealed class GpuPresentationHostController : IDisposable
                     initializationHook: null,
                     out GpuSceneRenderer? renderer,
                     out errorCode,
-                    out errorMessage))
+                    out errorMessage,
+                    surfaceKind: _surfaceKind))
             {
                 EnterFallback(errorCode, errorMessage);
                 return false;
@@ -406,7 +491,10 @@ public sealed class GpuPresentationHostController : IDisposable
                 throw new InvalidOperationException(
                     "GPU renderer creation reported success without a renderer.");
             _renderer = activeRenderer;
+            activeRenderer.SetWindowOpacity(_windowOpacity);
+            _uploadedWallpaperVersion = null;
             SetToolbarFixedBackground();
+            _demand.Reset();
             PresentationSession presentation = new(_windowAdapter, _handleGeneration);
             _sessionOwner.Bind(presentation);
             if (!presentation.Start(
@@ -457,12 +545,12 @@ public sealed class GpuPresentationHostController : IDisposable
                 else
                 {
                     _liveCaptureStarted = true;
+                    ClearWallpaperForLiveCapture();
                 }
             }
 
             _suspended = false;
             _scheduler.Reset();
-            _timer.Start();
             ApplyPowerCadence();
             if (!liveBackgroundAllowed || _liveCaptureStarted)
             {
@@ -473,6 +561,14 @@ public sealed class GpuPresentationHostController : IDisposable
             errorCode = null;
             errorMessage = null;
             return true;
+        }
+        catch (GpuResourceBudgetExceededException exception)
+        {
+            errorCode = exception.RejectionCode;
+            errorMessage = exception.Message;
+            StopCore();
+            EnterFallback(errorCode, errorMessage);
+            return false;
         }
         catch (Exception exception)
         {
@@ -492,6 +588,7 @@ public sealed class GpuPresentationHostController : IDisposable
         if (scene.Generations.CanAccept(_generations))
         {
             _scene = scene;
+            _demand.MarkSceneDirty();
         }
     }
 
@@ -577,7 +674,11 @@ public sealed class GpuPresentationHostController : IDisposable
                 _generations,
                 out string? errorCode,
                 out string? errorMessage);
-            if (!_liveCaptureStarted)
+            if (_liveCaptureStarted)
+            {
+                ClearWallpaperForLiveCapture();
+            }
+            else
             {
                 if (!presentation.SetCapturePolicy(
                         WindowCapturePolicy.None,
@@ -601,7 +702,8 @@ public sealed class GpuPresentationHostController : IDisposable
 
         _suspended = false;
         _scheduler.Reset();
-        _timer.Start();
+        _demand.MarkVisualDirty();
+        ApplyPowerCadence();
     }
 
     public bool TryReconfigure(
@@ -714,15 +816,10 @@ public sealed class GpuPresentationHostController : IDisposable
             runtimeSettings.TargetFramesPerSecond);
         ApplyPowerCadence();
         _scene = null;
+        _uploadedWallpaperVersion = null;
+        _demand.MarkVisualDirty();
         // 重新配置成功 ⇒ 新的渲染器/材质接管，旧的尺寸失败计数不再适用。
         ResetResizeFailureCount();
-        try { SetToolbarFixedBackground(); }
-        catch (Exception ex)
-        {
-            errorCode = "gpu_fixed_background_failed";
-            errorMessage = ex.Message;
-            return false;
-        }
 
         if (liveBackgroundRequested && !_suspended)
         {
@@ -732,7 +829,11 @@ public sealed class GpuPresentationHostController : IDisposable
                 _generations,
                 out string? captureErrorCode,
                 out string? captureErrorMessage);
-            if (!_liveCaptureStarted)
+            if (_liveCaptureStarted)
+            {
+                ClearWallpaperForLiveCapture();
+            }
+            else
             {
                 if (!presentation.SetCapturePolicy(
                         WindowCapturePolicy.None,
@@ -754,6 +855,16 @@ public sealed class GpuPresentationHostController : IDisposable
         else
         {
             _liveCaptureStarted = false;
+        }
+
+        // ★ 必须在 _liveCaptureStarted 最终落定后再同步固定/壁纸背景状态：
+        //   从壁纸主题切到实时穿透主题时，确保旧壁纸纹理被及时清除，不遮挡首帧实时捕获。
+        try { SetToolbarFixedBackground(); }
+        catch (Exception ex)
+        {
+            errorCode = "gpu_fixed_background_failed";
+            errorMessage = ex.Message;
+            return false;
         }
 
         if (!liveBackgroundRequested || _liveCaptureStarted)
@@ -848,6 +959,7 @@ public sealed class GpuPresentationHostController : IDisposable
             _lastErrorMessage = exception.Message;
         }
         _scene = null;
+        _demand.MarkVisualDirty();
     }
 
     /// <summary>尺寸同步失败计数清零（成功路径、Suspend/Resume、停止与释放时都要清）。</summary>
@@ -891,6 +1003,7 @@ public sealed class GpuPresentationHostController : IDisposable
         if (_renderer.TryStartLiveCapture(_generations, out string? code, out string? message))
         {
             _liveCaptureStarted = true;
+            ClearWallpaperForLiveCapture();
             _lastErrorCode = null;
             _lastErrorMessage = null;
             return;
@@ -958,14 +1071,52 @@ public sealed class GpuPresentationHostController : IDisposable
     private void SetToolbarFixedBackground()
     {
         if (_renderer is null) return;
-        if (_runtimeSettings.GlassStyle != GlassSurfaceStyle.FloatingToolbar)
+        if (_runtimeSettings.GlassStyle == GlassSurfaceStyle.FloatingToolbar &&
+            !(_liveBackgroundRequested && _liveCaptureStarted))
         {
-            _renderer.ClearFixedBackground();
+            if (!_renderer.TrySetFixedBackground(ToolbarPreviewSurface.CreateInput(_renderer.Width, _renderer.Height),
+                    out string? code, out string? message))
+                throw new InvalidOperationException(code + ": " + message);
             return;
         }
-        if (!_renderer.TrySetFixedBackground(ToolbarPreviewSurface.CreateInput(_renderer.Width, _renderer.Height),
-                out string? code, out string? message))
-            throw new InvalidOperationException(code + ": " + message);
+
+        if (!NeedsWallpaperBackdrop())
+        {
+            _renderer.ClearFixedBackground();
+            _uploadedWallpaperVersion = null;
+        }
+    }
+
+    private void ClearWallpaperForLiveCapture()
+    {
+        _renderer?.ClearFixedBackground();
+        _uploadedWallpaperVersion = null;
+    }
+
+    private bool NeedsWallpaperBackdrop()
+    {
+        if (_liveBackgroundRequested && _liveCaptureStarted) return false;
+        if (_runtimeSettings.GlassStyle == GlassSurfaceStyle.FloatingToolbar) return false;
+        return _runtimeSettings.BackdropMode == BackdropSourceMode.Wallpaper ||
+               (_runtimeSettings.BackdropMode == BackdropSourceMode.Live && !_liveCaptureStarted);
+    }
+
+    private void SyncWallpaperBackdropIfNeeded()
+    {
+        if (_renderer is null || !_form.IsHandleCreated || !NeedsWallpaperBackdrop())
+        {
+            return;
+        }
+
+        if (_wallpaperService.TryGetForWindow(_form.Handle, out FixedBackgroundInput? wp, out _) &&
+            wp is not null &&
+            !string.Equals(_uploadedWallpaperVersion, wp.ContentVersion, StringComparison.Ordinal))
+        {
+            if (_renderer.TrySetFixedBackground(wp, out _, out _))
+            {
+                _uploadedWallpaperVersion = wp.ContentVersion;
+            }
+        }
     }
 
     public GpuSceneRendererDiagnostics? Diagnostics() =>
@@ -1020,22 +1171,45 @@ public sealed class GpuPresentationHostController : IDisposable
             return;
         }
 
-        if (!_scheduler.TryTakeFrame(out FrameTick tick))
+        bool liveActive = _liveBackgroundRequested && _liveCaptureStarted;
+        bool hasFirstFrame = _renderer is not null && _renderer.PresentedFrameCount > 0;
+        RenderDemandDecision demand = _demand.Evaluate(
+            hasContinuousAnimation: _runtimeSettings.HasContinuousAnimation,
+            isLiveCaptureActive: liveActive,
+            hasFirstFrame: hasFirstFrame,
+            pointerLightEnabled: _runtimeSettings.PointerLight > 0.01f);
+
+        if (!demand.ShouldRender)
         {
             return;
         }
 
-        RenderScene(tick.AnimationTime);
+        // 拖拽提频期绕过低 FPS 门控，保障 60Hz+ 零滞后跟手折射
+        TimeSpan animTime;
+        if (demand.InDragBoost)
+        {
+            animTime = TimeSpan.FromSeconds(Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency);
+        }
+        else if (_scheduler.TryTakeFrame(out FrameTick tick))
+        {
+            animTime = tick.AnimationTime;
+        }
+        else
+        {
+            return;
+        }
+
+        _renderer?.SetPointerState(demand.PointerPx.X, demand.PointerPx.Y, demand.PointerIntensity);
+        RenderScene(animTime, syncInterval: demand.InDragBoost ? 0u : 1u);
     }
 
-    private void RenderScene(TimeSpan animationTime)
+    private void RenderScene(TimeSpan animationTime, uint syncInterval = 1)
     {
         if (_renderer is null || _scene is null)
         {
             return;
         }
 
-        // 【合同 §2 维度 6】呈现历史：进入绘制即视为"已尝试呈现"（单调推进，不回退）。
         if (_bindingState == PresentationBindingState.Bound)
         {
             _bindingState = PresentationBindingState.PresentAttempted;
@@ -1045,13 +1219,19 @@ public sealed class GpuPresentationHostController : IDisposable
         {
             NotifyOutputChanged();
             if (_renderer is null || _scene is null) return;
+            SyncWallpaperBackdropIfNeeded();
+
             _renderer.Render(
                 _scene,
                 _generations,
                 _form.RectangleToScreen(_form.ClientRectangle),
                 animationTime,
                 _liveBackgroundRequested && _liveCaptureStarted,
-                _horizontalLayout);
+                _horizontalLayout,
+                materialRoot: _panelRectInClient,
+                drawForeground: true,
+                syncInterval: syncInterval);
+            _demand.ConsumeRendered();
             // 【合同 §2 维度 6】渲染器报告已成功呈现 ⇒ 呈现历史落到 Presented。
             if (_renderer.PresentedFrameCount > 0)
             {
@@ -1325,6 +1505,8 @@ public sealed class GpuPresentationHostController : IDisposable
 
         EnsureOwnerThread();
         _disposed = true;
+        _wallpaperService.WallpaperReady -= OnWallpaperReady;
+        _wallpaperService.Dispose();
         StopCore();
         _form.VisibleChanged -= OnFormVisibleChanged;
         _timer.Tick -= OnTimerTick;

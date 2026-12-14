@@ -49,6 +49,9 @@ namespace LiteMonitor
         private ContextMenuStrip? _currentMenu;
         private string _lastLayoutSignature = "";
         private readonly TaskbarTooltipHelper _tooltipHelper;
+        private bool _dcompActive;
+        private bool _d2dForceRedraw = true;
+        private LiteMonitor.Rendering.Gpu.Taskbar.TaskbarDirect2DRenderer? _d2dRenderer;
 
         /// <summary>
         /// 任务栏主题检查的周期（计划 §4.3：约每 5 秒一次）。
@@ -112,12 +115,17 @@ namespace LiteMonitor
                 finally { _controlledHandleRebuild = false; }
             });
 
+            // Win11+ 且非 SafeMode 且硬件 GPU/DirectComposition 可用时启用原生 Direct2D 合成
+            _dcompActive = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)
+                && !Program.SafeMode
+                && LiteMonitor.Rendering.Gpu.Taskbar.TaskbarDirect2DRenderer.IsHardwareSupported();
+
             // 窗体属性
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             ControlBox = false;
             TopMost = false;
-            DoubleBuffered = true;
+            DoubleBuffered = !_dcompActive;
 
             // ★ 运行期事实：_layout 唯一的赋值点在 ReloadLayoutCore 里（每次都新建一个 HorizontalLayout），
             //   而构造函数紧接着就会调用它 ⇒ 构造完成时 _layout 一定已赋值。
@@ -134,7 +142,14 @@ namespace LiteMonitor
             _recovery.RequestRecovery(TaskbarRecoveryReason.Startup, immediate: true);
             _recovery.Pump();
 
-            _winHelper.ApplyLayeredStyle(_bizHelper.TransparentKey, _cfg.TaskbarClickThrough);
+            if (_dcompActive)
+            {
+                _winHelper.ApplyClickThrough(_cfg.TaskbarClickThrough);
+            }
+            else
+            {
+                _winHelper.ApplyLayeredStyle(_bizHelper.TransparentKey, _cfg.TaskbarClickThrough);
+            }
 
             _timer.Interval = Math.Max(_cfg.RefreshMs, 60);
             _timer.Tick += (_, __) => Tick();
@@ -175,6 +190,7 @@ namespace LiteMonitor
         /// </summary>
         public void NotifyDisplayChanged()
         {
+            TaskbarWinHelper.InvalidateTaskbarSettingsCache();
             _winHelper.RequestDisplayChangeCheck();
         }
 
@@ -208,15 +224,30 @@ namespace LiteMonitor
             base.SetVisibleCore(value);
         }
 
+        /// <summary>当前是否处于 Windows 11 DirectComposition + Direct2D 合成路径。</summary>
+        public bool IsDirectCompositionActive => _dcompActive && _d2dRenderer is not null;
+
         /// <summary>执行一次挂载（必要时先重建面板自身的 HWND）。</summary>
         public void AttachToTarget(TaskbarHostResolution resolution)
         {
             EnsurePanelHandle();
 
-            // ★ 句柄被重建后，旧句柄上的分层样式（颜色键）与扩展样式**随句柄一起消失** ⇒ 必须重放一次。
-            _winHelper.ApplyLayeredStyle(_bizHelper.TransparentKey, _cfg.TaskbarClickThrough);
+            if (_dcompActive)
+            {
+                _winHelper.ApplyClickThrough(_cfg.TaskbarClickThrough);
+            }
+            else
+            {
+                // ★ 句柄被重建后，旧句柄上的分层样式（颜色键）与扩展样式**随句柄一起消失** ⇒ 必须重放一次。
+                _winHelper.ApplyLayeredStyle(_bizHelper.TransparentKey, _cfg.TaskbarClickThrough);
+            }
 
             _bizHelper.AttachToResolved(resolution);
+
+            if (_dcompActive && !EnsureD2DRendererBound())
+            {
+                FallbackToGdiFromDComp(resolution);
+            }
 
             // 记录"挂载时的句柄代次"：之后句柄一旦重建，这里就对不上 ⇒ 判定为未挂好。
             _attachedGeneration = _handleGeneration;
@@ -226,6 +257,59 @@ namespace LiteMonitor
             if (_visibility.TryConsumeShowRequest() && !Visible)
             {
                 Show();
+            }
+        }
+
+        private bool EnsureD2DRendererBound()
+        {
+            if (!_dcompActive || !IsHandleCreated) return false;
+            if (_d2dRenderer is not null) return true;
+
+            int w = Math.Max(Width, 1);
+            int h = Math.Max(Height, Math.Max(_bizHelper.Height, 1));
+            if (LiteMonitor.Rendering.Gpu.Taskbar.TaskbarDirect2DRenderer.TryCreate(
+                Handle,
+                w,
+                h,
+                out var renderer,
+                out _))
+            {
+                _d2dRenderer = renderer;
+                _d2dForceRedraw = true;
+                return true;
+            }
+
+            return false;
+        }
+
+        private void FallbackToGdiFromDComp(TaskbarHostResolution? activeResolution)
+        {
+            _d2dRenderer?.Dispose();
+            _d2dRenderer = null;
+            if (!_dcompActive) return;
+
+            _dcompActive = false;
+            DoubleBuffered = true;
+
+            if (IsHandleCreated)
+            {
+                _controlledHandleRebuild = true;
+                try { DestroyHandle(); }
+                finally { _controlledHandleRebuild = false; }
+            }
+
+            if (_isClosing) return;
+
+            if (activeResolution.HasValue && activeResolution.Value.IsReady)
+            {
+                EnsurePanelHandle();
+                _winHelper.ApplyLayeredStyle(_bizHelper.TransparentKey, _cfg.TaskbarClickThrough);
+                _bizHelper.AttachToResolved(activeResolution.Value);
+                Invalidate();
+            }
+            else
+            {
+                _recovery.RequestRecovery(TaskbarRecoveryReason.HostInvalid, immediate: true);
             }
         }
 
@@ -259,7 +343,15 @@ namespace LiteMonitor
         {
             _layout = layout;
             _lastLayoutSignature = ""; // 重置签名，强制重算
-            _winHelper.ApplyLayeredStyle(_bizHelper.TransparentKey, _cfg.TaskbarClickThrough);
+            _d2dForceRedraw = true;
+            if (_dcompActive)
+            {
+                _winHelper.ApplyClickThrough(_cfg.TaskbarClickThrough);
+            }
+            else
+            {
+                _winHelper.ApplyLayeredStyle(_bizHelper.TransparentKey, _cfg.TaskbarClickThrough);
+            }
             _bizHelper.CheckTheme(true);
 
             // 更新悬浮窗模式 (支持热切换)
@@ -273,7 +365,10 @@ namespace LiteMonitor
                 Width = _layout.PanelWidth;
                 _bizHelper.UpdatePlacement(Width);
             }
-            Invalidate();
+            if (!_dcompActive)
+            {
+                Invalidate();
+            }
         }
 
         protected override void Dispose(bool disposing)
@@ -284,6 +379,8 @@ namespace LiteMonitor
                 _isClosing = true;
                 _recovery.BeginClosing();
 
+                _d2dRenderer?.Dispose();
+                _d2dRenderer = null;
                 _winHelper?.RestoreTaskbar();
                 _timer.Stop();
                 _timer.Dispose();
@@ -311,6 +408,8 @@ namespace LiteMonitor
 
         protected override void OnHandleDestroyed(EventArgs e)
         {
+            _d2dRenderer?.Dispose();
+            _d2dRenderer = null;
             base.OnHandleDestroyed(e);
 
             // ① 应用关闭 ⇒ 不恢复。
@@ -408,13 +507,7 @@ namespace LiteMonitor
             // 正常重复 Tick 不再反复读取系统主题 / 反复应用分层样式。
             if (_themeCheckTrigger.TryConsume()) _bizHelper.CheckTheme();
 
-            // [Fix Part 1] 防空数据保护
-            // 使用临时变量接收，先判断数据有效性，再赋值给成员变量 _cols
-            // 防止在 UI 重建期间(RebuildLayout)获取到空列表导致任务栏闪烁或清空
-            var nextCols = _ui.GetTaskbarColumns();
-            if (nextCols == null || nextCols.Count == 0) return;
-            
-            _cols = nextCols; // 确认有效后再更新引用
+            _cols = _ui.GetTaskbarColumns();
 
             _bizHelper.UpdateTaskbarRect(); 
             
@@ -450,19 +543,43 @@ namespace LiteMonitor
             
             _tooltipHelper.UpdateContent();
 
-            Invalidate();
+            if (_dcompActive)
+            {
+                if (_d2dRenderer is not null && _cols is not null && IsHandleCreated && Width > 0 && Height > 0)
+                {
+                    float dpiScale = Math.Max(DeviceDpi, 96) / 96f;
+                    bool ok = _d2dRenderer.TryRenderAndPresent(
+                        _cols,
+                        _cfg,
+                        _bizHelper.LastIsLightTheme,
+                        Width,
+                        Height,
+                        dpiScale,
+                        _ui.HardwareTrendReader,
+                        LiteMonitor.Plugins.PluginVisualStateStore.Instance,
+                        force: _d2dForceRedraw);
+                    _d2dForceRedraw = false;
+                    if (!ok)
+                    {
+                        FallbackToGdiFromDComp(null);
+                    }
+                }
+            }
+            else
+            {
+                Invalidate();
+            }
         }
 
         protected override void OnPaintBackground(PaintEventArgs e)
         {
+            if (_dcompActive) return;
             e.Graphics.Clear(_bizHelper.TransparentKey);
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            // ★ 调试验证用：如果消失时出现了一个红块，说明 OnPaint 被调用但 _cols 为空
-            // e.Graphics.FillRectangle(Brushes.Red, 0, 0, 20, 20); 
-
+            if (_dcompActive) return;
             if (_cols == null) return;
             var g = e.Graphics;
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
@@ -476,7 +593,16 @@ namespace LiteMonitor
             get
             {
                 CreateParams cp = base.CreateParams;
-                cp.ExStyle |= WS_EX_LAYERED | WS_EX_TOOLWINDOW;
+                if (_dcompActive)
+                {
+                    cp.ExStyle |= WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW;
+                    cp.ExStyle &= ~WS_EX_LAYERED;
+                }
+                else
+                {
+                    cp.ExStyle |= WS_EX_LAYERED | WS_EX_TOOLWINDOW;
+                    cp.ExStyle &= ~WS_EX_NOREDIRECTIONBITMAP;
+                }
                 cp.ExStyle |= 0x08000000; // WS_EX_NOACTIVATE (防止点击激活窗口，避免抢占焦点)
                 if (_cfg != null && _cfg.TaskbarClickThrough)
                 {

@@ -10,37 +10,25 @@ namespace LiteMonitor.Tests;
 public sealed class ThemeOrderingTests
 {
     [Fact]
-    public void AvailableThemesGroupGpuBeforeClassic()
+    public void AvailableThemesOnlyReturnValidGpuThemesInOrdinalOrder()
     {
         List<string> names = ThemeManager.GetAvailableThemes().ToList();
 
         Assert.NotEmpty(names);
         Assert.Contains("LiquidGlass_GPU", names);
         Assert.Contains("CyberPunk_GPU", names);
-
-        List<string> gpu = names.Where(ThemeManager.IsGpuTheme).ToList();
-        List<string> classic = names.Where(name => !ThemeManager.IsGpuTheme(name)).ToList();
-        Assert.NotEmpty(gpu);
-        Assert.NotEmpty(classic);
-
-        Assert.Equal(gpu, names.Take(gpu.Count));
-        Assert.Equal(gpu.OrderBy(name => name, StringComparer.Ordinal), gpu);
-        Assert.Equal(classic.OrderBy(name => name, StringComparer.Ordinal), classic);
+        Assert.All(names, name => Assert.True(ThemeManager.IsGpuTheme(name), $"非 GPU 主题不应出现在可用主题列表中：{name}"));
+        Assert.Equal(names.OrderBy(name => name, StringComparer.Ordinal), names);
     }
 
     [Fact]
-    public void StudioThemeListUsesTheSameRouteGrouping()
+    public void StudioThemeListUsesTheSameGpuOrdering()
     {
         List<string> names = ThemeFileService.ListThemes();
 
         Assert.NotEmpty(names);
-        List<string> gpu = names.Where(ThemeManager.IsGpuTheme).ToList();
-        List<string> classic = names.Where(name => !ThemeManager.IsGpuTheme(name)).ToList();
-        Assert.NotEmpty(gpu);
-        Assert.NotEmpty(classic);
-
-        Assert.Equal(gpu, names.Take(gpu.Count));
-        Assert.Equal(gpu.OrderBy(name => name, StringComparer.Ordinal), gpu);
-        Assert.Equal(classic.OrderBy(name => name, StringComparer.Ordinal), classic);
+        Assert.All(names, name => Assert.True(ThemeManager.IsGpuTheme(name), $"非 GPU 主题不应出现在工作室主题列表中：{name}"));
+        Assert.Equal(names.OrderBy(name => name, StringComparer.Ordinal), names);
+        Assert.Equal(ThemeManager.GetAvailableThemes(), names);
     }
 }

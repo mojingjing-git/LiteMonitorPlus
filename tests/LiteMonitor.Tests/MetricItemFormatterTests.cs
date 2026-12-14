@@ -147,6 +147,65 @@ namespace LiteMonitor.Tests
             Assert.Contains(seen, s => !s.Compact && s.Fmt == null);    // Panel 侧恒 compact=false（原逻辑）
             Assert.Contains(seen, s => !s.Compact && s.Fmt == "K");     // Taskbar 侧自定义格式同样不压缩
         }
+
+        [Fact]
+        public void MetricFormatterState默认构造_CachedDisplayValue为负99999()
+        {
+            var state = new MetricFormatterState();
+            Assert.Equal(-99999f, state.CachedDisplayValue);
+        }
+
+        [Fact]
+        public void MetricLabelResolver_语言覆盖与显卡注册表变更后缓存即时失效()
+        {
+            var savedGpus = Enumerable.Range(0, LiteMonitor.src.Core.GpuKey.MaxGpuCount)
+                .Select(i => new LiteMonitor.src.Core.GpuInfo
+                {
+                    ShortName = LiteMonitor.src.Core.GpuRegistry.GetShortName(i),
+                    FullName = LiteMonitor.src.Core.GpuRegistry.GetFullName(i)
+                })
+                .ToArray();
+
+            var cfg = new LiteMonitor.MonitorItemConfig { Key = "GPU.0.Load" };
+            try
+            {
+                LiteMonitor.src.Core.GpuRegistry.ReplaceAll(new[]
+                {
+                    new LiteMonitor.src.Core.GpuInfo { ShortName = "Card-A", FullName = "GPU Card-A" }
+                });
+                LiteMonitor.src.Core.LanguageManager.SetOverride("Items.GPU.Load", "显卡负载A");
+
+                Assert.Contains("显卡负载A", LiteMonitor.src.Core.MetricLabelResolver.ResolveLabel(cfg));
+                LiteMonitor.src.Core.LanguageManager.SetOverride("Short.GPU.Load", "GPU 负载");
+                LiteMonitor.src.Core.LanguageManager.SetOverride("Short.GPU.Temp", "GPU 温度");
+                LiteMonitor.src.Core.LanguageManager.SetOverride("Short.GPU.VRAM", "显存");
+                Assert.Equal("Card-A 负载", LiteMonitor.src.Core.MetricLabelResolver.ResolveShortLabel(cfg));
+                var temp = new LiteMonitor.MonitorItemConfig { Key = "GPU.0.Temp" };
+                Assert.Equal("Card-A 温度", LiteMonitor.src.Core.MetricLabelResolver.ResolveShortLabel(temp));
+                var vram = new LiteMonitor.MonitorItemConfig { Key = "GPU.0.VRAM" };
+                Assert.Equal("Card-A 显存", LiteMonitor.src.Core.MetricLabelResolver.ResolveShortLabel(vram));
+                temp.TaskbarLabel = "Custom";
+                Assert.Equal("Custom", LiteMonitor.src.Core.MetricLabelResolver.ResolveShortLabel(temp));
+
+                LiteMonitor.src.Core.LanguageManager.SetOverride("Items.GPU.Load", "显卡负载B");
+                Assert.Contains("显卡负载B", LiteMonitor.src.Core.MetricLabelResolver.ResolveLabel(cfg));
+
+                LiteMonitor.src.Core.LanguageManager.ClearOverrides();
+                Assert.DoesNotContain("显卡负载B", LiteMonitor.src.Core.MetricLabelResolver.ResolveLabel(cfg));
+
+                LiteMonitor.src.Core.GpuRegistry.ReplaceAll(new[]
+                {
+                    new LiteMonitor.src.Core.GpuInfo { ShortName = "Card-B", FullName = "GPU Card-B" }
+                });
+                LiteMonitor.src.Core.LanguageManager.SetOverride("Short.GPU.Load", "GPU 负载");
+                Assert.Equal("Card-B 负载", LiteMonitor.src.Core.MetricLabelResolver.ResolveShortLabel(cfg));
+            }
+            finally
+            {
+                LiteMonitor.src.Core.LanguageManager.ClearOverrides();
+                LiteMonitor.src.Core.GpuRegistry.ReplaceAll(savedGpus);
+            }
+        }
     }
 }
 

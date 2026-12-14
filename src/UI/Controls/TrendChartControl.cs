@@ -41,6 +41,7 @@ namespace LiteMonitor
         private string? _highlightKey;
         private int _legendRows = 1;
 
+        public DateTime? MarkerTime { get; set; }
         public float? Threshold { get; set; }
         public string Title { get; set; } = "";
         public string EmptyText { get; set; } = "暂无历史数据";
@@ -160,6 +161,11 @@ namespace LiteMonitor
 
             DateTime minTime = times.First();
             DateTime maxTime = times.Last();
+            if (MarkerTime is DateTime marker)
+            {
+                if (marker < minTime) minTime = marker;
+                if (marker > maxTime) maxTime = marker;
+            }
             double span = Math.Max(1, (maxTime - minTime).TotalSeconds);
             double cursorSeconds = ((double)(e.X - plot.Left) / Math.Max(1, plot.Width)) * span;
             DateTime cursorTime = minTime.AddSeconds(cursorSeconds);
@@ -219,11 +225,22 @@ namespace LiteMonitor
 
             DateTime minTime = times.First();
             DateTime maxTime = times.Last();
+            if (MarkerTime is DateTime marker)
+            {
+                if (marker < minTime) minTime = marker;
+                if (marker > maxTime) maxTime = marker;
+            }
             if (minTime == maxTime) maxTime = minTime.AddMinutes(1);
 
             DrawGrid(g, plot, range.Min, range.Max, minTime, maxTime);
             DrawThreshold(g, plot, range.Min, range.Max);
             DrawLines(g, plot, range.Min, range.Max, minTime, maxTime);
+            if (MarkerTime is DateTime alertTime)
+            {
+                float x = TimeToX(alertTime, plot, minTime, maxTime);
+                using var markerPen = new Pen(_textColor, S(1)) { DashStyle = DashStyle.Dash };
+                g.DrawLine(markerPen, x, plot.Top, x, plot.Bottom);
+            }
             DrawHover(g, plot, range.Min, range.Max, minTime, maxTime);
         }
 

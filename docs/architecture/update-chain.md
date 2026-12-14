@@ -133,7 +133,7 @@
 - `src/System/UpdateChecker.cs` 的 `UpdateChecker.UpdateSigningPublicKeySpkiBase64`；
 - `LiteMonitor.Updater/TrustedDigestSource.cs` 中 `SignedVersionMetadataDigestSource` 内置的同一常量。
 
-公钥指纹（对公钥 base64 文本取 SHA-256 后的十六进制）为 `25E6659D954A92A9FCCF1E2622F30F68A7FA9C84390B419B33F3EB0F11F97572`。指纹是人工核对的锚点：更换签名密钥必须同步两处常量、核对指纹，并让两端的常量保持一致，否则验签将在两端同时失效。
+公钥指纹（对公钥 base64 文本取 SHA-256 后的十六进制）为 `3EBC75531A216CE3D20F9C5B7E75A8791DB31302A344DE06E9E4C6D2C5FB9862`。指纹是人工核对的锚点：更换签名密钥必须同步两处常量、核对指纹，并让两端的常量保持一致，否则验签将在两端同时失效。
 
 ### 3.4 验签规则
 

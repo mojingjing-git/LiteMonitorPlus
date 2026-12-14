@@ -401,21 +401,10 @@ namespace LiteMonitor
 
             foreach (var name in ThemeManager.GetAvailableThemes())
             {
-                // ★ 主题项带渲染路线后缀（R3 §4.2-2.6）：与设置页共用同一 helper 与同一 i18n key，
-                //   避免两处文案漂移。Click 写回的仍是纯主题名（后缀只影响显示文本）。
-                string routeSuffix;
-                if (!ThemeManager.IsGpuTheme(name))
-                {
-                    routeSuffix = LanguageManager.T("Menu.RouteSuffixGdi");
-                }
-                else
-                {
-                    // GPU 主题在本机不可用（预探测：设备创建失败/安全模式）⇒ 条目直接标注。
-                    routeSuffix = Rendering.Gpu.Device.GpuCapabilityProbe.Probe().Availability
-                        != Rendering.Gpu.Device.GpuAvailability.Unavailable
-                        ? LanguageManager.T("Menu.RouteSuffixGpu")
-                        : LanguageManager.T("Menu.RouteSuffixGpuUnavailable");
-                }
+                string routeSuffix = Rendering.Gpu.Device.GpuCapabilityProbe.Probe().Availability
+                    != Rendering.Gpu.Device.GpuAvailability.Unavailable
+                    ? string.Empty
+                    : LanguageManager.T("Menu.RouteSuffixGpuUnavailable");
                 var item = new ToolStripMenuItem(name + routeSuffix)
                 {
                     Checked = name.Equals(cfg.Skin, StringComparison.OrdinalIgnoreCase)
@@ -423,6 +412,7 @@ namespace LiteMonitor
 
                 item.Click += (_, __) =>
                 {
+                    LiteMonitor.UI.Helpers.ThemeLiveCaptureConsentHelper.EnsureConsentForLiveTheme(form, cfg, name);
                     cfg.Skin = name;
                     cfg.Save();
                     // ★ 统一调用
@@ -464,20 +454,7 @@ namespace LiteMonitor
             // 监控历史 (独立窗口，轻量自绘)
             var trendItem = new ToolStripMenuItem(LanguageManager.T("Menu.MonitorHistory"));
             trendItem.Image = Properties.Resources.MonitorHistory;
-            trendItem.Click += (_, __) =>
-            {
-                foreach (Form openForm in Application.OpenForms)
-                {
-                    if (openForm is HardwareTrendForm)
-                    {
-                        openForm.Activate();
-                        return;
-                    }
-                }
-
-                var trendForm = new HardwareTrendForm(cfg);
-                trendForm.Show();
-            };
+            trendItem.Click += (_, __) => HardwareTrendForm.Open(cfg);
             menu.Items.Add(trendItem);
 
 

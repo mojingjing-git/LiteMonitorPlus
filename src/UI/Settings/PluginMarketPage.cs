@@ -54,7 +54,12 @@ namespace LiteMonitor.src.UI.SettingsPage
         /// <summary>列表提示行（文案变了要重建：内部标签不可达）。</summary>
         private LiteHintRow? _hintRow;
         private string _hintText = "";
-        private readonly Label _operationNotice = new() { Dock = DockStyle.Top, AutoSize = true, MaximumSize = new Size(UIUtils.S(600), 0), Padding = new Padding(20, 6, 20, 6) };
+        private readonly Panel _noticeBanner;
+        private readonly Label _operationNotice = new() { Dock = DockStyle.Top, AutoSize = true, MaximumSize = new Size(UIUtils.S(600), 0), Padding = new Padding(0) };
+        private readonly LiteLink _goPluginsLink;
+        private bool _showGoPluginsLink;
+
+        public Action? GoToPluginsRequested { get; set; }
 
         // ================================================================
         // 列表数据（按资产缓存行）
@@ -154,8 +159,40 @@ namespace LiteMonitor.src.UI.SettingsPage
                 BackColor = UIColors.MainBg,
                 Padding = new Padding(20, 5, 20, 20)
             };
+            _noticeBanner = new Panel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = UIColors.MainBg,
+                Padding = UIUtils.S(new Padding(20, 6, 20, 6))
+            };
+            _operationNotice.Font = UIFonts.Regular(8.5F);
+            _operationNotice.ForeColor = UIColors.TextSub;
+            _goPluginsLink = new LiteLink(LanguageManager.T("Menu.PluginMarketOpenPlugins"), () => GoToPluginsRequested?.Invoke())
+            {
+                Dock = DockStyle.Right,
+                AutoSize = true,
+                Visible = false,
+                Padding = UIUtils.S(new Padding(12, 0, 0, 0)),
+                BackColor = Color.Transparent
+            };
+            _noticeBanner.Controls.Add(_operationNotice);
+            _noticeBanner.Controls.Add(_goPluginsLink);
+            void LayoutNoticeBanner()
+            {
+                int reserve = _goPluginsLink.Visible ? _goPluginsLink.Width + UIUtils.S(12) : 0;
+                int maxW = Math.Max(UIUtils.S(160), _noticeBanner.ClientSize.Width - _noticeBanner.Padding.Horizontal - reserve);
+                if (_operationNotice.MaximumSize.Width != maxW)
+                {
+                    _operationNotice.MaximumSize = new Size(maxW, 0);
+                }
+            }
+            _noticeBanner.Layout += (_, _) => LayoutNoticeBanner();
+            _noticeBanner.Resize += (_, _) => LayoutNoticeBanner();
+
             this.Controls.Add(_container);
-            this.Controls.Add(_operationNotice);
+            this.Controls.Add(_noticeBanner);
 
             // ---------- 预览窗格宿主（预览生命周期与列表数据解耦）----------
             _previewHost = new Panel
@@ -320,6 +357,7 @@ namespace LiteMonitor.src.UI.SettingsPage
             _operationNotice.Text = (Config?.Language ?? LanguageManager.CurrentLang).StartsWith("zh", StringComparison.OrdinalIgnoreCase)
                 ? "安装、卸载和应用主题会立即生效；关闭或取消设置不会撤销这些操作。"
                 : "Install, uninstall and theme application take effect immediately; closing or cancelling settings does not undo them.";
+            _goPluginsLink.Text = LanguageManager.T("Menu.PluginMarketOpenPlugins");
 
             // ★ 页面代次自增：旧代次的异步回调（预览载荷、索引结果）一律不得写入。
             _pageGeneration++;
@@ -470,6 +508,9 @@ namespace LiteMonitor.src.UI.SettingsPage
             _previewNotice.ForeColor = UIColors.TextSub;
             _previewHost.BackColor = UIColors.MainBg;
             _container.BackColor = UIColors.MainBg;
+            _noticeBanner.BackColor = UIColors.MainBg;
+            _operationNotice.ForeColor = UIColors.TextSub;
+            _goPluginsLink.Text = LanguageManager.T("Menu.PluginMarketOpenPlugins");
             this.BackColor = UIColors.MainBg;
 
             SyncChromeMetrics();
@@ -504,11 +545,11 @@ namespace LiteMonitor.src.UI.SettingsPage
             if (active)
             {
                 button.BackColor = UIColors.Primary;
-                button.ForeColor = Color.White;
+                button.ForeColor = UIColors.MenuSelectedText;
             }
             else
             {
-                button.BackColor = Color.White;
+                button.BackColor = UIColors.SurfaceBg;
                 button.ForeColor = UIColors.TextMain;
             }
             button.FlatAppearance.BorderColor = UIColors.Border;
@@ -527,7 +568,7 @@ namespace LiteMonitor.src.UI.SettingsPage
             }
             else if (_category == MarketCategory.Themes)
             {
-                hasItems = _index.Themes.Count > 0;
+                hasItems = VisibleThemes.Any();
                 stateText = hasItems ? string.Empty : LanguageManager.T("Menu.ThemeMarketEmpty");
             }
             else
@@ -549,7 +590,7 @@ namespace LiteMonitor.src.UI.SettingsPage
                 : LanguageManager.T("Menu.PluginMarketHint");
 
             bool hasItems = _index != null &&
-                            (_category == MarketCategory.Themes ? _index.Themes.Count > 0 : _index.Plugins.Count > 0);
+                            (_category == MarketCategory.Themes ? VisibleThemes.Any() : _index.Plugins.Count > 0);
 
             if (_hintRow != null && string.Equals(_hintText, text, StringComparison.Ordinal))
             {
@@ -575,6 +616,13 @@ namespace LiteMonitor.src.UI.SettingsPage
         /// <summary>进度/错误状态：独立状态位，就地刷新标签（不牵动列表）。</summary>
         private void UpdateStatusUi()
         {
+            bool showLink = _showGoPluginsLink && _category == MarketCategory.Plugins;
+            if (_goPluginsLink.Visible != showLink)
+            {
+                _goPluginsLink.Visible = showLink;
+                _noticeBanner.PerformLayout();
+            }
+
             bool has = !string.IsNullOrEmpty(_statusText);
             _statusLabel.Visible = has;
             if (!has) return;
@@ -620,7 +668,7 @@ namespace LiteMonitor.src.UI.SettingsPage
             {
                 if (_category == MarketCategory.Themes)
                 {
-                    foreach (MarketThemeEntry entry in _index.Themes)
+                    foreach (MarketThemeEntry entry in VisibleThemes)
                     {
                         wanted.Add(new RowSpec(entry.Id, true, BuildThemeRowKey(entry)));
                     }
@@ -692,10 +740,23 @@ namespace LiteMonitor.src.UI.SettingsPage
             return _index.Plugins.FirstOrDefault(p => string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase));
         }
 
+        private IEnumerable<MarketThemeEntry> VisibleThemes =>
+            _index?.Themes.Where(IsSupportedThemeEntry) ?? Enumerable.Empty<MarketThemeEntry>();
+
+        private static bool IsSupportedThemeEntry(MarketThemeEntry? entry)
+        {
+            if (entry == null) return false;
+            string route = (entry.Route ?? string.Empty).Trim();
+            string material = (entry.Material ?? string.Empty).Trim();
+            return string.Equals(route, ThemeRenderingConfig.GpuBackend, StringComparison.OrdinalIgnoreCase)
+                && (string.Equals(material, ThemeRenderingConfig.LiquidGlassMaterial, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(material, ThemeRenderingConfig.CyberPunkMaterial, StringComparison.OrdinalIgnoreCase));
+        }
+
         private MarketThemeEntry? FindThemeEntry(string id)
         {
             if (_index == null) return null;
-            return _index.Themes.FirstOrDefault(t => string.Equals(t.Id, id, StringComparison.OrdinalIgnoreCase));
+            return VisibleThemes.FirstOrDefault(t => string.Equals(t.Id, id, StringComparison.OrdinalIgnoreCase));
         }
 
         /// <summary>行的内容键：资产内容 + 语言/DPI/配色。安装状态**不在**里面（否则会整行重建）。</summary>
@@ -718,7 +779,7 @@ namespace LiteMonitor.src.UI.SettingsPage
             return MarketDigest.Join(
                 "theme", entry.Id, entry.Version, entry.Sha256, entry.Name, entry.NameEn,
                 entry.Description, entry.DescriptionEn, entry.Author,
-                entry.Verified ? "1" : "0", entry.Route, entry.Material, entry.Status,
+                entry.Verified ? "1" : "0", entry.Route, entry.Material, entry.Family, entry.Status,
                 entry.PageUrl,
                 LanguageManager.CurrentLang,
                 MarketDigest.DpiKey(this).ToString(System.Globalization.CultureInfo.InvariantCulture),
@@ -888,9 +949,7 @@ namespace LiteMonitor.src.UI.SettingsPage
             row.State = state;
 
             string displayName = PluginI18n.Pick(entry.Name, entry.NameEn);
-            bool isGpu = string.Equals(entry.Route, ThemeRenderingConfig.GpuBackend, StringComparison.OrdinalIgnoreCase);
-            string routeBadge = isGpu ? "GPU" : "Legacy";
-            var group = new LiteSettingsGroup($"{displayName}   v{entry.Version}   [{routeBadge}]   (ID: {entry.Id})");
+            var group = new LiteSettingsGroup($"{displayName}   v{entry.Version}   [GPU]   (ID: {entry.Id})");
             row.Group = group;
 
             // 头部动作：预览 + 安装/卸载
@@ -1047,9 +1106,8 @@ namespace LiteMonitor.src.UI.SettingsPage
 
         private static string ThemeBadgeText(MarketThemeEntry entry, MarketInstallState state)
         {
-            bool isGpu = string.Equals(entry.Route, ThemeRenderingConfig.GpuBackend, StringComparison.OrdinalIgnoreCase);
-            string routeBadge = isGpu ? "GPU" : "Legacy";
-            return routeBadge + " · " + entry.Material + "　·　" + GetStateLabel(state);
+            string kind = !string.IsNullOrWhiteSpace(entry.Family) ? entry.Family : entry.Material;
+            return "GPU · " + kind + "　·　" + GetStateLabel(state);
         }
 
         private static string ActionText(MarketInstallState state)
@@ -1216,7 +1274,7 @@ namespace LiteMonitor.src.UI.SettingsPage
         {
             ReleaseLivePreview();
 
-            MarketThemeEntry? entry = _index?.Themes.FirstOrDefault(t =>
+            MarketThemeEntry? entry = VisibleThemes.FirstOrDefault(t =>
                 string.Equals(t.Id, _selectedThemeId, StringComparison.OrdinalIgnoreCase));
             if (entry == null)
             {
@@ -1383,7 +1441,7 @@ namespace LiteMonitor.src.UI.SettingsPage
         private void ApplyIndex(MarketIndex index)
         {
             string pluginDigest = MarketDigest.Plugins(index.Plugins);
-            string themeDigest = MarketDigest.Themes(index.Themes);
+            string themeDigest = MarketDigest.Themes(index.Themes.Where(IsSupportedThemeEntry).ToList());
 
             bool changed = !string.Equals(pluginDigest, _pluginIndexDigest, StringComparison.Ordinal)
                            || !string.Equals(themeDigest, _themeIndexDigest, StringComparison.Ordinal);
@@ -1413,6 +1471,7 @@ namespace LiteMonitor.src.UI.SettingsPage
             {
                 var live = Settings.Load();
                 var applyCfg = live.DeepClone();
+                LiteMonitor.UI.Helpers.ThemeLiveCaptureConsentHelper.EnsureConsentForLiveTheme(FindForm(), applyCfg, entry.Id);
                 applyCfg.Skin = entry.Id;
 
                 var result = LiteMonitor.src.Core.Actions.AppActions.ApplyThemeAndLayoutWithResult(applyCfg, UI, MainForm);
@@ -1426,6 +1485,11 @@ namespace LiteMonitor.src.UI.SettingsPage
                 }
 
                 live.Skin = entry.Id;
+                if (applyCfg.GpuWdaCapturePolicyAccepted)
+                {
+                    live.GpuWdaCapturePolicyAccepted = true;
+                    Config.GpuWdaCapturePolicyAccepted = true;
+                }
                 bool saved = live.TrySave();
                 Config.Skin = entry.Id;
                 ImmediateChangeCompleted?.Invoke("Skin");
@@ -1498,14 +1562,14 @@ namespace LiteMonitor.src.UI.SettingsPage
                 var cfg = Settings.Load();
                 var switchToDefault = new Action(() =>
                 {
-                    cfg.Skin = "RefinedDark";   // Settings.Skin 的出厂默认（Settings.cs）
+                    cfg.Skin = ThemeManager.DefaultSkin;
                     var result = LiteMonitor.src.Core.Actions.AppActions.ApplyThemeAndLayoutWithResult(cfg, UI, MainForm);
                     var runtime = result.Modules.FirstOrDefault(m => string.Equals(m.Module, "ThemeRuntime", StringComparison.Ordinal));
                     if (runtime == null || !runtime.Applied)
                         throw new InvalidOperationException(runtime?.FailureReason ?? result.FailureCode ?? "theme runtime not applied");
                     if (!cfg.TrySave())
                         throw new InvalidOperationException("settings save failed");
-                    Config.Skin = "RefinedDark";
+                    Config.Skin = ThemeManager.DefaultSkin;
                     ImmediateChangeCompleted?.Invoke("Skin");
                 });
 
@@ -1550,6 +1614,7 @@ namespace LiteMonitor.src.UI.SettingsPage
                 _statusText = LanguageManager.T("Menu.PluginMarketInstallOk") + PluginI18n.Pick(entry.Name, entry.NameEn) +
                               " — " + LanguageManager.T("Menu.PluginMarketGoEnable");
                 _statusIsError = false;
+                _showGoPluginsLink = true;
             }
             catch (UnauthorizedAccessException)
             {
@@ -1584,6 +1649,7 @@ namespace LiteMonitor.src.UI.SettingsPage
                 PluginManager.Instance.LoadPlugins(PluginMarket.PluginsDir);
                 _statusText = LanguageManager.T("Menu.PluginMarketUninstallOk") + PluginI18n.Pick(entry.Name, entry.NameEn);
                 _statusIsError = false;
+                _showGoPluginsLink = false;
             }
             catch (Exception ex)
             {

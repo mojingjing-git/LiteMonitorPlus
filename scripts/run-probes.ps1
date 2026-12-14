@@ -9,24 +9,13 @@
     ★ 全部**串行**执行：同机的正式打包、CPU 测量、录屏/屏幕捕获实验必须串行，
       并发跑会争抢主工程的 obj/。
 
-    探针清单（命名与收录范围由外观线定）：
+    探针清单：
 
       | 探针 | 覆盖 | 默认 |
       |---|---|---|
-      | AppearanceThemeCheck          | 主题一致性与对比度（442 项）        | 跑 |
-      | AppearanceStaticBackdropProbe  | 静态背景降级（21 项）               | 跑 |
-      | AppearanceM2Probe              | M2 合同验收门槛                     | 跑 |
-      | AppearanceWiringProbe          | 主面板接线                         | 跑 |
-      | AppearanceDecorProbe           | 装饰资源                           | 跑 |
-      | AppearanceDecorRendererProbe   | 装饰渲染                           | 跑 |
-      | AppearanceWindowShapeProbe     | 窗口轮廓                           | 跑 |
-      | AppearanceSettingsProbe        | W3 设置页「意外回写」防回退（56 项）| 跑 |
-      | AppearanceBackdropProbe        | 实时玻璃后端（**实机屏幕捕获**）    | 需 -IncludeBackdrop |
-      | WebProbe                       | Web/WS 协议级 A/B（反射驱动真实产品代码，裸 TCP） | 需 -Groups web |
-      | LiteMonitor.Tests              | 单元测试                           | 跑（-SkipUnitTests 可跳过） |
-
-    AppearanceBackdropProbe 需要实机抓屏、耗时约 1 分钟，且会**真的捕获屏幕**
-    ⇒ 默认不跑，要跑请显式加 -IncludeBackdrop。
+      | AppearanceSettingsProbe | 设置页保存与无意外回写检查 | 跑 |
+      | WebProbe                | Web/WS 协议级检查（裸 TCP） | 需 -Groups web |
+      | LiteMonitor.Tests       | 单元测试                   | 跑（-SkipUnitTests 可跳过） |
 
     WebProbe 属 Web 修复线：会**先构建主工程**（LiteMonitor.csproj，
     同配置），再以沙箱 settings 目录驱动其产物跑 12 用例协议矩阵，
@@ -118,14 +107,14 @@ if ($ListGroups) {
     [ordered]@{
         schemaVersion = 1
         groups = [ordered]@{
-            default = 'Compatibility mode: all non-live appearance probes and unit tests.'
+            default = 'Compatibility mode: retained settings probe and unit tests.'
             all = 'Alias for default.'
-            nonperformance = 'Non-live probes; AppearanceM2Probe excludes deferred cases #8 and #9; unit tests omitted.'
-            static = 'All non-live appearance probes with their original default case selection.'
-            fixtures = 'Fixed-input theme, backdrop, wiring, decor, shape, and M2 probes.'
+            nonperformance = 'Retained non-live probes; unit tests omitted.'
+            static = 'Retained non-live probes.'
+            fixtures = 'Retained settings probe.'
             appearance = 'Alias for fixtures.'
             settings = 'AppearanceSettingsProbe only.'
-            live = 'AppearanceBackdropProbe only; requires -IncludeBackdrop.'
+            live = 'No standalone GDI backdrop probe; reserved for compatibility.'
             unit = 'LiteMonitor.Tests only.'
             web = 'WebProbe only; builds the main project first, then runs the bare-TCP protocol suite against the built product assembly with a sandboxed settings dir.'
         }
@@ -146,15 +135,7 @@ Write-Host ''
 # ── 探针清单 ───────────────────────────────────────────────────────────────
 # ExePath 为相对仓库根；OutArg 表示该探针是否需要 --out <目录>。
 $Probes = @(
-    @{ Name = 'AppearanceThemeCheck';        Project = 'tests\AppearanceThemeCheck';        Exe = 'output\AppearanceThemeCheck.exe';        NeedsOut = $false; Groups = @('fixtures') },
-    @{ Name = 'AppearanceStaticBackdropProbe'; Project = 'tests\AppearanceStaticBackdropProbe'; Exe = 'output\AppearanceStaticBackdropProbe.exe'; NeedsOut = $false; Groups = @('fixtures') },
-    @{ Name = 'AppearanceM2Probe';            Project = 'tests\AppearanceM2Probe';            Exe = 'output\AppearanceM2Probe.exe';            NeedsOut = $true; Groups = @('fixtures') },
-    @{ Name = 'AppearanceWiringProbe';        Project = 'tests\AppearanceWiringProbe';        Exe = 'output\AppearanceWiringProbe.exe';        NeedsOut = $true; Groups = @('fixtures') },
-    @{ Name = 'AppearanceDecorProbe';         Project = 'tests\AppearanceDecorProbe';         Exe = 'output\AppearanceDecorProbe.exe';         NeedsOut = $true; Groups = @('fixtures') },
-    @{ Name = 'AppearanceDecorRendererProbe'; Project = 'tests\AppearanceDecorRendererProbe'; Exe = 'output\AppearanceDecorRendererProbe.exe'; NeedsOut = $true; Groups = @('fixtures') },
-    @{ Name = 'AppearanceWindowShapeProbe';   Project = 'tests\AppearanceWindowShapeProbe';   Exe = 'output\AppearanceWindowShapeProbe.exe';   NeedsOut = $true; Groups = @('fixtures') },
     @{ Name = 'AppearanceSettingsProbe';      Project = 'tests\AppearanceSettingsProbe';      Exe = 'output\AppearanceSettingsProbe.exe';      NeedsOut = $true; Groups = @('settings', 'fixtures') },
-    @{ Name = 'AppearanceBackdropProbe';      Project = 'tests\AppearanceBackdropProbe';      Exe = 'bin\Release\net8.0-windows\AppearanceBackdropProbe.exe'; NeedsOut = $true; NeedsLive = $true; Groups = @('live') },
     @{ Name = 'WebProbe';                     Project = 'tests\WebProbe';                     Exe = ('bin\{0}\net8.0-windows\WebProbe.exe' -f $Configuration);  NeedsOut = $false; WebOnly = $true; Groups = @('web') }
 )
 
@@ -250,7 +231,7 @@ foreach ($probe in $SelectedProbes) {
 
     if ($probe.ContainsKey('WebOnly') -and $probe.WebOnly) {
         $mainProj = Join-Path $RepoRoot 'LiteMonitor.csproj'
-        $rm = Invoke-Native -FilePath $DotnetExe -Arguments @('build', $mainProj, '-c', $Configuration, '--nologo')
+        $rm = Invoke-Native -FilePath $DotnetExe -Arguments @('build', $mainProj, '-c', $Configuration, '-p:NuGetAudit=false', '--nologo')
         if ($rm.Exit -ne 0) {
             $BuildFailed += $probe.Name
             Add-Result -Name $probe.Name -Status 'FAIL' -Exit 1 -Detail '主工程构建失败（WebProbe 依赖其产物）'
@@ -258,7 +239,7 @@ foreach ($probe in $SelectedProbes) {
         }
     }
 
-    $r = Invoke-Native -FilePath $DotnetExe -Arguments @('build', $proj, '-c', $Configuration, '--nologo')
+    $r = Invoke-Native -FilePath $DotnetExe -Arguments @('build', $proj, '-c', $Configuration, '-p:NuGetAudit=false', '--nologo')
     if ($r.Exit -ne 0) {
         $BuildFailed += $probe.Name
         Write-Host ("  [BUILD FAIL] {0}" -f $probe.Name)
@@ -296,10 +277,6 @@ foreach ($probe in $SelectedProbes) {
         $mainDll = Join-Path $RepoRoot ('bin\{0}\net8.0-windows\LiteMonitor++.dll' -f $Configuration)
         $args += @($mainDll, (Join-Path (Join-Path $OutDir $probe.Name) 'settings'), 'fork')
     }
-    if ($RequestedGroups -contains 'nonperformance' -and
-        $probe.Name -eq 'AppearanceM2Probe') {
-        $args += @('--groups', 'nonperformance')
-    }
 
     $r = Invoke-Native -FilePath $exe -Arguments $args
     if ($probe.ContainsKey('WebOnly') -and $probe.WebOnly) {
@@ -331,7 +308,7 @@ Write-Host ''
 if ($RunUnitTests) {
     Write-Host '── 单元测试 ──'
     $testProj = Join-Path $RepoRoot 'tests\LiteMonitor.Tests\LiteMonitor.Tests.csproj'
-    $r = Invoke-Native -FilePath $DotnetExe -Arguments @('test', $testProj, '-c', $Configuration, '--nologo')
+    $r = Invoke-Native -FilePath $DotnetExe -Arguments @('test', $testProj, '-c', $Configuration, '-p:NuGetAudit=false', '--nologo')
     $summary = ($r.Out -split "`r?`n" | Where-Object { $_ -match '已通过|失败!' } | Select-Object -Last 1)
     if ($r.Exit -eq 0) {
         Add-Result -Name 'LiteMonitor.Tests' -Status 'PASS' -Exit 0 -Detail $summary

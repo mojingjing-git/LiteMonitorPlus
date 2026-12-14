@@ -500,18 +500,21 @@ namespace LiteMonitor.src.SystemServices
                     }
                 }
 
-                // ★ 采集落定（收尾）必须**先于**发布完成信号。
-                //   理由：UI / Web 在 await 完成信号返回后**立刻**取值并写进本代次缓存；
-                //   如果先发信号再收尾，刚写进去的值会被收尾整个清掉，
-                //   下一次读取就会在**同一代次**重新计算
-                //   （用 PerformanceCounter 的指标会被连续调两次 NextValue()）。
+                // ★ 采集落定（收尾）必须**先于**发布完成信号，完成回调随后执行，
+                //   二者统一包在外层 try/finally 中确保完成信号必然发布。
                 try
                 {
-                    _onCollectionSettled?.Invoke(generation);
-                }
-                catch (Exception ex)
-                {
-                    _errorLogger?.Invoke("HardwareSamplingCoordinator.Settled", ex);
+                    try
+                    {
+                        _onCollectionSettled?.Invoke(generation);
+                    }
+                    catch (Exception ex)
+                    {
+                        _errorLogger?.Invoke("HardwareSamplingCoordinator.Settled", ex);
+                    }
+
+                    try { _onCollectionCompleted?.Invoke(generation, success); }
+                    catch (Exception ex) { _errorLogger?.Invoke("HardwareSamplingCoordinator.Completed", ex); }
                 }
                 finally
                 {
@@ -533,10 +536,6 @@ namespace LiteMonitor.src.SystemServices
                         starter.TrySetResult(success);
                     }
                 }
-
-                // 结束回调：异常不能影响已经完成的 Task
-                try { _onCollectionCompleted?.Invoke(generation, success); }
-                catch (Exception ex) { _errorLogger?.Invoke("HardwareSamplingCoordinator.Completed", ex); }
             }
         }
 

@@ -35,6 +35,77 @@ namespace LiteMonitor
         private const int WM_SETTINGCHANGE = 0x001A;
         private const int WM_POWERBROADCAST = 0x0218;
         private const int WM_WTSSESSION_CHANGE = 0x02B1;
+        private const int WM_WINDOWPOSCHANGED = 0x0047;
+        private const int WM_NCHITTEST = 0x0084;
+        private const int HTTRANSPARENT = -1;
+        private const int WS_EX_NOREDIRECTIONBITMAP = 0x00200000;
+        private const int SPI_SETDESKWALLPAPER = 0x0014;
+
+        private double _windowOpacity = 1.0;
+        private bool _wantsNoRedirectionBitmap = true;
+        private bool _hasNoRedirectionBitmapStyle;
+        private LiteMonitor.Rendering.Gpu.Geometry.PanelFrameMetrics _frameMetrics =
+            LiteMonitor.Rendering.Gpu.Geometry.PanelFrameMetrics.Identity(new Size(240, 320));
+
+        /// <summary>当前窗口期望是否启用 WS_EX_NOREDIRECTIONBITMAP（DirectComposition GPU 模式为 true，GDI 占位态为 false）。</summary>
+        internal bool WantsNoRedirectionBitmap
+        {
+            get => _wantsNoRedirectionBitmap;
+            set => _wantsNoRedirectionBitmap = value;
+        }
+
+        /// <summary>当前 HWND 实际是否带有 WS_EX_NOREDIRECTIONBITMAP 样式位。</summary>
+        internal bool HasNoRedirectionBitmapStyle => _hasNoRedirectionBitmapStyle;
+
+        /// <summary>当前有效窗体不透明度（0..1）；DComp 模式下由着色器消费而不触发 LWA_ALPHA。</summary>
+        public double WindowOpacity => _windowOpacity;
+
+        /// <summary>窗体表面与可见主面板的单一真源几何。</summary>
+        internal LiteMonitor.Rendering.Gpu.Geometry.PanelFrameMetrics FrameMetrics => _frameMetrics;
+
+        internal void UpdateFrameMetrics(
+            LiteMonitor.Rendering.Gpu.Geometry.PanelFrameMetrics next,
+            bool preserveVisibleLocation = true)
+        {
+            int deltaMargin = next.MarginPx - _frameMetrics.MarginPx;
+            _frameMetrics = next;
+
+            if (preserveVisibleLocation && deltaMargin != 0 && IsHandleCreated)
+            {
+                Location = new Point(Left - deltaMargin, Top - deltaMargin);
+            }
+
+            if (ClientSize != next.SurfaceSize)
+            {
+                ClientSize = next.SurfaceSize;
+            }
+
+            _ui?.NotifyGpuPanelRectChanged(next.VisiblePanelInClient);
+        }
+
+        /// <summary>
+        /// 统一设置主窗体不透明度：DirectComposition 模式下保持 WinForms Opacity=1.0 并驱动着色器全局透明度，
+        /// 仅在 GDI 占位态写回 Form.Opacity，避免 WS_EX_NOREDIRECTIONBITMAP 与 LWA_ALPHA 冲突。
+        /// </summary>
+        public void SetWindowOpacity(double opacity)
+        {
+            double clamped = Math.Clamp(opacity, 0.0, 1.0);
+            _windowOpacity = clamped;
+            _ui?.SetGpuWindowOpacity((float)clamped);
+
+            if (!_hasNoRedirectionBitmapStyle)
+            {
+                double winFormsOpacity = Math.Clamp(clamped, 0.0, 1.0);
+                if (Math.Abs(base.Opacity - winFormsOpacity) > 0.001)
+                {
+                    base.Opacity = winFormsOpacity;
+                }
+            }
+            else if (Math.Abs(base.Opacity - 1.0) > 0.001)
+            {
+                base.Opacity = 1.0;
+            }
+        }
 
         private const int PBT_APMSUSPEND = 0x0004;
         private const int PBT_APMRESUMESUSPEND = 0x0007;
@@ -50,6 +121,9 @@ namespace LiteMonitor
         private CancellationTokenSource? _displayChangeCts;
 
         private Point _dragOffset;
+        private Point _mouseDownPoint;
+        private bool _pointerDown;
+        private bool _dragging;
 
         /// <summary>
         /// 【GPU T03 / 合同 §4 全局约束 / U10】窗体是否已进入关闭过程。
@@ -77,7 +151,12 @@ namespace LiteMonitor
                 {
                     cp.ExStyle |= 0x00000008; // WS_EX_TOPMOST，防止句柄重建后丢失置顶样式
                 }
-                
+
+                if (_wantsNoRedirectionBitmap)
+                {
+                    cp.ExStyle |= WS_EX_NOREDIRECTIONBITMAP;
+                }
+
                 // [Fix] 启动时应用鼠标穿透配置，防止因句柄重建导致样式丢失
                 if (_cfg != null && _cfg.ClickThrough)
                 {
@@ -97,7 +176,8 @@ namespace LiteMonitor
         public void HideTrayIcon() => _bizHelper.SetTrayVisible(false);
         public void ShowTrayIcon() => _bizHelper.SetTrayVisible(true);
         public void RebuildMenus() => _bizHelper.RebuildMenus();
-        public void ShowNotification(string title, string text, ToolTipIcon icon) => _bizHelper.ShowNotification(title, text, icon);
+        public void ShowNotification(string title, string text, ToolTipIcon icon, Action? onClick = null) =>
+            _bizHelper.ShowNotification(title, text, icon, onClick);
         
         /// <summary>
         /// 【P-F06 / #612】主面板当前是否处于"自动隐藏已收起"状态（转发给业务助手）。
@@ -309,6 +389,7 @@ namespace LiteMonitor
 
             _ui = new UIController(_cfg, this);
             _webServer = new src.WebServer.LiteWebServer(_cfg);
+            _webServer.RemoteControlHost = new LiteMonitor.UI.Helpers.MainFormWebRemoteControlHost(this, _cfg, _ui);
 
             try
             {
@@ -374,16 +455,12 @@ namespace LiteMonitor
 
             _winHelper.InitializeStyle(_cfg.TopMost, _cfg.ClickThrough);
 
-            // 原始代码还原：这里需要手动设置 Opacity = 0，
-            // 但是要在构造函数里设置，和原始代码保持一致的位置
-            this.Opacity = 0; 
+            // DirectComposition 模式下经着色器全局透明度执行渐入，不触发 LWA_ALPHA。
+            SetWindowOpacity(0.0);
 
             _bizHelper = new MainFormBizHelper(this, _cfg, _ui, _winHelper);
             _bizHelper.Initialize();
 
-            // === 渐入透明度 (还原原始代码逻辑) ===
-            // 原始代码是在构造函数末尾启动 Task
-            // 之前解耦时移到了 OnShown 里，这可能导致时序差异（OnShown 之前会有一瞬间的默认绘制）
             _winHelper.StartFadeIn(_cfg.Opacity);
 
             // 3. 事件绑定
@@ -392,37 +469,61 @@ namespace LiteMonitor
 
         private void BindEvents()
         {
-            // 拖拽
+            // 拖拽与点击展开（5px 拖拽死区，非拖拽释放不触发 SavePos 写盘）
             MouseDown += (_, e) =>
             {
                 if (e.Button == MouseButtons.Left)
                 {
-                    _ui?.SetDragging(true);
-                    _bizHelper.IsDragging = true;
+                    _pointerDown = true;
+                    _dragging = false;
+                    _mouseDownPoint = e.Location;
                     _dragOffset = e.Location;
                 }
             };
             MouseMove += (_, e) =>
             {
-                if (e.Button == MouseButtons.Left)
+                _ui?.NotifyGpuPointer(e.X, e.Y, hovered: true);
+                if (_pointerDown && e.Button == MouseButtons.Left)
                 {
-                    if (Math.Abs(e.X - _dragOffset.X) + Math.Abs(e.Y - _dragOffset.Y) < 1) return;
+                    if (!_dragging)
+                    {
+                        if (Math.Abs(e.X - _mouseDownPoint.X) + Math.Abs(e.Y - _mouseDownPoint.Y) < 5)
+                            return;
+                        _dragging = true;
+                        _ui?.SetDragging(true);
+                        _bizHelper.IsDragging = true;
+                    }
                     Location = new Point(Left + e.X - _dragOffset.X, Top + e.Y - _dragOffset.Y);
                 }
             };
+            MouseLeave += (_, _) => _ui?.NotifyGpuPointer(0, 0, hovered: false);
             MouseUp += (_, e) =>
             {
                 if (e.Button == MouseButtons.Left)
                 {
-                    _ui?.SetDragging(false);
-                    _bizHelper.IsDragging = false;
-                    _bizHelper.ClampToScreen(); 
-                    _bizHelper.SavePos();
+                    if (_dragging)
+                    {
+                        _dragging = false;
+                        _pointerDown = false;
+                        _ui?.SetDragging(false);
+                        _bizHelper.IsDragging = false;
+                        _bizHelper.ClampToScreen();
+                        _bizHelper.SavePos();
+                    }
+                    else if (_pointerDown)
+                    {
+                        _pointerDown = false;
+                        _ui?.HandlePanelClick(e.X, e.Y);
+                    }
                 }
             };
 
-            // 双击
-            this.DoubleClick += (_, __) => _bizHelper.HandleDoubleClick();
+            // 双击（若刚由单击触发过展开则自动还原，避免双击动作残留展开态）
+            this.DoubleClick += (_, __) =>
+            {
+                _ui?.CancelClickExpansionOnDoubleClick();
+                _bizHelper.HandleDoubleClick();
+            };
             
             // DPI / Resize
             // ★ A13：窗口轮廓的 Resize 绑定**只有这一处**。
@@ -432,45 +533,26 @@ namespace LiteMonitor
             this.Resize += (_, __) =>
             {
                 _winHelper.ApplyRoundedCorners();
-                // ★ A16：尺寸代次 +1 并更新捕获请求
-                //   （窗口大小变了，客户区的**物理**矩形也跟着变，坐标不变就会抓错区域）。
-                _ui?.NotifyLiveGlassSizeChanged();
                 _ui?.NotifyGpuSizeChanged();
             };
-            this.LocationChanged += (_, __) => _ui?.NotifyLiveGlassLocationChanged();
             this.VisibleChanged += (_, __) =>
             {
                 if (Visible) _winHelper.RefreshTopMost(_cfg.TopMost, forceReinsert: true);
-                // ★ A16：隐藏 / 最小化 ⇒ 暂停捕获；重新显示 ⇒ 继续（合同 §5.1）。
-                _ui?.NotifyLiveGlassVisibility(Visible);
                 _ui?.NotifyGpuVisibility(Visible);
                 if (Visible && _ui?.IsGpuPresentationActive == true)
                     ApplyWindowAppearance();
             };
             this.HandleCreated += (_, __) =>
             {
-                // ★★【GPU T03 / 合同 §7.2 / 裁决 D1】句柄代次推进 = **第一行** ★★
-                //   唯一递增点 = WindowHandleGeneration.Advance()；唯一驱动者 = 协调器（owner B）。
-                //   必须**先于** NotifyLiveGlassHandleChanged()（下方）与 NotifyGpuHandleChanged()
-                //   ⇒ live 捕获链与 GPU 清理链读到**同一个**新代次（合同 §7.2"递增顺序"）。
+                _hasNoRedirectionBitmapStyle = _wantsNoRedirectionBitmap;
                 long handleGeneration = WindowHandleGeneration.Instance.Advance();
-
-                // ★【GPU T03 / 合同 §8.2】判别位：区分"受控重建后创建"与"构造期首次创建"。
-                //   controlled == false ⇒ 构造期首次创建 / 非受控创建
-                //   ⇒ **禁止**拉起 GPU（计划 §4.2 :147，既有设计必须保持）；
-                //   但 RefreshTopMost / OnHandleCreated / NotifyLiveGlassHandleChanged
-                //   仍必须**照旧**执行（合同 §8.2 规则 3）。
                 bool controlled = _ui?.TryConsumeControlledRecreate(out long recreateRequestId) == true;
 
                 _winHelper.RefreshTopMost(_cfg.TopMost, forceReinsert: true);
-                // 句柄重建后旧窗口的 Region 已随旧窗口销毁，必须重新应用一次轮廓
                 _windowAppearance?.OnHandleCreated();
-                // ★ A16：句柄代次 +1（句柄变了，旧请求里的句柄已失效，必须换新的）。
-                //   代次已在上方推进 ⇒ 这里消费的是**新**代次。
-                _ui?.NotifyLiveGlassHandleChanged();
                 _ui?.NotifyGpuHandleChanged(controlled, handleGeneration);
+                _ui?.SetGpuWindowOpacity((float)_windowOpacity);
 
-                // ★ P-F04：注册会话变化通知（锁屏解锁 / 登录）⇒ 任务栏整层重建后可自愈。
                 RegisterSessionNotification();
             };
 
@@ -497,44 +579,31 @@ namespace LiteMonitor
         /// </summary>
         internal void ApplyWindowAppearance()
         {
-            WindowAppearanceSnapshot? snapshot = CurrentAppearanceSnapshot();
-            if (!snapshot.HasValue) return;
-
-            ThemeAppearanceOptions? options = snapshot.Value.Options;
-            if (options == null) return;
-
-            _windowAppearance?.Apply(options, snapshot.Value.CornerRadiusPx, useMaterialOutline: snapshot.Value.UseMaterialOutline);
+            WindowOutlineSpec? spec = CurrentAppearanceSnapshot();
+            if (!spec.HasValue) return;
+            _windowAppearance?.Apply(spec.Value);
         }
 
-        /// <summary>
-        /// 取**当前**的外观快照与圆角半径 —— 窗口轮廓与绘制层的唯一同源来源。
-        /// <para>
-        /// ★ 快照来自 <c>SyncAppearanceContext()</c>（绘制层每帧用的就是它，
-        ///   里面的 <c>FrameLengthPx</c> 已按**当前**客户区高度夹紧）；
-        ///   半径取主题的 <c>layout.cornerRadius</c>（绘制层外框用的也是它）。
-        /// </para>
-        /// </summary>
-        private WindowAppearanceSnapshot? CurrentAppearanceSnapshot()
+        private WindowOutlineSpec? CurrentAppearanceSnapshot()
         {
-            ThemeAppearanceOptions? options = _ui?.SyncAppearanceContext();
-            if (options == null) return null;
-            var rendering = ThemeManager.Current.Rendering;
-            if (_ui?.IsGpuPresentationActive == true &&
-                rendering?.Material == LiteMonitor.Rendering.Configuration.ThemeRenderingConfig.LiquidGlassMaterial)
+            if (_ui?.IsGpuPresentationActive == true)
             {
-                var settings = LiteMonitor.Rendering.Configuration.MaterialRuntimeSettings.Create(
-                    rendering, LiteMonitor.Rendering.Contracts.MaterialKind.LiquidGlass);
-                if (settings.GlassStyle == LiteMonitor.Rendering.Contracts.GlassSurfaceStyle.FloatingToolbar)
+                if (_ui.IsDirectCompositionActive)
                 {
-                    int radius = LiteMonitor.Rendering.Materials.SceneMaterialLayoutBuilder.ToolbarCornerRadius(
-                        settings.CornerRadius, DeviceDpi, (float)_cfg.UIScale, ClientSize.Width, ClientSize.Height);
-                    return new WindowAppearanceSnapshot(options, radius, useMaterialOutline: true);
+                    return WindowOutlineSpec.DirectComposition(
+                        new Rectangle(0, 0, ClientSize.Width, ClientSize.Height));
                 }
-                float dpiScale = Math.Max(1f, DeviceDpi / 96f);
-                int standardRadius = (int)Math.Min(MathF.Round(Math.Min(settings.CornerRadius, 14f) * dpiScale, MidpointRounding.AwayFromZero), Math.Min(ClientSize.Width, ClientSize.Height) / 2f);
-                return new WindowAppearanceSnapshot(options, standardRadius, useMaterialOutline: true);
+
+                return WindowAppearanceController.ResolveGpuOutline(
+                    ThemeManager.Current.Rendering,
+                    DeviceDpi,
+                    (float)_cfg.UIScale,
+                    ClientSize);
             }
-            return new WindowAppearanceSnapshot(options, ThemeManager.Current.Layout.CornerRadius);
+
+            return WindowOutlineSpec.SystemRounded(
+                new Rectangle(0, 0, ClientSize.Width, ClientSize.Height),
+                ThemeManager.Current.Layout.CornerRadius);
         }
 
         public void ShowMainWindow()
@@ -605,7 +674,11 @@ namespace LiteMonitor
             if (m.Msg == WM_POWERBROADCAST)
             {
                 int powerEvent = m.WParam.ToInt32();
-                if (powerEvent == PBT_APMRESUMESUSPEND ||
+                if (powerEvent == 0x000A) // PBT_APMPOWERSTATUSCHANGE
+                {
+                    _ui?.NotifyPowerStatusChanged();
+                }
+                else if (powerEvent == PBT_APMRESUMESUSPEND ||
                     powerEvent == PBT_APMRESUMEAUTOMATIC ||
                     powerEvent == PBT_APMSUSPEND)
                 {
@@ -625,13 +698,45 @@ namespace LiteMonitor
                 }
             }
 
+            if (m.Msg == WM_NCHITTEST && _hasNoRedirectionBitmapStyle && _frameMetrics.MarginPx > 0)
+            {
+                int screenX = unchecked((short)(m.LParam.ToInt64() & 0xFFFF));
+                int screenY = unchecked((short)((m.LParam.ToInt64() >> 16) & 0xFFFF));
+                Point clientPt = PointToClient(new Point(screenX, screenY));
+                if (!_frameMetrics.VisiblePanelInClient.Contains(clientPt))
+                {
+                    m.Result = new IntPtr(HTTRANSPARENT);
+                    return;
+                }
+            }
+
+            if (m.Msg == WM_WINDOWPOSCHANGED)
+            {
+                // 非阻塞标记位：绝不在 WndProc 中同步 Present，由调度器高刷合批跟手渲染。
+                _ui?.NotifyGpuWindowMoved();
+            }
+
             if (m.Msg == WM_SETTINGCHANGE)
             {
+                TaskbarWinHelper.InvalidateTaskbarSettingsCache();
                 // ★ 显示设置变化（任务栏大小 / 位置 / 自动隐藏）⇒ 任务栏矩形缓存必须失效并重新定位（#539）。
                 _taskbar?.RequestTaskbarRecovery(TaskbarRecoveryReason.SettingChange);
 
                 // ★ P-F06 / #599：任务栏设置变化同样会重建合成层 ⇒ 立即检查一次同级 Z 序。
                 _taskbar?.NotifyDisplayChanged();
+
+                int spiAction = m.WParam.ToInt32();
+                string? section = m.LParam != IntPtr.Zero ? Marshal.PtrToStringAuto(m.LParam) : null;
+                if (spiAction == SPI_SETDESKWALLPAPER ||
+                    string.Equals(section, "Control Panel\\Desktop", StringComparison.OrdinalIgnoreCase) ||
+                    (spiAction == 0 && section is null))
+                {
+                    _ui?.NotifyWallpaperChanged();
+                }
+                else
+                {
+                    _ui?.NotifyHdrMetadataChanged();
+                }
             }
 
             if (m.Msg == WM_DISPLAYCHANGE)
@@ -680,17 +785,8 @@ namespace LiteMonitor
 
         protected override void OnHandleDestroyed(EventArgs e)
         {
-            // ★ A13：句柄销毁后清掉窗口级状态（Region 交回 WinForms 释放），
-            //   避免句柄重建时把"上一次尺寸的旧 Region"再套到新窗口上。
             _windowAppearance?.OnHandleDestroyed();
-            // ★ A16：句柄没了 ⇒ 捕获必须停（否则会对着已失效的句柄抓屏）。
-            //   句柄重建后由 HandleCreated 事件重新接上。
-            // ★【LM-072 / R08】句柄销毁是**临时停机**，不是用户关闭：
-            //   只停服务、**保留**配置态的开关；重建完成后由 UIController 按配置恢复。
-            //   （真关闭在 OnFormClosed 里整停 —— 那时才允许把开关置 false。）
-            _ui?.StopLiveGlassForHandleRecreate();
             _ui?.StopGpuPresentation();
-            // ★ P-F04：会话变化通知随句柄一起失效（系统会在窗口销毁时自动注销，这里只清标记）。
             _sessionNotifiedHandle = IntPtr.Zero;
             base.OnHandleDestroyed(e);
         }
@@ -698,16 +794,10 @@ namespace LiteMonitor
         protected override void OnDpiChanged(DpiChangedEventArgs e)
         {
             base.OnDpiChanged(e);
-            // ApplyTheme 内部会重建外观快照并触发 AppearanceChanged → 轮廓随之更新
             _ui?.ApplyTheme(_cfg.Skin);
-            // ★ A16：DPI 变了 ⇒ 客户区的物理尺寸与坐标都变了 ⇒ 尺寸代次 +1。
-            _ui?.NotifyLiveGlassSizeChanged();
             _ui?.NotifyGpuSizeChanged();
             ApplyWindowAppearance();
-            // ★ P-F04：任务栏侧的 DPI 变化同样要重解析目标设备、重算任务栏矩形并重挂（#539）。
             _taskbar?.RequestTaskbarRecovery(TaskbarRecoveryReason.DpiChanged);
-
-            // ★ P-F06 / #599：DPI 变化会重建任务栏合成层 ⇒ 立即检查一次同级 Z 序。
             _taskbar?.NotifyDisplayChanged();
             this.Invalidate();
         }
@@ -813,16 +903,6 @@ namespace LiteMonitor
 
             base.OnFormClosed(e);
 
-            // ★ A16：退出前停掉后台捕获服务（恢复显示亲和性，避免窗口在用户录屏里永久消失）。
-            //   INF-07：直接调用并就地隔离异常；不能包进 lambda，否则 IL 护栏看不到整停调用。
-            try
-            {
-                _ui?.StopLiveGlass();
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"[INF-07] shutdown step failed: UIController.StopLiveGlass: {ex}");
-            }
             SafeShutdown("UIController.Dispose", () => _ui?.Dispose());
             SafeShutdown("MainFormBizHelper.Dispose", () => _bizHelper.Dispose());
 

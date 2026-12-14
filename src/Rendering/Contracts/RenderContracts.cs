@@ -13,21 +13,20 @@ public static class RenderingContractVersion
 
 public enum RenderBackendKind
 {
-    LegacyGdiPlus = 0,
+    None = 0,
     Gpu = 1
 }
 
 public enum MaterialKind
 {
-    Legacy = 0,
+    None = 0,
     LiquidGlass = 1,
     CyberPunk = 2
 }
 
 /// <summary>
 /// GPU 命名视觉预设。数值以 float 传入 shader（MaterialFrameConstants.PresetStyle.x），
-/// HLSL 侧用字面量 1/2/3 分支（SceneMaterial.hlsl 的 RenderPreset 调度）——
-/// 重排或插入成员前必须同步两侧。
+/// 供历史预设映射与着色器家族兼容分支读取——重排或插入成员前必须同步两侧。
 /// </summary>
 public enum GpuVisualPreset
 {
@@ -207,6 +206,12 @@ public sealed class FixedBackgroundInput
 
     /// <summary>Physical pixel offset of the image origin relative to the client origin.</summary>
     public Point Origin { get; init; }
+
+    /// <summary>
+    /// 可选：当固定背景代表整块显示器的物理壁纸时，记录该显示器在虚拟屏幕坐标系中的绝对矩形。
+    /// 拖拽窗口时无需重新上传纹理或拷贝字节，着色器直接按屏幕坐标零拷贝映射 UV。
+    /// </summary>
+    public Rectangle? AbsoluteScreenBounds { get; internal set; }
 
     public PixelRectI OpaquePixelBounds { get; }
 
@@ -459,6 +464,14 @@ public sealed record SceneSnapshot(
     ImmutableArray<SceneGroup> Groups,
     ImmutableArray<SceneNotice> Notices)
 {
+    public LiteMonitor.Rendering.Configuration.GroupHeaderPlacement? HeaderPlacementOverride { get; init; }
+    public string MetricCardStyle { get; init; } = "Auto";
+    public string? HoveredMetricId { get; init; }
+    public string? HoveredSummaryText { get; init; }
+    public string? ExpandedMetricId { get; init; }
+    public ImmutableArray<double> ExpandedTrendValues { get; init; } = ImmutableArray<double>.Empty;
+    public string? ExpandedTrendSummaryText { get; init; }
+
     public bool IsValid =>
         ContractVersion == RenderingContractVersion.Core &&
         double.IsFinite(LogicalWidth) &&
@@ -492,6 +505,9 @@ public sealed record SceneMetric(
     public MetricRowPresentationStyle PresentationStyle { get; init; } =
         MetricRowPresentationStyle.StandardBar;
 
+    public LiteMonitor.Core.MetricVisualStyle PreferredVisualStyle { get; init; } =
+        LiteMonitor.Core.MetricVisualStyle.Auto;
+
     /// <summary>布局引擎算出的精确行几何（逻辑像素）；null 时前景按估算几何绘制。</summary>
     public MetricRowGeometry? Geometry { get; init; }
 }
@@ -506,6 +522,11 @@ public sealed record MetricRowGeometry(
     double ValueX, double ValueY, double ValueWidth, double ValueHeight,
     double BarX, double BarY, double BarWidth, double BarHeight)
 {
+    public double ExtraX { get; init; }
+    public double ExtraY { get; init; }
+    public double ExtraWidth { get; init; }
+    public double ExtraHeight { get; init; }
+
     public bool IsUsable =>
         double.IsFinite(RowX) && double.IsFinite(RowY) &&
         double.IsFinite(RowWidth) && double.IsFinite(RowHeight) &&

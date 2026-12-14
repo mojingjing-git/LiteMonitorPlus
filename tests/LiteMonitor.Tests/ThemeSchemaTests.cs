@@ -398,48 +398,47 @@ namespace LiteMonitor.Tests
         }
 
         // ============================================================
-        // 10 个旧主题的只读往返
+        // 10 个内置 GPU 主题的只读往返与零废弃字段契约
         // ============================================================
 
-        /// <summary>
-        /// A00 冻结基线里的 10 个旧主题（SHA256 见 A00 基线文档）。
-        /// 只有这 10 个适用"旧主题一律没有新外观开关 / 没有 backdrop"的严格断言；
-        /// 主题目录里**后来新增**的主题（如 CyberPunk_Mech）本来就会带新字段，
-        /// 对它们只做通用的往返一致性断言。
-        /// </summary>
-        private static readonly string[] BaselineOldThemeNames =
+        private static readonly string[] BuiltInGpuThemeNames =
         {
-            "AuroraDream_Purple",
-            "CyberBlue_Neon",
-            "DarkFlat_Classic",
-            "DarkNeo_Modern",
-            "DeepOcean_Blue",
-            "Dracula_Vampire",
-            "LightPure_Elegant",
-            "MatrixGreen_Terminal",
-            "Monokai_Pro",
-            "SolarAmber_Warm"
+            "CosmicAurora_Nebula_GPU",
+            "CyberHud_Crimson",
+            "CyberPunk_GPU",
+            "FrostedMinimal_Dark",
+            "FrostedMinimal_Light",
+            "LiquidGlass_GPU",
+            "NixieTube_Brass_GPU",
+            "RetroCRT_Amber",
+            "RetroCRT_Phosphor_GPU",
+            "VaporSynth_GPU"
         };
 
         [Fact]
-        public void 旧主题逐个往返_已知语义与未知值都保持()
+        public void 内置GPU主题逐个往返_已知语义与未知值都保持()
         {
             var dir = ResolveThemesDir();
             var files = Directory.GetFiles(dir, "*.json").OrderBy(f => f, StringComparer.Ordinal).ToArray();
             Assert.NotEmpty(files);
 
-            // 基线旧主题必须一个都不少（防止有人删掉旧主题导致下面的断言空转）
-            foreach (var name in BaselineOldThemeNames)
+            foreach (var name in BuiltInGpuThemeNames)
             {
                 Assert.True(
                     files.Any(f => string.Equals(Path.GetFileNameWithoutExtension(f), name, StringComparison.Ordinal)),
-                    $"主题目录缺少基线旧主题 {name}");
+                    $"主题目录缺少内置 GPU 主题 {name}");
             }
+
+            Assert.Equal(BuiltInGpuThemeNames.Length, files.Length);
 
             foreach (var file in files)
             {
                 var theme = Load(File.ReadAllText(file));
                 var again = Load(Save(theme));
+
+                Assert.NotNull(theme.Rendering);
+                Assert.True(theme.Rendering!.IsGpuRequested, $"{Path.GetFileName(file)} 必须声明 GPU 后端");
+                Assert.Empty(theme.Rendering.Validate());
 
                 Assert.Equal(theme.Name, again.Name);
                 Assert.Equal(theme.Version, again.Version);
@@ -449,7 +448,6 @@ namespace LiteMonitor.Tests
                 Assert.Equal(theme.Color.Background, again.Color.Background);
                 Assert.Equal(theme.Color.TextPrimary, again.Color.TextPrimary);
 
-                // 新外观开关：往返后必须保持原值（对目录里的所有主题都成立）
                 Assert.Equal(theme.Layout.FrameStyle, again.Layout.FrameStyle);
                 Assert.Equal(theme.Layout.FrameWidth, again.Layout.FrameWidth);
                 Assert.Equal(theme.Layout.FrameLength, again.Layout.FrameLength);
@@ -458,7 +456,6 @@ namespace LiteMonitor.Tests
                 Assert.Equal(theme.Layout.Grid, again.Layout.Grid);
                 Assert.Equal(theme.Layout.BarStyle, again.Layout.BarStyle);
 
-                // backdrop：往返后必须保持（没有的仍为 null，有的各字段一致）
                 if (theme.Backdrop == null)
                 {
                     Assert.Null(again.Backdrop);
@@ -478,31 +475,9 @@ namespace LiteMonitor.Tests
                     Assert.Equal(theme.Backdrop.Fps, again.Backdrop.Fps);
                 }
 
-                // 主题里本来就有的 border/shadow/textSecondary 仍然保留（但不会自动开启效果）
                 Assert.Equal(theme.Color.Border, again.Color.Border);
                 Assert.Equal(theme.Color.Shadow, again.Color.Shadow);
                 Assert.Equal(theme.Color.TextSecondary, again.Color.TextSecondary);
-
-                // ↓ 只有基线旧主题适用下面的严格断言
-                string themeName = Path.GetFileNameWithoutExtension(file);
-                if (BaselineOldThemeNames.Contains(themeName, StringComparer.Ordinal))
-                {
-                    // 旧主题一律没有新的效果开关
-                    Assert.Equal(0, again.Layout.FrameStyle);
-                    Assert.Equal(0, again.Layout.FrameWidth);
-                    Assert.Equal(0, again.Layout.FrameLength);
-                    Assert.Equal(0, again.Layout.Scanline);
-                    Assert.Equal(0, again.Layout.Glow);
-                    Assert.Equal(0, again.Layout.Grid);
-                    Assert.Equal(0, again.Layout.BarStyle);
-
-                    // 旧主题一律没有 backdrop
-                    Assert.Null(again.Backdrop);
-
-                    // font.scale 必须作为扩展数据保留
-                    Assert.True(again.Font.ExtensionData.ContainsKey("scale"),
-                        $"{Path.GetFileName(file)} 的 font.scale 丢失");
-                }
             }
         }
 

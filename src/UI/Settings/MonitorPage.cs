@@ -160,6 +160,8 @@ namespace LiteMonitor.src.UI.SettingsPage
             btn.ForeColor = active ? Color.White : UIColors.TextSub;
         }
 
+        internal void ShowTaskbarMetrics() => SwitchTab(true);
+
         private void SwitchTab(bool toTaskbarMode)
         {
             if (_isTaskbarTab == toTaskbarMode && _isLoaded) return;

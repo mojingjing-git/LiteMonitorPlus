@@ -31,9 +31,8 @@ namespace LiteMonitor.src.Plugins
     /// - 单一 JSON 对象、无注释/尾逗号；
     /// - 解码后的属性名和字符串值都不得出现 http:// / https://；
     /// - 载荷 1–262144 字节，声明大小必须等于实际字节数；
-    /// - route/material 与 rendering.backend/material 互验；
-    /// - rendering 块存在时复用 <see cref="ThemeRenderingConfig.Validate()"/> 全规则集；
-    /// - rendering 缺席时按纯 legacy 解释（与 ThemeManager.IsGpuTheme 容错口径一致）。
+    /// - route/material 仅接受 GPU 路线（gpu + liquid_glass / cyber_punk），并与 rendering.backend/material 互验；
+    /// - rendering 对象必须存在，并复用 <see cref="ThemeRenderingConfig.Validate()"/> 全规则集。
     /// </summary>
     public static class ThemeMarketValidator
     {
@@ -119,6 +118,17 @@ namespace LiteMonitor.src.Plugins
                         "主题文件包含远程资源引用（http/https），违反主题包安全契约");
                 }
 
+                if (root.TryGetProperty("version", out JsonElement versionElem))
+                {
+                    if (versionElem.ValueKind != JsonValueKind.Number ||
+                        !versionElem.TryGetInt32(out int themeVersion) ||
+                        !ThemeSchemaRegistry.IsSupportedThemeVersion(themeVersion))
+                    {
+                        return ThemeMarketValidationResult.Fail("theme_version_unsupported",
+                            $"主题顶层 version 不在受支持范围内（{ThemeSchemaRegistry.MinSupportedThemeVersion}..{ThemeSchemaRegistry.MaxSupportedThemeVersion}）");
+                    }
+                }
+
                 // [S04] 已知颜色字段统一校验（与运行时/工作室同一校验器）：
                 // 只校验 color / backdrop 内的已知字段，未知扩展字段不按颜色解析。
                 // CLI 共享编译不做本项（依赖 src.Core 的 ThemeColorParser）。
@@ -131,32 +141,26 @@ namespace LiteMonitor.src.Plugins
 
                 string normalizedRoute = (route ?? "").Trim().ToLowerInvariant();
                 string normalizedMaterial = (material ?? "").Trim().ToLowerInvariant();
-                if (normalizedRoute is not ThemeRenderingConfig.GpuBackend and not ThemeRenderingConfig.LegacyBackend)
+                if (normalizedRoute != ThemeRenderingConfig.GpuBackend)
                     return ThemeMarketValidationResult.Fail("theme_route_invalid",
-                        "索引 route 非法（必须是 gpu 或 legacy）：" + (route ?? "<null>"));
+                        "索引 route 非法（仅支持 gpu）：" + (route ?? "<null>"));
 
-                if (normalizedMaterial is not ThemeRenderingConfig.LiquidGlassMaterial
-                    and not ThemeRenderingConfig.CyberPunkMaterial
-                    and not ThemeRenderingConfig.LegacyMaterial)
+                bool autoMaterial = string.IsNullOrEmpty(normalizedMaterial) || normalizedMaterial == "auto";
+                if (!autoMaterial &&
+                    normalizedMaterial is not ThemeRenderingConfig.LiquidGlassMaterial
+                        and not ThemeRenderingConfig.CyberPunkMaterial &&
+                    !ThemeSchemaRegistry.TryParseFamily(normalizedMaterial, out _))
                     return ThemeMarketValidationResult.Fail("theme_material_invalid",
-                        "索引 material 非法（必须是 liquid_glass、cyber_punk 或 legacy）：" + (material ?? "<null>"));
+                        "索引 material/family 非法：" + (material ?? "<null>"));
 
                 bool hasRendering = root.TryGetProperty("rendering", out JsonElement rendering);
-                if (hasRendering && rendering.ValueKind is not JsonValueKind.Object and not JsonValueKind.Null)
-                    return ThemeMarketValidationResult.Fail("theme_rendering_invalid",
-                        "rendering 必须是 JSON 对象或 null");
-
                 if (!hasRendering || rendering.ValueKind == JsonValueKind.Null)
-                {
-                    if (normalizedRoute != ThemeRenderingConfig.LegacyBackend ||
-                        normalizedMaterial != ThemeRenderingConfig.LegacyMaterial)
-                    {
-                        return ThemeMarketValidationResult.Fail("theme_route_mismatch",
-                            "主题缺少 rendering 配置（按 legacy 解释），与索引 route/material 声明不一致");
-                    }
+                    return ThemeMarketValidationResult.Fail("theme_rendering_required",
+                        "主题缺少 rendering 对象（主面板仅支持 GPU 主题）");
 
-                    return ThemeMarketValidationResult.Ok();
-                }
+                if (rendering.ValueKind != JsonValueKind.Object)
+                    return ThemeMarketValidationResult.Fail("theme_rendering_invalid",
+                        "rendering 必须是 JSON 对象");
 
                 if (!rendering.TryGetProperty("backend", out JsonElement backendElement) ||
                     backendElement.ValueKind != JsonValueKind.String)
@@ -183,9 +187,20 @@ namespace LiteMonitor.src.Plugins
                 if (config == null)
                     return ThemeMarketValidationResult.Fail("theme_rendering_invalid", "主题 rendering 配置解析为空");
 
-                if (!string.Equals(config.Material, normalizedMaterial, StringComparison.OrdinalIgnoreCase))
-                    return ThemeMarketValidationResult.Fail("theme_material_mismatch",
-                        $"rendering.material（{config.Material}）与索引 material（{normalizedMaterial}）不一致");
+                if (!autoMaterial)
+                {
+                    string configFamilyId = ThemeSchemaRegistry.TryResolveFamily(config, out ShaderFamily resolvedFam)
+                        ? ThemeSchemaRegistry.ToFamilyId(resolvedFam)
+                        : string.Empty;
+                    string configLegacy = config.EffectiveLegacyMaterial();
+                    bool matched =
+                        string.Equals(config.Material, normalizedMaterial, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(configFamilyId, normalizedMaterial, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(configLegacy, normalizedMaterial, StringComparison.OrdinalIgnoreCase);
+                    if (!matched)
+                        return ThemeMarketValidationResult.Fail("theme_material_mismatch",
+                            $"rendering.material/family（{config.Family ?? config.Material}）与索引 material（{normalizedMaterial}）不一致");
+                }
 
                 IReadOnlyList<string> errors;
                 try

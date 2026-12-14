@@ -204,10 +204,22 @@ public sealed class GeometryForegroundTests
             Metric("b", Row(20)));
         ForegroundDrawList list = ForegroundDrawListBuilder.Build(scene, horizontalLayout: true);
 
-        Assert.Equal(0f, Command(list, "t:label").Bounds.Y, 3);
-        Assert.Equal(20f, Command(list, "b:label").Bounds.Y, 3);
-        Assert.Equal(240f * 0.43f, Command(list, "t:value").Bounds.X, 3);
-        Assert.True(Command(list, "t:value").AlignRight);
+        ForegroundCommand status = Command(list, "t:status");
+        ForegroundCommand topLabel = Command(list, "t:label");
+        ForegroundCommand topValue = Command(list, "t:value");
+        ForegroundCommand bottomLabel = Command(list, "b:label");
+
+        Assert.Equal(0f, status.Bounds.X, 3);
+        Assert.Equal(0f, topLabel.Bounds.Y, 3);
+        Assert.Equal(20f, bottomLabel.Bounds.Y, 3);
+        Assert.True(status.Bounds.Right < topLabel.Bounds.X);
+        Assert.True(topLabel.Bounds.Width > 0f);
+        Assert.True(topValue.Bounds.Width > 0f);
+        Assert.True(topLabel.Bounds.Right < topValue.Bounds.X);
+        Assert.Equal(240f, topValue.Bounds.Right, 3);
+        Assert.True(topLabel.VerticalCenter);
+        Assert.True(topValue.VerticalCenter);
+        Assert.True(topValue.AlignRight);
         Assert.DoesNotContain(list.Commands, c => c.Kind is ForegroundCommandKind.ProgressTrack or ForegroundCommandKind.ProgressFill);
     }
 }

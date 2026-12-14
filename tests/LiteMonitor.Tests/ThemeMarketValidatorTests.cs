@@ -32,7 +32,7 @@ public class ThemeMarketValidatorTests
     {
         byte[] raw = { (byte)'{', (byte)'"', (byte)'a', (byte)'"', (byte)':', (byte)'"', 0xFF, (byte)'"', (byte)'}' };
 
-        ThemeMarketValidationResult result = ThemeMarketValidator.Validate(raw, "legacy", "legacy");
+        ThemeMarketValidationResult result = ThemeMarketValidator.Validate(raw, "gpu", "liquid_glass");
 
         Assert.False(result.IsValid);
         Assert.Equal("theme_utf8_invalid", result.ErrorCode);
@@ -56,7 +56,7 @@ public class ThemeMarketValidatorTests
         byte[] raw = new byte[ThemeMarketValidator.MaxThemeBytes + 1];
         Array.Fill(raw, (byte)' ');
 
-        ThemeMarketValidationResult result = ThemeMarketValidator.Validate(raw, "legacy", "legacy");
+        ThemeMarketValidationResult result = ThemeMarketValidator.Validate(raw, "gpu", "liquid_glass");
 
         Assert.False(result.IsValid);
         Assert.Equal("theme_too_large", result.ErrorCode);
@@ -67,7 +67,7 @@ public class ThemeMarketValidatorTests
     {
         byte[] raw = Encoding.UTF8.GetBytes("{}");
 
-        ThemeMarketValidationResult result = ThemeMarketValidator.Validate(raw, "legacy", "legacy", declaredSize: raw.Length + 1);
+        ThemeMarketValidationResult result = ThemeMarketValidator.Validate(raw, "gpu", "liquid_glass", declaredSize: raw.Length + 1);
 
         Assert.False(result.IsValid);
         Assert.Equal("theme_size_mismatch", result.ErrorCode);
@@ -85,25 +85,29 @@ public class ThemeMarketValidatorTests
     }
 
     [Fact]
-    public void 接受_无rendering的legacy主题()
+    public void 拒收_无rendering的legacy主题()
     {
         string path = Path.Combine(FixtureRoot, "themes", "market-paper-legacy.json");
         byte[] raw = File.ReadAllBytes(path);
 
-        ThemeMarketValidationResult result = ThemeMarketValidator.Validate(raw, "legacy", "legacy", raw.Length);
+        ThemeMarketValidationResult legacyRoute = ThemeMarketValidator.Validate(raw, "legacy", "legacy", raw.Length);
+        Assert.False(legacyRoute.IsValid);
+        Assert.Equal("theme_route_invalid", legacyRoute.ErrorCode);
 
-        Assert.True(result.IsValid, result.ErrorCode + ": " + result.Message);
+        ThemeMarketValidationResult missingRendering = ThemeMarketValidator.Validate(raw, "gpu", "liquid_glass", raw.Length);
+        Assert.False(missingRendering.IsValid);
+        Assert.Equal("theme_rendering_required", missingRendering.ErrorCode);
     }
 
     [Fact]
-    public void 拒收_route与内容不一致()
+    public void 拒收_material与内容不一致()
     {
         string path = Path.Combine(FixtureRoot, "themes", "market-aurora-gpu.json");
         byte[] raw = File.ReadAllBytes(path);
 
-        ThemeMarketValidationResult result = ThemeMarketValidator.Validate(raw, "legacy", "legacy", raw.Length);
+        ThemeMarketValidationResult result = ThemeMarketValidator.Validate(raw, "gpu", "cyber_punk", raw.Length);
 
         Assert.False(result.IsValid);
-        Assert.Equal("theme_route_mismatch", result.ErrorCode);
+        Assert.Equal("theme_material_mismatch", result.ErrorCode);
     }
 }

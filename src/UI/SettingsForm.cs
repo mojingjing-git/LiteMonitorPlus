@@ -11,6 +11,8 @@ using LiteMonitor.src.Core.Actions;
 using LiteMonitor.src.UI.Controls;
 using LiteMonitor.src.UI.SettingsPage;
 using LiteMonitor.Rendering.Configuration;
+using LiteMonitor.UI.Controls;
+using LiteMonitor.UI.Helpers;
 
 namespace LiteMonitor.src.UI
 {
@@ -26,8 +28,13 @@ namespace LiteMonitor.src.UI
         private FlowLayoutPanel _pnlNavContainer = null!; 
         private BufferedPanel _pnlContent = null!; // 使用现有的 BufferedPanel
         
-        // 缓存所有页面实例
-        private Dictionary<string, SettingsPageBase> _pages = new Dictionary<string, SettingsPageBase>();
+        // 延迟实例化页面缓存与工厂映射（仅首次访问对应导航页时构造）
+        private readonly Dictionary<string, SettingsPageBase> _pages = new Dictionary<string, SettingsPageBase>();
+        private readonly Dictionary<string, Func<SettingsPageBase>> _pageFactories = new Dictionary<string, Func<SettingsPageBase>>();
+        private PluginMarketPage? _sharedMarketPage;
+        private Panel _pnlSidebar = null!;
+        private Panel _pnlBottom = null!;
+        private Panel _pnlStudioFooter = null!;
         private string _currentKey = "";
         private SettingsEditState _editState = null!;
         private LiteButton _applyButton = null!;
@@ -37,6 +44,10 @@ namespace LiteMonitor.src.UI
         private bool _lastApplyComplete = true;
         private bool _refreshQueued;
         private readonly HashSet<Control> _trackedControls = new();
+        private bool _advancedNavExpanded;
+        private LiteNavSectionHeader? _advancedNavHeader;
+        private readonly List<LiteNavBtn> _advancedNavButtons = new();
+        private bool _resizingNavItems;
 
         private string EditText(string zh, string en) => (_cfg.Language ?? "").StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? zh : en;
 
@@ -48,6 +59,35 @@ namespace LiteMonitor.src.UI
                 CreateParams cp = base.CreateParams;
                 cp.ExStyle |= 0x02000000; // WS_EX_COMPOSITED
                 return cp;
+            }
+        }
+
+        private int Dip(int value) => (int)Math.Round(value * DeviceDpi / 96.0);
+
+        private void ApplyWindowChrome()
+        {
+            var palette = SettingsThemeManager.CurrentPalette;
+            DwmWindowChromeHelper.ApplyToForm(this, palette.IsDark, palette.SidebarBg, palette.Border, palette.TextMain);
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            ApplyWindowChrome();
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            // WM_DPICHANGED = 0x02E0：同步更新最小尺寸、侧栏宽度与原生窗口框架。
+            if (m.Msg == 0x02E0 && !IsDisposed)
+            {
+                MinimumSize = new Size(Dip(820), Dip(600));
+                if (_pnlSidebar != null && !_pnlSidebar.IsDisposed) _pnlSidebar.Width = Dip(176);
+                if (_pnlBottom != null && !_pnlBottom.IsDisposed) _pnlBottom.Height = Dip(60);
+                if (_pnlStudioFooter != null && !_pnlStudioFooter.IsDisposed) _pnlStudioFooter.Height = Dip(50);
+                SyncNavItemWidths();
+                ApplyWindowChrome();
             }
         }
 
@@ -88,6 +128,8 @@ namespace LiteMonitor.src.UI
         {
             if (disposing)
             {
+                SettingsThemeManager.ThemeChanged -= OnSettingsThemeChanged;
+                Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
                 DisposeCachedPages();
             }
 
@@ -116,6 +158,7 @@ namespace LiteMonitor.src.UI
             }
 
             _pages.Clear();
+            _sharedMarketPage = null;
         }
 
         public SettingsForm(Settings cfg, UIController ui, MainForm mainForm)
@@ -127,9 +170,10 @@ namespace LiteMonitor.src.UI
             // ★★★ Draft 机制核心：创建深拷贝 ★★★
             _draftCfg = _cfg.DeepClone();
 
-            // E05：构建 UI **之前**初始化主题状态机——窗体从第一帧起就是正确的明暗，
-            // 不做"先浅色再翻深"的闪烁。订阅 ThemeChanged 与系统配色变更（退出时注销）。
+            // E05：构建 UI **之前**初始化主题状态机并推送调色板到 UIColors ——
+            // 窗体与所有缓存页从第一帧起就是正确的明暗，不做"先浅色再翻深"的闪烁。
             SettingsThemeManager.Initialize(_cfg.SettingThemeMode);
+            SettingsThemeManager.PushToUIColors(SettingsThemeManager.CurrentPalette);
             SettingsThemeManager.ThemeChanged += OnSettingsThemeChanged;
             Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
 
@@ -145,34 +189,65 @@ namespace LiteMonitor.src.UI
 
         private void InitializeComponent()
         {
+            float prevScale = UIUtils.ScaleFactor;
             UIUtils.ScaleFactor = this.DeviceDpi / 96f;
-
-            this.Size = new Size(UIUtils.S(820), UIUtils.S(680));
-            this.FormBorderStyle = FormBorderStyle.FixedDialog;
-            this.MaximizeBox = false;
+            try
+            {
+            this.Size = new Size(Dip(1040), Dip(720));
+            this.MinimumSize = new Size(Dip(820), Dip(600));
+            this.FormBorderStyle = FormBorderStyle.Sizable;
+            this.MaximizeBox = true;
             this.MinimizeBox = true;
             this.StartPosition = FormStartPosition.CenterScreen;
             this.Text = LanguageManager.T("Menu.SettingsPanel");
-            this.Font = new Font("Microsoft YaHei UI", 9F);
+            this.Font = UIFonts.Regular(9F);
             this.BackColor = UIColors.MainBg;
             this.ShowInTaskbar = true;
 
             // 侧边栏
-            var pnlSidebar = new Panel { Dock = DockStyle.Left, Width = UIUtils.S(160), BackColor = UIColors.SidebarBg };
+            var pnlSidebar = new Panel { Dock = DockStyle.Left, Width = Dip(176), BackColor = UIColors.SidebarBg };
+            _pnlSidebar = pnlSidebar;
             
             _pnlNavContainer = new FlowLayoutPanel 
             { 
                 Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, 
-                Padding = UIUtils.S(new Padding(0, 20, 0, 0)), BackColor = UIColors.SidebarBg
+                AutoScroll = true,
+                Padding = new Padding(0, Dip(8), 0, Dip(10)), BackColor = UIColors.SidebarBg
             };
+            _pnlNavContainer.Layout += (_, _) => SyncNavItemWidths();
+            _pnlNavContainer.SizeChanged += (_, _) => SyncNavItemWidths();
+
+            // 侧栏底部主题工作室快捷入口（保持独立窗体，避免与 WS_EX_COMPOSITED/DXGI 冲突）
+            var pnlStudioFooter = new Panel
+            {
+                Dock = DockStyle.Bottom,
+                Height = Dip(50),
+                Padding = new Padding(Dip(10), Dip(8), Dip(10), Dip(10)),
+                BackColor = UIColors.SidebarBg
+            };
+            _pnlStudioFooter = pnlStudioFooter;
+            pnlStudioFooter.Paint += (_, pe) =>
+            {
+                using var pen = new Pen(UIColors.Border);
+                pe.Graphics.DrawLine(pen, Dip(10), 0, pnlStudioFooter.Width - Dip(10), 0);
+            };
+            var btnStudioQuick = new LiteButton(LanguageManager.T("Menu.ThemeStudio"), false)
+            {
+                Dock = DockStyle.Fill
+            };
+            btnStudioQuick.Click += (_, _) => OpenThemeStudioFromSettings();
+            pnlStudioFooter.Controls.Add(btnStudioQuick);
             
             var line = new Panel { Dock = DockStyle.Right, Width = 1, BackColor = UIColors.Border };
             pnlSidebar.Controls.Add(_pnlNavContainer);
+            pnlSidebar.Controls.Add(pnlStudioFooter);
             pnlSidebar.Controls.Add(line);
+            _pnlNavContainer.BringToFront();
             this.Controls.Add(pnlSidebar);
 
             // 底部按钮
-            var pnlBottom = new Panel { Dock = DockStyle.Bottom, Height = UIUtils.S(60), BackColor = UIColors.MainBg };
+            var pnlBottom = new Panel { Dock = DockStyle.Bottom, Height = Dip(60), BackColor = UIColors.MainBg };
+            _pnlBottom = pnlBottom;
             // Paint 里每次重绘都新建 Pen 且从未释放：底部栏每次被覆盖/重绘就漏一个 GDI 对象。
             // 用 using 收口；不缓存成静态字段是为了让主题换色时自动生效（缓存会留下旧颜色的 Pen）。
             pnlBottom.Paint += (s, e) =>
@@ -184,7 +259,7 @@ namespace LiteMonitor.src.UI
             var flowBtns = new FlowLayoutPanel 
             { 
                 Dock = DockStyle.Right, AutoSize = true, FlowDirection = FlowDirection.RightToLeft, 
-                Padding = UIUtils.S(new Padding(0, 14, 20, 0)), WrapContents = false, BackColor = Color.Transparent 
+                Padding = new Padding(0, Dip(14), Dip(20), 0), WrapContents = false, BackColor = Color.Transparent 
             };
             
             var btnOk = new LiteButton(LanguageManager.T("Menu.OK"), true);
@@ -196,7 +271,7 @@ namespace LiteMonitor.src.UI
             btnCancel.Click += (s, e) => { this.Close(); };
             btnApply.Click += (s, e) => { ApplySettings(); };
             _applyButton = btnApply;
-            _editStatus = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Padding = UIUtils.S(new Padding(16, 0, 0, 0)), ForeColor = UIColors.TextSub };
+            _editStatus = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(Dip(16), 0, 0, 0), ForeColor = UIColors.TextSub };
             pnlBottom.Controls.Add(_editStatus);
             
             btnReset.Click += (s, e) => 
@@ -225,28 +300,22 @@ namespace LiteMonitor.src.UI
             pnlSidebar.BringToFront(); 
             pnlBottom.SendToBack(); 
             _pnlContent.BringToFront();
+            }
+            finally
+            {
+                UIUtils.ScaleFactor = prevScale;
+            }
         }
 
-        private void InitPages()
+        private PluginMarketPage GetOrCreateSharedMarketPage()
         {
-            // 先释放上一批页面再清缓存：_pages.Clear() 只是丢引用，
-            // 被丢掉的页面（及其子控件的窗口句柄）要等终结器才回收。
-            // 当前只在构造时调用一次，这里是防止将来重调时退化成泄漏。
-            DisposeCachedPages();
+            if (_sharedMarketPage != null && !_sharedMarketPage.IsDisposed)
+                return _sharedMarketPage;
 
-            while (_pnlNavContainer.Controls.Count > 0) _pnlNavContainer.Controls[0].Dispose();
-            
-            // 注册所有页面
-            AddNav("MainPanel", LanguageManager.T("Menu.MainFormSettings"), new MainPanelPage());
-            // ★「渲染路线」页：只读状态与诊断（开关在主面板页）。放主面板之后，
-            //   让"改开关"与"看原因码"在同一处可达，不必在两页之间猜。
-            AddNav("Rendering", LanguageManager.T("Menu.RenderingRoute"), new RenderingRoutePage());
-            AddNav("Taskbar", LanguageManager.T("Menu.TaskbarSettings"), new TaskbarPage());
-            AddNav("Monitor", LanguageManager.T("Menu.MonitorItemDisplay"), new MonitorPage());
-            AddNav("Threshold", LanguageManager.T("Menu.Thresholds"), new ThresholdPage());
-            AddNav("System", LanguageManager.T("Menu.SystemHardwar"), new SystemHardwarPage());
-            AddNav("Plugins", LanguageManager.T("Menu.Plugins"), new PluginPage());
-            var marketPage = new PluginMarketPage();
+            var marketPage = new PluginMarketPage
+            {
+                GoToPluginsRequested = () => SwitchPage("Plugins")
+            };
             marketPage.ImmediateChangeCompleted = field =>
             {
                 if (IsDisposed) return;
@@ -265,25 +334,177 @@ namespace LiteMonitor.src.UI
                 finally { _refreshingEditor = false; }
                 RefreshEditStatus();
             };
-            AddNav("PluginMarket", LanguageManager.T("Menu.PluginMarket"), marketPage);
-            AddNav("ThemeMarket", LanguageManager.T("Menu.ThemeMarket"), marketPage, MarketCategory.Themes);
-            var scenarioPage = new ScenarioPage();
-            scenarioPage.ApplyHandler = ApplyScenarioFromPage;
-            AddNav("Scenarios", LanguageManager.T("Menu.Scenarios"), scenarioPage);
-            AddNav("Diagnostics", LanguageManager.T("Menu.Diagnostics"), new DiagnosticPage());
+            _sharedMarketPage = marketPage;
+            return marketPage;
+        }
 
+        private SettingsPageBase? EnsurePage(string key)
+        {
+            if (_pages.TryGetValue(key, out SettingsPageBase? cached) && !cached.IsDisposed)
+                return cached;
+
+            if (!_pageFactories.TryGetValue(key, out var factory))
+                return null;
+
+            float prevScale = UIUtils.ScaleFactor;
+            UIUtils.ScaleFactor = this.DeviceDpi / 96f;
+            try
+            {
+                SettingsPageBase page = factory();
+                // 同一市场页实例共享上下文，避免重复初始化覆盖已加载状态
+                if (!_pages.Values.Contains(page))
+                {
+                    page.SetContext(_draftCfg, _mainForm, _ui);
+                }
+                _pages[key] = page;
+                return page;
+            }
+            finally
+            {
+                UIUtils.ScaleFactor = prevScale;
+            }
+        }
+
+        private void InitPages()
+        {
+            // 先释放上一批页面再清缓存：_pages.Clear() 只是丢引用，
+            // 被丢掉的页面（及其子控件的窗口句柄）要等终结器才回收。
+            DisposeCachedPages();
+            _pageFactories.Clear();
+
+            while (_pnlNavContainer.Controls.Count > 0) _pnlNavContainer.Controls[0].Dispose();
+            _advancedNavButtons.Clear();
+            _advancedNavHeader = null;
+
+            float prevScale = UIUtils.ScaleFactor;
+            UIUtils.ScaleFactor = this.DeviceDpi / 96f;
+            try
+            {
+            AddNavSection(LanguageManager.T("Menu.NavSectionAppearance"), first: true);
+            AddNav("MainPanel", LanguageManager.T("Menu.MainFormSettings"), () => new MainPanelPage
+            {
+                NavigateRequested = key => SwitchPage(key),
+                OpenThemeStudioRequested = OpenThemeStudioFromSettings
+            });
+            AddNav("Taskbar", LanguageManager.T("Menu.TaskbarSettings"), () => new TaskbarPage
+            {
+                ChooseMetrics = () =>
+                {
+                    SwitchPage("Monitor");
+                    if (EnsurePage("Monitor") is MonitorPage mon) mon.ShowTaskbarMetrics();
+                }
+            });
+            AddNav("Monitor", LanguageManager.T("Menu.MonitorItemDisplay"), () => new MonitorPage());
+            AddNav("Threshold", LanguageManager.T("Menu.Thresholds"), () => new ThresholdPage());
+
+            AddNavSection(LanguageManager.T("Menu.NavSectionExtensions"));
+            AddNav("Plugins", LanguageManager.T("Menu.Plugins"), () => new PluginPage
+            {
+                NavigateRequested = key => SwitchPage(key)
+            });
+            AddNav("PluginMarket", LanguageManager.T("Menu.PluginMarket"), GetOrCreateSharedMarketPage);
+            AddNav("ThemeMarket", LanguageManager.T("Menu.ThemeMarket"), GetOrCreateSharedMarketPage, MarketCategory.Themes);
+            AddNav("Scenarios", LanguageManager.T("Menu.Scenarios"), () => new ScenarioPage
+            {
+                ApplyHandler = ApplyScenarioFromPage
+            });
+
+            AddNavSection(LanguageManager.T("Menu.NavSectionSystem"));
+            AddNav("System", LanguageManager.T("Menu.SystemHardwar"), () => new SystemHardwarPage());
+
+            _advancedNavHeader = AddNavSection(
+                LanguageManager.T("Menu.NavSectionAdvanced"),
+                collapsible: true,
+                expanded: _advancedNavExpanded);
+            _advancedNavHeader.ExpandedChanged += (_, _) => SetAdvancedNavExpanded(_advancedNavHeader.IsExpanded);
+
+            AddNav("Rendering", LanguageManager.T("Menu.RenderingRoute"), () => new RenderingRoutePage
+            {
+                NavigateRequested = key => SwitchPage(key)
+            }, isAdvanced: true);
+            AddNav("Diagnostics", LanguageManager.T("Menu.Diagnostics"), () => new DiagnosticPage(), isAdvanced: true);
+
+            SyncNavItemWidths();
             _pnlNavContainer.PerformLayout();
+            }
+            finally
+            {
+                UIUtils.ScaleFactor = prevScale;
+            }
             SwitchPage("MainPanel");
         }
 
-        private void AddNav(string key, string text, SettingsPageBase page, MarketCategory? marketCategory = null)
+        private LiteNavSectionHeader AddNavSection(string text, bool collapsible = false, bool expanded = true, bool first = false)
         {
-            // ★★★ 关键点 2：将 Draft 传递给页面，而不是 Live Settings ★★★
-            page.SetContext(_draftCfg, _mainForm, _ui);
-            _pages[key] = page;
+            var header = new LiteNavSectionHeader(text, collapsible, expanded, first);
+            _pnlNavContainer.Controls.Add(header);
+            return header;
+        }
+
+        private void AddNav(
+            string key,
+            string text,
+            Func<SettingsPageBase> factory,
+            MarketCategory? marketCategory = null,
+            bool isAdvanced = false)
+        {
+            _pageFactories[key] = factory;
             var btn = new LiteNavBtn(text) { Tag = key };
+            if (isAdvanced)
+            {
+                btn.Visible = _advancedNavExpanded;
+                _advancedNavButtons.Add(btn);
+            }
             btn.Click += (s, e) => SwitchPage(key, marketCategory);
             _pnlNavContainer.Controls.Add(btn);
+        }
+
+        private void SetAdvancedNavExpanded(bool expanded)
+        {
+            _advancedNavExpanded = expanded;
+            _advancedNavHeader?.SetExpanded(expanded, raiseEvent: false);
+
+            _pnlNavContainer.SuspendLayout();
+            try
+            {
+                foreach (var btn in _advancedNavButtons)
+                {
+                    if (!btn.IsDisposed) btn.Visible = expanded;
+                }
+            }
+            finally
+            {
+                _pnlNavContainer.ResumeLayout(true);
+                SyncNavItemWidths();
+            }
+        }
+
+        private void SyncNavItemWidths()
+        {
+            if (_resizingNavItems || _pnlNavContainer.IsDisposed) return;
+            _resizingNavItems = true;
+            try
+            {
+                int targetWidth = Math.Max(Dip(100), _pnlNavContainer.ClientSize.Width - Dip(10));
+                foreach (Control c in _pnlNavContainer.Controls)
+                {
+                    if ((c is LiteNavBtn || c is LiteNavSectionHeader) && c.Width != targetWidth)
+                    {
+                        c.Width = targetWidth;
+                    }
+                }
+            }
+            finally
+            {
+                _resizingNavItems = false;
+            }
+        }
+
+        private void OpenThemeStudioFromSettings()
+        {
+            if (_mainForm == null || IsDisposed) return;
+            if (!ResolvePendingEdits()) return;
+            ThemeEditor.ThemeStudioLauncher.Open(_mainForm, _cfg, _ui);
         }
 
         internal void SwitchPage(string key, MarketCategory? marketCategory = null)
@@ -292,9 +513,22 @@ namespace LiteMonitor.src.UI
             _refreshingEditor = true;
             try
             {
+            marketCategory ??= key switch
+            {
+                "PluginMarket" => MarketCategory.Plugins,
+                "ThemeMarket" => MarketCategory.Themes,
+                _ => null
+            };
+
+            if (key is "Rendering" or "Diagnostics" && !_advancedNavExpanded)
+            {
+                SetAdvancedNavExpanded(true);
+            }
+
+            SettingsPageBase? targetPage = EnsurePage(key);
+
             // 同一市场页实例可挂两个入口；进入前先声明类别，不能依赖上次页签。
-            if (marketCategory.HasValue && _pages.TryGetValue(key, out SettingsPageBase? target) &&
-                target is PluginMarketPage marketPage)
+            if (marketCategory.HasValue && targetPage is PluginMarketPage marketPage)
             {
                 marketPage.RequestCategory(marketCategory.Value);
             }
@@ -305,25 +539,17 @@ namespace LiteMonitor.src.UI
             // 更新导航按钮状态
             _pnlNavContainer.SuspendLayout();
             foreach (Control c in _pnlNavContainer.Controls)
-                // ★ Tag 是 object?，这里只做字符串比较 ⇒ 先转成 string? 再比较，
-                //   Tag 不是字符串时结果是 false（与原来 (string)b.Tag 抛 InvalidCastException 相比更安全，
-                //   而正常运行路径下 Tag 一定是 string）。
                 if (c is LiteNavBtn b) b.IsActive = ((string?)b.Tag == key);
             _pnlNavContainer.ResumeLayout();
-            _pnlNavContainer.Refresh(); 
-            Application.DoEvents();
+            _pnlNavContainer.Refresh();
 
-            if (_pages.ContainsKey(key))
+            if (targetPage != null)
             {
-                // ★★★ 核心修复开始 ★★★
-                
-                // 1. 挂起父容器布局：告诉系统“在我操作完之前，千万不要重绘”
-                _pnlContent.SuspendLayout(); 
-                
-                try 
+                float prevScale = UIUtils.ScaleFactor;
+                UIUtils.ScaleFactor = this.DeviceDpi / 96f;
+                _pnlContent.SuspendLayout();
+                try
                 {
-                    // Controls.Clear 只是把旧页 Parent 置空，不会触发 OnVisibleChanged；
-                    // 必须显式通知离页，页面才能停掉计时器/订阅。
                     foreach (Control child in _pnlContent.Controls)
                     {
                         if (child is SettingsPageBase oldPage)
@@ -333,26 +559,25 @@ namespace LiteMonitor.src.UI
                         }
                     }
                     _pnlContent.Controls.Clear();
-                    var targetPage = _pages[key];
-                    
-                    // 2. 关键技：手动预设尺寸
-                    // 在 Dock 生效前，先强制把它设为和父容器一样大。
-                    // 这样即使 Layout 有微小延迟，肉眼看到的也是填满的状态。
-                    targetPage.Size = _pnlContent.ClientSize; 
-                    targetPage.Dock = DockStyle.Fill; // 双保险
+
+                    targetPage.Size = _pnlContent.ClientSize;
+                    targetPage.Dock = DockStyle.Fill;
 
                     _pnlContent.Controls.Add(targetPage);
                     targetPage.OnShow();
                 }
                 finally
                 {
-                    // 3. 恢复布局：此时控件大小已正确，系统一次性绘制最终画面
-                    _pnlContent.ResumeLayout(); 
+                    _pnlContent.ResumeLayout();
+                    UIUtils.ScaleFactor = prevScale;
                 }
-                // ★★★ 核心修复结束 ★★★
             }
             }
-            finally { _refreshingEditor = wasRefreshing; }
+            finally
+            {
+                _refreshingEditor = wasRefreshing;
+                if (_editState != null && !IsDisposed) RefreshEditStatus();
+            }
         }
 
         private string? ApplyScenarioFromPage(ScenarioProfile profile)
@@ -367,7 +592,7 @@ namespace LiteMonitor.src.UI
                     SettingsChanger.Merge(live, candidate);
                     return AppActions.ApplySettingsSelectivelyWithResults(before, live, _mainForm, _ui, false);
                 },
-                name => File.Exists(Path.Combine(ThemeManager.ThemeDir, name + ".json")));
+                name => ThemeManager.IsGpuTheme(name));
 
             var outcome = service.Apply(profile, _cfg);
             if (outcome.Operation.OverallStatus is ApplyOperationStatus.Applied or ApplyOperationStatus.Partial)
@@ -514,12 +739,35 @@ namespace LiteMonitor.src.UI
             return _editState.HasChanges(_draftCfg) || _pages.Values.OfType<MainPanelPage>().Any(p => p.GpuStartupRetryRequested);
         }
 
+        private static bool IsImmediatePage(string key) =>
+            key is "PluginMarket" or "ThemeMarket" or "Scenarios";
+
+        private static bool IsReadOnlyPage(string key) =>
+            key is "Rendering" or "Diagnostics";
+
         private void RefreshEditStatus()
         {
             if (_editState == null || IsDisposed) return;
             bool pending = HasPendingEdits();
             _applyButton.Enabled = pending;
-            _editStatus.Text = pending ? EditText("有未保存的更改", "Unsaved changes") : EditText("没有未保存的更改", "No unsaved changes");
+            if (pending)
+            {
+                _editStatus.Text = (IsImmediatePage(_currentKey) || IsReadOnlyPage(_currentKey))
+                    ? LanguageManager.T("Menu.EditStatusOtherPagesPending")
+                    : LanguageManager.T("Menu.EditStatusUnsaved");
+            }
+            else if (IsImmediatePage(_currentKey))
+            {
+                _editStatus.Text = LanguageManager.T("Menu.EditStatusImmediate");
+            }
+            else if (IsReadOnlyPage(_currentKey))
+            {
+                _editStatus.Text = LanguageManager.T("Menu.EditStatusReadOnly");
+            }
+            else
+            {
+                _editStatus.Text = LanguageManager.T("Menu.EditStatusClean");
+            }
         }
 
         private void TrackEditor(Control control)
@@ -528,7 +776,7 @@ namespace LiteMonitor.src.UI
             control.ControlAdded += (_, e) => { if (e.Control != null) TrackEditor(e.Control); };
             void Changed(object? sender, EventArgs e)
             {
-                if (_refreshingEditor || !control.ContainsFocus && control is not Button and not LiteColorPicker) return;
+                if (_refreshingEditor || !control.ContainsFocus && control is not Button and not LiteColorPicker and not LiteSliderInput) return;
                 var page = FindPage(control);
                 if (page?.IsWriteBackSuppressed == true) return;
                 if (page is MonitorPage monitor) monitor.NoteUserEdit(control);
@@ -541,6 +789,7 @@ namespace LiteMonitor.src.UI
             if (control is ComboBox combo) combo.SelectedIndexChanged += Changed;
             if (control is NumericUpDown number) number.ValueChanged += Changed;
             if (control is TrackBar slider) slider.ValueChanged += Changed;
+            if (control is LiteSliderInput liteSlider) liteSlider.ValueChanged += Changed;
             if (control is LiteColorPicker picker) picker.ColorChanged += Changed;
             if (control is Button button) button.Click += Changed;
             foreach (Control child in control.Controls) TrackEditor(child);
@@ -574,10 +823,11 @@ namespace LiteMonitor.src.UI
                 _pnlContent.Controls.Clear();
                 _draftCfg = _cfg.DeepClone();
                 _currentKey = "";
+                SettingsThemeManager.PushToUIColors(SettingsThemeManager.CurrentPalette);
                 InitPages();
                 _trackedControls.RemoveWhere(c => c.IsDisposed);
                 _editState.Accept(_draftCfg);
-                if (_pages.ContainsKey(page)) SwitchPage(page);
+                if (_pageFactories.ContainsKey(page)) SwitchPage(page);
                 TrackEditor(_pnlContent);
             }
             finally { _refreshingEditor = false; }
@@ -592,6 +842,14 @@ namespace LiteMonitor.src.UI
             // 双层重绘：全局取色表推送（LiteUI 控件按 IThemeRefreshable 自刷）+ 槽位重映射兜底历史控件
             SettingsThemeManager.ApplyTo(this);
             SettingsThemeApplier.Apply(this);
+            ApplyWindowChrome();
+            foreach (SettingsPageBase page in _pages.Values.Distinct())
+            {
+                if (!IsDisposed && !page.IsDisposed && page.Parent == null)
+                {
+                    SettingsThemeApplier.Apply(page);
+                }
+            }
         }
 
         private void OnUserPreferenceChanged(object? sender, Microsoft.Win32.UserPreferenceChangedEventArgs e)

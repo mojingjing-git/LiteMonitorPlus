@@ -46,8 +46,14 @@ namespace LiteMonitor.Tests
         }
 
         private const string SourceJson = @"{
-  ""version"": 3,
-  ""name"": ""经典蓝"",
+  ""version"": 5,
+  ""name"": ""液态蓝"",
+  ""rendering"": {
+    ""version"": 1,
+    ""backend"": ""gpu"",
+    ""material"": ""liquid_glass"",
+    ""parameters"": { ""liveBackground"": false }
+  },
   ""layout"": { ""rowHeight"": 40, ""padding"": 12 },
   ""font"": { ""family"": ""Microsoft YaHei UI"", ""value"": 14.0, ""bold"": true },
   ""color"": { ""background"": ""#3C3C3C"", ""textTitle"": ""#FFFFFF"", ""futureKey"": { ""nested"": [1, 2, 3] } },

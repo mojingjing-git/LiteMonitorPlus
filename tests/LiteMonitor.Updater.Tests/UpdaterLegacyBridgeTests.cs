@@ -38,7 +38,7 @@ public sealed class UpdaterLegacyBridgeTests : IDisposable
     ///   两边各自断言一次 ⇒ 两份拷贝一旦漂移，至少有一边会红。
     /// </remarks>
     private const string ExpectedPublicKeyFingerprint =
-        "25E6659D954A92A9FCCF1E2622F30F68A7FA9C84390B419B33F3EB0F11F97572";
+        "3EBC75531A216CE3D20F9C5B7E75A8791DB31302A344DE06E9E4C6D2C5FB9862";
 
     private static readonly UpdaterRunOptions TestOptions = new()
     {

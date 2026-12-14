@@ -24,8 +24,6 @@ internal static class Program
                 string.Equals(argument, "--live", StringComparison.OrdinalIgnoreCase));
             bool horizontal = args.Skip(2).Any(argument =>
                 string.Equals(argument, "--horizontal", StringComparison.OrdinalIgnoreCase));
-            bool legacy = args.Skip(2).Any(argument =>
-                string.Equals(argument, "--legacy", StringComparison.OrdinalIgnoreCase));
             bool recreateHandle = args.Skip(2).Any(argument =>
                 string.Equals(argument, "--recreate-handle", StringComparison.OrdinalIgnoreCase));
             bool cycleLifecycle = args.Skip(2).Any(argument =>
@@ -55,11 +53,6 @@ internal static class Program
                 throw new ArgumentOutOfRangeException(
                     nameof(stressIntervalMilliseconds),
                     "--stress-interval must be at least 3000 ms.");
-            }
-            if (live && legacy)
-            {
-                throw new ArgumentException(
-                    "--live and --legacy cannot be combined.");
             }
             if (stressMinutes > 0 && (explicitTopMost || explicitForeground))
             {
@@ -502,49 +495,6 @@ internal static class Program
                         BindingFlags.Instance | BindingFlags.NonPublic);
                     GpuPresentationHostController? host =
                         hostField?.GetValue(ui) as GpuPresentationHostController;
-                    if (legacy)
-                    {
-                        if (active || host is not null)
-                        {
-                            throw new InvalidOperationException(
-                                "Legacy theme unexpectedly entered the GPU route.");
-                        }
-
-                        string? fallback = ui?.GetType().GetProperty(
-                            "GpuFallbackCode",
-                            BindingFlags.Instance | BindingFlags.Public)
-                            ?.GetValue(ui) as string;
-                        object? route = ui!.GetType().GetField(
-                            "_gpuRoute",
-                            BindingFlags.Instance | BindingFlags.NonPublic)
-                            ?.GetValue(ui);
-                        string legacyStem = theme.Contains(
-                            "Cyber",
-                            StringComparison.OrdinalIgnoreCase)
-                            ? "cyber"
-                            : "glass";
-                        File.WriteAllText(
-                            Path.Combine(output, $"{legacyStem}-legacy.diagnostics.json"),
-                            JsonSerializer.Serialize(
-                                new
-                                {
-                                    task = "R19-legacy-route",
-                                    theme,
-                                    legacy,
-                                    gpuActive = active,
-                                    gpuHostPresent = host is not null,
-                                    fallback,
-                                    route = route?.ToString(),
-                                    captureSessionsCreated = 0,
-                                    evidenceBounds = "no desktop capture",
-                                    capturedAt = DateTimeOffset.Now
-                                },
-                                new JsonSerializerOptions { WriteIndented = true }));
-                        captured = true;
-                        timer.Stop();
-                        form.Close();
-                        return;
-                    }
 
                     if (!active)
                     {
@@ -654,8 +604,6 @@ internal static class Program
                         },
                         settingsEntry = new
                         {
-                            gpuEffectsEnabled =
-                                liveSettings.GpuThemeEffectsEnabled,
                             liveBackgroundEnabled =
                                 liveSettings.GpuLiveBackgroundEnabled,
                             wdaPolicyAccepted =
@@ -817,11 +765,9 @@ internal static class Program
             HorizontalMode = horizontal,
             PanelWidth = horizontal ? 760 : 300,
             UIScale = 1.0,
-            Opacity = 0.85, // 【步0 实验 2026-10-24】按生产默认值实测（R3 §3.2 步 3）；原为 0.96
-            GpuThemeEffectsEnabled = true,
+            Opacity = 0.85,
             GpuLiveBackgroundEnabled = live,
             GpuWdaCapturePolicyAccepted = live,
-            LiveGlassEnabled = false,
             ScreenDevice = screen.DeviceName,
             Position = initialPosition,
             MonitorItems = Array.Empty<object>()

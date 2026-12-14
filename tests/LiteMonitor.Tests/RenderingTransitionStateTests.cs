@@ -23,14 +23,12 @@ public sealed class RenderingTransitionStateTests
 
         RenderingRouteDecision omitted = RenderingRoutePolicy.Decide(new(
             configuration,
-            GpuEffectsEnabled: true,
             LiveBackgroundEnabled: true,
             WdaCapturePolicyAccepted: true,
             SafeMode: false));
 
         RenderingRouteDecision explicitFalse = RenderingRoutePolicy.Decide(new(
             configuration,
-            GpuEffectsEnabled: true,
             LiveBackgroundEnabled: true,
             WdaCapturePolicyAccepted: true,
             SafeMode: false,
@@ -55,7 +53,6 @@ public sealed class RenderingTransitionStateTests
         // 分层事实降级为**诊断条目**（Errors），不再阻断路由。
         RenderingRouteDecision decision = RenderingRoutePolicy.Decide(new(
             CreateGpuConfiguration(ThemeRenderingConfig.LiquidGlassMaterial, liveBackground: true),
-            GpuEffectsEnabled: true,
             LiveBackgroundEnabled: true,
             WdaCapturePolicyAccepted: true,
             SafeMode: false,
@@ -73,7 +70,6 @@ public sealed class RenderingTransitionStateTests
     {
         RenderingRouteDecision decision = RenderingRoutePolicy.Decide(new(
             CreateGpuConfiguration(ThemeRenderingConfig.LiquidGlassMaterial, liveBackground: true),
-            GpuEffectsEnabled: true,
             LiveBackgroundEnabled: true,
             WdaCapturePolicyAccepted: true,
             SafeMode: false,
@@ -83,21 +79,18 @@ public sealed class RenderingTransitionStateTests
         Assert.DoesNotContain("diagnostic_window_is_layered", decision.Errors);
     }
 
-    [Theory]
-    [InlineData(true, "safe_mode")]
-    [InlineData(false, "gpu_effects_opt_in_required")]
-    public void LayeredWindowDoesNotChangeExistingFallbackCodePriority(bool safeMode, string expectedCode)
+    [Fact]
+    public void LayeredWindowDoesNotChangeSafeModeFallbackCodePriority()
     {
         RenderingRouteDecision decision = RenderingRoutePolicy.Decide(new(
             CreateGpuConfiguration(ThemeRenderingConfig.LiquidGlassMaterial, liveBackground: true),
-            GpuEffectsEnabled: false,
             LiveBackgroundEnabled: true,
             WdaCapturePolicyAccepted: true,
-            SafeMode: safeMode,
+            SafeMode: true,
             WindowIsLayered: true));
 
         Assert.Equal(RenderingRoute.GpuUnavailable, decision.Route);
-        Assert.Equal(expectedCode, decision.FallbackCode);
+        Assert.Equal("safe_mode", decision.FallbackCode);
     }
 
     [Fact]
@@ -106,7 +99,6 @@ public sealed class RenderingTransitionStateTests
         // 新分支位于既有 WdaCapturePolicyAccepted 判定**之后** ⇒ 未接受 WDA 策略时原因码不变。
         RenderingRouteDecision decision = RenderingRoutePolicy.Decide(new(
             CreateGpuConfiguration(ThemeRenderingConfig.LiquidGlassMaterial, liveBackground: true),
-            GpuEffectsEnabled: true,
             LiveBackgroundEnabled: true,
             WdaCapturePolicyAccepted: false,
             SafeMode: false,
@@ -272,7 +264,7 @@ public sealed class RenderingTransitionStateTests
             HostGeneration: 1,
             LastAppliedRequestVersion: 5,
             ExpectedRoute: RenderingRoute.GpuLiveBackground,
-            EffectiveRoute: RenderingRoute.Legacy,
+            EffectiveRoute: RenderingRoute.GpuUnavailable,
             Phase: RenderingTransitionPhase.Failed,
             BindingState: PresentationBindingState.Presented,
             CleanupState: CapturePolicyCleanupState.Failed,

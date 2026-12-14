@@ -15,7 +15,7 @@ using LiteMonitor.src.UI.Controls;
 
 namespace LiteMonitor.src.UI.SettingsPage
 {
-    public class SystemHardwarPage : SettingsPageBase
+    public class SystemHardwarPage : SettingsPageBase, IThemeRefreshable
     {
         private Panel _container;
         
@@ -28,6 +28,13 @@ namespace LiteMonitor.src.UI.SettingsPage
         private LiteComboBox _cbFanCpu = null!, _cbFanPump = null!, _cbFanCase = null!;
         private LiteCheck _ipExclusionToggle = null!;
         private Label? _runtimeCapabilityLabel;
+        private Panel? _ipPanel;
+        private Label? _ipCaption;
+        private LiteSettingsGroup _advancedSensorsGroup = null!;
+        private LiteSettingsGroup _diskProbeGroup = null!;
+        private LiteSettingsGroup _ipExclusionGroup = null!;
+        private LiteSettingsGroup _calibrationGroup = null!;
+        private bool _initialExpandApplied;
 
         // ★ [#166] CPU 电压来源下拉（枚举**已发布**的候选，保存稳定传感器标识）
         //   在 CreateSourceCard() 里赋值，同上，用 `= null!` 占位。
@@ -69,13 +76,31 @@ namespace LiteMonitor.src.UI.SettingsPage
             InitializeUI();
         }
 
+        public void ApplyTheme()
+        {
+            this.BackColor = UIColors.MainBg;
+            _container.BackColor = UIColors.MainBg;
+            if (_ipPanel != null) _ipPanel.BackColor = UIColors.CardBg;
+            if (_ipCaption != null) _ipCaption.ForeColor = UIColors.TextMain;
+            if (_ipListBox != null)
+            {
+                _ipListBox.BackColor = UIColors.InputBg;
+                _ipListBox.ForeColor = UIColors.InputText;
+            }
+            RefreshRuntimeCapabilityState();
+            RefreshDiskProbeStatus();
+            RefreshIpExclusionValidation();
+            RefreshIpExclusionStatus();
+        }
+
         private void InitializeUI()
         {
-            CreateSourceCard();
+            CreateSystemCard();
+            CreateHardwareBasicCard();
+            CreateAdvancedSensorsCard();
             CreateDiskProbeCard();
             CreateIpExclusionCard();
             CreateCalibrationCard();
-            CreateSystemCard();
         }
 
         // ===========================================================
@@ -89,7 +114,12 @@ namespace LiteMonitor.src.UI.SettingsPage
         /// </summary>
         private void CreateDiskProbeCard()
         {
-            var group = new LiteSettingsGroup(LanguageManager.T("Menu.DiskProbeStrategy"));
+            var group = new LiteSettingsGroup(
+                LanguageManager.T("Menu.DiskProbeStrategy"),
+                collapsible: true,
+                expanded: false,
+                summary: LanguageManager.T("Menu.DiskProbeModeCountersOnly"));
+            _diskProbeGroup = group;
 
             _cbDiskProbe = group.AddComboIndex(this, "Menu.DiskProbeMode",
                 new[] {
@@ -97,7 +127,11 @@ namespace LiteMonitor.src.UI.SettingsPage
                     LanguageManager.T("Menu.DiskProbeModeSmartAllowed")
                 },
                 () => (Config?.DiskProbeMode ?? DiskProbePolicy.UnconfiguredModeValue) == (int)DiskProbeMode.SmartAllowed ? 1 : 0,
-                idx => { if (Config != null) Config.DiskProbeMode = idx == 1 ? (int)DiskProbeMode.SmartAllowed : (int)DiskProbeMode.CountersOnly; }
+                idx =>
+                {
+                    if (Config != null) Config.DiskProbeMode = idx == 1 ? (int)DiskProbeMode.SmartAllowed : (int)DiskProbeMode.CountersOnly;
+                    UpdateCollapsibleSummaries();
+                }
             );
 
             _diskProbeStatusLabel = new Label
@@ -143,20 +177,14 @@ namespace LiteMonitor.src.UI.SettingsPage
             string text = LanguageManager.T("Menu.DiskProbeStatus") + ": " + LanguageManager.T(stateKey);
             if (!string.IsNullOrEmpty(policy?.LastError)) text += " (" + policy.LastError + ")";
 
-            // ★ 迁移状态：配置里**没有该字段**（落盘时该键根本不存在 ⇒ 读回为 null）⇒ 明确提示"当前按仅计数器运行"。
-            //   ★ null 在内存里统一归一到 UnconfiguredModeValue(-1)（见 DiskProbePolicy.FromSettings），
-            //     所以这里用 ?? UnconfiguredModeValue 判断；用户的磁盘偏好与监控项**不受影响**（迁移不清空、不改绑）。
             bool unconfigured = (Config?.DiskProbeMode ?? DiskProbePolicy.UnconfiguredModeValue) == DiskProbePolicy.UnconfiguredModeValue;
             if (unconfigured)
             {
                 text += Environment.NewLine + LanguageManager.T("Menu.DiskProbeMigrationNotice");
-                _diskProbeStatusLabel.ForeColor = UIColors.TextWarn;
-            }
-            else
-            {
-                _diskProbeStatusLabel.ForeColor = UIColors.TextSub;
             }
 
+            bool warn = policy?.State == DiskProbeState.Degraded;
+            _diskProbeStatusLabel.ForeColor = warn ? UIColors.TextWarn : UIColors.TextSub;
             _diskProbeStatusLabel.Text = text;
         }
 
@@ -198,22 +226,33 @@ namespace LiteMonitor.src.UI.SettingsPage
         /// </summary>
         private void CreateIpExclusionCard()
         {
-            var group = new LiteSettingsGroup(LanguageManager.T("Menu.IpTrafficExclusion"));
+            var group = new LiteSettingsGroup(
+                LanguageManager.T("Menu.IpTrafficExclusion"),
+                collapsible: true,
+                expanded: false,
+                summary: LanguageManager.T("Menu.GroupStateDisabled"));
+            _ipExclusionGroup = group;
 
             _ipExclusionToggle = group.AddToggle(this, "Menu.IpTrafficExclusionEnabled",
                 () => Config?.IpTrafficExclusionEnabled ?? false,
                 v => { if (Config != null) Config.IpTrafficExclusionEnabled = v; });
-            _ipExclusionToggle.CheckedChanged += (s, e) => RefreshIpExclusionStatus();
+            _ipExclusionToggle.CheckedChanged += (s, e) =>
+            {
+                RefreshIpExclusionValidation();
+                RefreshIpExclusionStatus();
+                UpdateCollapsibleSummaries();
+            };
 
             // ---- 多行 IP 列表 ----
-            var ipPanel = new Panel { Dock = DockStyle.Fill, AutoSize = true, BackColor = Color.White };
-            var ipCaption = new Label
+            _ipPanel = new Panel { Dock = DockStyle.Fill, AutoSize = true, BackColor = UIColors.CardBg };
+            _ipCaption = new Label
             {
                 Text = LanguageManager.T("Menu.ExcludedTrafficIps"),
                 AutoSize = true,
                 Dock = DockStyle.Top,
                 Font = UIFonts.Regular(9F),
                 ForeColor = UIColors.TextMain,
+                BackColor = Color.Transparent,
             };
             _ipListBox = new TextBox
             {
@@ -223,18 +262,19 @@ namespace LiteMonitor.src.UI.SettingsPage
                 Dock = DockStyle.Fill,
                 Height = UIUtils.S(86),
                 Font = UIFonts.Regular(9F),
-                BackColor = Color.White,
-                ForeColor = UIColors.TextSub,
+                BackColor = UIColors.InputBg,
+                ForeColor = UIColors.InputText,
             };
             _ipListBox.TextChanged += (s, e) =>
             {
                 if (IsWriteBackSuppressed || Config == null) { return; }
                 Config.ExcludedTrafficIps = SplitIpLines(_ipListBox.Text);
                 RefreshIpExclusionValidation();
+                UpdateCollapsibleSummaries();
             };
-            ipPanel.Controls.Add(_ipListBox);
-            ipPanel.Controls.Add(ipCaption);
-            group.AddFullItem(ipPanel);
+            _ipPanel.Controls.Add(_ipListBox);
+            _ipPanel.Controls.Add(_ipCaption);
+            group.AddFullItem(_ipPanel);
 
             // ---- 校验结果 ----
             _ipValidationLabel = new Label
@@ -271,6 +311,7 @@ namespace LiteMonitor.src.UI.SettingsPage
                 }
                 RefreshIpExclusionValidation();
                 RefreshIpExclusionStatus();
+                UpdateCollapsibleSummaries();
             });
 
             AddGroupToPage(group);
@@ -313,8 +354,16 @@ namespace LiteMonitor.src.UI.SettingsPage
 
             if (result.Rules.IsEmpty)
             {
-                _ipValidationLabel.Text = LanguageManager.T("Menu.IpExclusionNoRule");
-                _ipValidationLabel.ForeColor = UIColors.TextWarn;
+                if (Config?.IpTrafficExclusionEnabled == true)
+                {
+                    _ipValidationLabel.Text = LanguageManager.T("Menu.IpExclusionNoRule");
+                    _ipValidationLabel.ForeColor = UIColors.TextWarn;
+                }
+                else
+                {
+                    _ipValidationLabel.Text = LanguageManager.T("Menu.IpExclusionInactiveHint");
+                    _ipValidationLabel.ForeColor = UIColors.Hint;
+                }
                 return;
             }
 
@@ -359,14 +408,65 @@ namespace LiteMonitor.src.UI.SettingsPage
             string text = LanguageManager.T("Menu.IpExclusionStatus") + ": " + LanguageManager.T(stateKey);
             if (!string.IsNullOrEmpty(status.Detail)) { text += " (" + status.Detail + ")"; }
             _ipStatusLabel.Text = text;
-            _ipStatusLabel.ForeColor = status.Effective ? UIColors.TextSub : UIColors.TextWarn;
+            bool isWarn = status.State is NetworkTrafficExclusionState.Degraded or NetworkTrafficExclusionState.Failed;
+            _ipStatusLabel.ForeColor = isWarn ? UIColors.TextWarn : UIColors.TextSub;
         }
 
         public override void OnShow()
         {
             base.OnShow();
             if (Config == null) return;
+
+            if (!_initialExpandApplied)
+            {
+                _initialExpandApplied = true;
+                _advancedSensorsGroup.SetExpanded(HasCustomSensorSelection(Config));
+                _diskProbeGroup.SetExpanded(
+                    Config.DiskProbeMode == (int)DiskProbeMode.SmartAllowed ||
+                    HardwareGateway.DiskProbePolicy?.State == DiskProbeState.Degraded ||
+                    HardwareGateway.IsHostMode);
+                _ipExclusionGroup.SetExpanded(
+                    Config.IpTrafficExclusionEnabled ||
+                    (Config.ExcludedTrafficIps?.Any(s => !string.IsNullOrWhiteSpace(s)) ?? false));
+                _calibrationGroup.SetExpanded(false);
+            }
+
+            UpdateCollapsibleSummaries();
             PopulateAsyncData();
+        }
+
+        private static bool HasCustomSensorSelection(Settings cfg)
+        {
+            return cfg.MonitoredGpuCount > 1
+                || !string.IsNullOrWhiteSpace(cfg.PreferredDisk)
+                || !string.IsNullOrWhiteSpace(cfg.PreferredNetwork)
+                || !string.IsNullOrWhiteSpace(cfg.PreferredGpu)
+                || !string.IsNullOrWhiteSpace(cfg.PreferredMoboTemp)
+                || !string.IsNullOrWhiteSpace(cfg.PreferredCpuFan)
+                || !string.IsNullOrWhiteSpace(cfg.PreferredCpuPump)
+                || !string.IsNullOrWhiteSpace(cfg.PreferredCaseFan)
+                || !string.IsNullOrWhiteSpace(cfg.PreferredCpuVoltageSensor);
+        }
+
+        private void UpdateCollapsibleSummaries()
+        {
+            if (Config == null) return;
+
+            _advancedSensorsGroup.SetHeaderSummary(
+                HasCustomSensorSelection(Config)
+                    ? LanguageManager.T("Menu.GroupStateCustom")
+                    : LanguageManager.T("Menu.GroupStateAuto"));
+
+            _diskProbeGroup.SetHeaderSummary(
+                Config.DiskProbeMode == (int)DiskProbeMode.SmartAllowed
+                    ? LanguageManager.T("Menu.DiskProbeModeSmartAllowed")
+                    : LanguageManager.T("Menu.DiskProbeModeCountersOnly"));
+
+            int ruleCount = Config.ExcludedTrafficIps?.Count(s => !string.IsNullOrWhiteSpace(s)) ?? 0;
+            string ipSummary = Config.IpTrafficExclusionEnabled
+                ? (ruleCount > 0 ? $"{LanguageManager.T("Menu.GroupStateEnabled")} · {ruleCount}" : LanguageManager.T("Menu.GroupStateEnabled"))
+                : LanguageManager.T("Menu.GroupStateDisabled");
+            _ipExclusionGroup.SetHeaderSummary(ipSummary);
         }
 
         // 将 PopulateAsyncData 改为“批量处理”模式
@@ -579,6 +679,7 @@ namespace LiteMonitor.src.UI.SettingsPage
 
                     if (_runtimeCapabilityLabel != null)
                     {
+                        _runtimeCapabilityLabel.Visible = true;
                         _runtimeCapabilityLabel.Text = GetText(
                             "Host 模式只使用 Host 发布的硬件目录；没有可用候选的来源已禁用，未支持的指标不会由本地补数。",
                             "Host mode uses only the Host catalog. Sources without candidates are disabled, and unsupported metrics are not filled locally.");
@@ -665,31 +766,31 @@ namespace LiteMonitor.src.UI.SettingsPage
             if (_ipListBox is not null) _ipListBox.Enabled = !hostMode;
             if (_runtimeCapabilityLabel == null) return;
 
-            _runtimeCapabilityLabel.Text = hostMode
-                ? GetText(
+            _runtimeCapabilityLabel.Visible = hostMode;
+            if (hostMode)
+            {
+                _runtimeCapabilityLabel.Text = GetText(
                     "Host 模式不执行主进程驱动检查；磁盘探测和 IP 流量排除仅保留原配置，不能在本次运行中启用。",
-                    "Host mode does not run the main-process driver check. Disk probing and IP traffic exclusion keep their saved values but cannot be enabled in this run.")
-                : GetText(
-                    "主进程驱动检查可用。",
-                    "The main-process driver check is available.");
-            _runtimeCapabilityLabel.ForeColor = hostMode ? UIColors.TextWarn : UIColors.TextSub;
+                    "Host mode does not run the main-process driver check. Disk probing and IP traffic exclusion keep their saved values but cannot be enabled in this run.");
+                _runtimeCapabilityLabel.ForeColor = UIColors.TextWarn;
+            }
+            else
+            {
+                _runtimeCapabilityLabel.Text = string.Empty;
+            }
         }
 
-        private void CreateSourceCard()
+        private void CreateHardwareBasicCard()
         {
             var group = new LiteSettingsGroup(LanguageManager.T("Menu.HardwareSettings"));
-            string strAuto = LanguageManager.T("Menu.Auto");
-            
-            group.AddToggle(this, "Menu.UseWinPerCounters", () => Config?.UseWinPerCounters ?? false, v => { if(Config!=null) Config.UseWinPerCounters = v; });
-            
-            // ★★★ [新增] 忽略 SMB 流量开关 ★★★
-            // 直接使用中文作为 Key，如果 LanguageManager 找不到 Key 会原样返回
+
+            group.AddToggle(this, "Menu.UseWinPerCounters", () => Config?.UseWinPerCounters ?? false, v => { if (Config != null) Config.UseWinPerCounters = v; });
+
             group.AddToggle(this, LanguageManager.T("Menu.IgnoreSMBTraffic"),
-                () => Config?.IgnoreSmbTraffic ?? false, 
-                v => { if(Config!=null) Config.IgnoreSmbTraffic = v; }
+                () => Config?.IgnoreSmbTraffic ?? false,
+                v => { if (Config != null) Config.IgnoreSmbTraffic = v; }
             );
 
-            // 内存/显存显示模式 (从主界面设置移来)
             _runtimeCapabilityLabel = new Label
             {
                 Dock = DockStyle.Fill,
@@ -697,28 +798,24 @@ namespace LiteMonitor.src.UI.SettingsPage
                 Font = UIFonts.Regular(8F),
                 ForeColor = UIColors.TextSub,
                 Padding = new Padding(0, 4, 0, 4),
+                Visible = HardwareGateway.IsHostMode
             };
             group.AddFullItem(_runtimeCapabilityLabel);
             RegisterRefresh(RefreshRuntimeCapabilityState);
 
-            string[] memOptions = { LanguageManager.T("Menu.Percent"), LanguageManager.T("Menu.UsedSize") };
-            group.AddComboIndex(this, "Menu.MemoryDisplayMode", memOptions,
-                () => Config?.MemoryDisplayMode ?? 0,
-                idx => { if (Config != null) Config.MemoryDisplayMode = idx; }
-            );
+            AddGroupToPage(group);
+        }
 
-            int[] rates = { 100, 200, 300, 500, 600, 700, 800, 1000, 1500, 2000, 3000 };
-            group.AddCombo(this, "Menu.Refresh", rates.Select(r => r + " ms"),
-                () => (Config?.RefreshMs ?? 1000) + " ms",
-                v => { if (Config != null) Config.RefreshMs = MetricUtils.ParseInt(v); }
-            );
-            // ★ 说明：刷新频率只决定界面重绘节奏，普通硬件数据的采集上限是每秒一次
-            group.AddHint(LanguageManager.T("Menu.RefreshTip"));
+        private void CreateAdvancedSensorsCard()
+        {
+            var group = new LiteSettingsGroup(
+                LanguageManager.T("Menu.AdvancedSensorsCardTitle"),
+                collapsible: true,
+                expanded: false,
+                summary: LanguageManager.T("Menu.GroupStateAuto"));
+            _advancedSensorsGroup = group;
+            string strAuto = LanguageManager.T("Menu.Auto");
 
-            // ★★★ 修复：强制转换为 LiteComboBox ★★★
-            // ★ W3-3：设备偏好改用「标签/取值」成对的下拉 ——
-            //   原值不可用时可以加一条"提示项"（标签写明不可用，取值仍是原值），
-            //   选中它写回的也是原值，不会把配置冲成空串。
             _cbDisk = (LiteComboBox)group.AddComboPair(this, LanguageManager.T("Menu.DiskSource"),
                 new[] { new { Label = strAuto, Value = "" } },
                 () => Config?.PreferredDisk ?? "",
@@ -734,27 +831,13 @@ namespace LiteMonitor.src.UI.SettingsPage
                 () => Config?.PreferredGpu ?? "",
                 v => { if (Config != null) Config.PreferredGpu = v ?? ""; });
 
-            // ★★★ [多显卡] 监控显卡数量下拉 ★★★
-            // 1 = 只监控 1 张 (沿用旧行为), 2 及以上 = 按优先级监控前 N 张
-            // ★ 选项上限按**实际检测到的显卡数**决定, 不能给满 8 ——
-            //   否则 2 卡机器上选 8 会凭空多出 6 组永远没有数据的空白监控项。 ★
-            // ★ 但 CreateSourceCard() 是在构造函数里跑的 (InitializeUI), 那一刻硬件还没枚举完,
-            //   _detectedGpuCount 恒为 0 —— 所以这里先给满 1..8,
-            //   等 PopulateAsyncData() 拿到真实卡数后再调 RefreshGpuCountOptions() 收窄。 ★
             var gpuCountOptions = Enumerable.Range(1, GpuKey.MaxGpuCount).Select(c => c.ToString()).ToList();
             _cbGpuCount = (LiteComboBox)group.AddCombo(this, "Menu.GpuMonitorCount", gpuCountOptions,
                 () => (Config?.MonitoredGpuCount ?? 1).ToString(),
                 v => {
                     if (Config == null) return;
-                    // ★ 程序化刷新选项 (RefreshGpuCountOptions) 时会触发本回调, 此时忽略:
-                    //   夹紧后的值由 RefreshGpuCountOptions 显式回写, 不走事件。 ★
                     if (_suppressGpuCountEvent) return;
-                    // ★ 只写数量, 不在这里改 MonitorItems ★
-                    // 监控项由 Task 5.5 (保存设置时) 统一生成, 避免绕过 draft/live 机制。
-                    // 上限不在这里夹紧 —— 下拉的选项本身已按实际卡数收窄, 用户选不超;
-                    // 真正的夹紧由 Task 5.5 的 GpuItemSync.Ensure(cfg, availableGpuCount) 在保存时完成。
                     Config.MonitoredGpuCount = Math.Max(1, MetricUtils.ParseInt(v));
-                    // R16：数量增加时增量补齐逐卡温度规则，保留已有规则和事件状态。
                     LiteMonitor.src.Core.Alerts.AlertRuleMigration.SyncGpuRules(
                         Config, Config.MonitoredGpuCount);
                 }
@@ -770,7 +853,7 @@ namespace LiteMonitor.src.UI.SettingsPage
                 new[] { new { Label = strAuto, Value = "" } },
                 () => Config?.PreferredCpuFan ?? "",
                 v => { if (Config != null) Config.PreferredCpuFan = v ?? ""; });
-            
+
             _cbFanPump = (LiteComboBox)group.AddComboPair(this, LanguageManager.T("Items.CPU.Pump"),
                 new[] { new { Label = strAuto, Value = "" } },
                 () => Config?.PreferredCpuPump ?? "",
@@ -781,10 +864,6 @@ namespace LiteMonitor.src.UI.SettingsPage
                 () => Config?.PreferredCaseFan ?? "",
                 v => { if (Config != null) Config.PreferredCaseFan = v ?? ""; });
 
-            // ★ [#166] CPU 电压来源 ★
-            //   保存的是 LHM 的**稳定传感器标识**（形如 "/amdcpu/0/voltage/0"），
-            //   空串 = 自动。选项**只来自已发布的候选**（见 PopulateAsyncData），
-            //   这里不扫描硬件树、不调用 hw.Update()、也不启用任何额外控制器。
             _cbCpuVoltage = (LiteComboBox)group.AddComboPair(this, LanguageManager.T("Menu.CpuVoltageSource"),
                 new[] { new { Label = strAuto, Value = "" } },
                 () => Config?.PreferredCpuVoltageSensor ?? "",
@@ -796,7 +875,12 @@ namespace LiteMonitor.src.UI.SettingsPage
 
         private void CreateCalibrationCard()
         {
-            var group = new LiteSettingsGroup(LanguageManager.T("Menu.Calibration"));
+            var group = new LiteSettingsGroup(
+                LanguageManager.T("Menu.Calibration"),
+                collapsible: true,
+                expanded: false,
+                summary: LanguageManager.T("Menu.GroupStateCollapsed"));
+            _calibrationGroup = group;
             string suffix = " (" + LanguageManager.T("Menu.MaxLimits") + ")";
 
             void AddCalib(string key, string unit, Func<float> get, Action<float> set)
@@ -806,13 +890,6 @@ namespace LiteMonitor.src.UI.SettingsPage
                     () => (int)(get?.Invoke() ?? 0),        
                     v => set?.Invoke((float)(int)v)
                 );
-                // ★ AddDouble 返回的 LiteSettingsItem 在返回前已经 AddItem 到 group 上，
-                //   所以 input.Parent 必定非空、且 Controls[0] 必定是那个 Label
-                //   （见 LiteUI.AddDouble：先 AddItem 再 return input）。
-                //   ★ 但 Parent 是可空属性、编译器无法证明这一点，这里用局部变量 +
-                //     `is not null` 显式收窄，**不用 `?.` 短路** ——
-                //     `?.` 会把「取不到父容器」和「取到但首个子控件不是 Label」混成同一种静默跳过，
-                //     而显式判断能把两种情况区分开，且运行期行为与原代码一致。
                 var parent = input.Parent;
                 if (parent is not null && parent.Controls.Count > 0 && parent.Controls[0] is Label lbl)
                 {
@@ -856,6 +933,32 @@ namespace LiteMonitor.src.UI.SettingsPage
                 v => { if(Config!=null) Config.HideTrayIcon = v; });
             chkTray.CheckedChanged += (s, e) => { if(Config!=null) EnsureSafeVisibility(null, chkTray, null); };
 
+            string[] memOptions = { LanguageManager.T("Menu.Percent"), LanguageManager.T("Menu.UsedSize") };
+            group.AddComboIndex(this, "Menu.MemoryDisplayMode", memOptions,
+                () => Config?.MemoryDisplayMode ?? 0,
+                idx => { if (Config != null) Config.MemoryDisplayMode = idx; }
+            );
+
+            int[] rates = { 100, 200, 300, 500, 600, 700, 800, 1000, 1500, 2000, 3000 };
+            static string FormatRefreshLabel(int ms) => ms switch
+            {
+                500 => $"500 ms ({LanguageManager.T("Menu.RefreshSmooth")})",
+                1000 => $"1000 ms ({LanguageManager.T("Menu.RefreshRecommended")})",
+                _ => $"{ms} ms"
+            };
+            var cbRefresh = group.AddComboPair(this, LanguageManager.T("Menu.Refresh"),
+                rates.Select(r => (object)new { Label = FormatRefreshLabel(r), Value = r.ToString() }),
+                () => (Config?.RefreshMs ?? 1000).ToString(),
+                v =>
+                {
+                    if (Config == null) return;
+                    int parsed = MetricUtils.ParseInt(v);
+                    if (parsed > 0) Config.RefreshMs = parsed;
+                }
+            );
+            cbRefresh.Width = UIUtils.S(155);
+            group.AddHint(LanguageManager.T("Menu.RefreshTip"));
+
             AddGroupToPage(group);
         }
 
@@ -869,7 +972,13 @@ namespace LiteMonitor.src.UI.SettingsPage
         /// </summary>
         private void AddGroupToPage(LiteSettingsGroup group)
         {
-            var wrapper = new Panel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(0, 0, 0, 20) };
+            var wrapper = new Panel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(0, 0, 0, 20)
+            };
             wrapper.Controls.Add(group);
             _container.Controls.Add(wrapper);
             _container.Controls.SetChildIndex(wrapper, 0);

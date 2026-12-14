@@ -25,7 +25,7 @@ namespace LiteMonitor.src.Core.Scenarios
     /// </summary>
     public sealed class ScenarioSettingsProjection
     {
-        public string Skin { get; set; } = "DarkFlat_Classic";
+        public string Skin { get; set; } = ThemeManager.DefaultSkin;
         public bool TopMost { get; set; } = true;
         public bool HorizontalMode { get; set; }
         public int PanelWidth { get; set; } = 240;

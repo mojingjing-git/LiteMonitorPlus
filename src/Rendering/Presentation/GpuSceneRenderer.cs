@@ -1,14 +1,15 @@
 using System.Diagnostics;
 using System.Drawing.Imaging;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using LiteMonitor.Rendering.Capture;
 using LiteMonitor.Rendering.Configuration;
 using LiteMonitor.Rendering.Contracts;
 using LiteMonitor.Rendering.Gpu.Device;
 using LiteMonitor.Rendering.Gpu.Foreground;
-using LiteMonitor.Rendering.Materials;
+using LiteMonitor.Rendering.Gpu.Pipeline;
+using LiteMonitor.Rendering.Gpu.Surface;
 using SharpGen.Runtime;
-using Vortice.Direct3D;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
 using Vortice.Mathematics;
@@ -21,6 +22,17 @@ public enum GpuRendererInitializationStage
     AfterShaderResources,
     BeforeSizeDependentResources
 }
+
+public sealed record SceneCaptureMetrics(
+    int Width,
+    int Height,
+    double MeanLuminance,
+    double CenterLuminance,
+    double OpaquePixelRatio,
+    string ActivePasses,
+    double? GpuPassMilliseconds,
+    long ResourceCount,
+    long ResourceBytes);
 
 public sealed record GpuSceneRendererDiagnostics(
     string AdapterName,
@@ -50,41 +62,64 @@ public sealed record GpuSceneRendererDiagnostics(
     string? CaptureCode,
     string? CaptureMessage,
     long ResourceBytes,
-    long ResourceCount);
+    long ResourceCount)
+{
+    public string ActivePasses { get; init; } = "Mat+Post";
+    public string SurfaceKind { get; init; } = nameof(SurfaceTargetKind.HwndSwapChain);
+    public string ActiveFamily { get; init; } = "liquid_glass";
+}
 
 /// <summary>
-/// Production D3D11 scene renderer for a selected top-level HWND. It owns one
-/// device/context, one swap chain, one foreground painter and at most one
-/// Desktop Duplication capture source.
+/// 新一代多 Pass D3D11 + Direct2D 1.1 场景渲染器。
+/// 经 <see cref="IPresentationSurfaceTarget"/> 统一驱动顶层 DirectComposition 透明窗体、
+/// 工作台子控件预览交换链与零 HWND 纯离屏渲染。
 /// </summary>
 public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
 {
     private readonly IntPtr _windowHandle;
     private readonly GpuResourceLedger _ledger;
     private readonly D3D11DeviceService _deviceService;
-    private IDXGIFactory2? _factory;
-    private IDXGISwapChain1? _swapChain;
-    private ID3D11VertexShader? _vertexShader;
-    private ID3D11PixelShader? _pixelShader;
-    private ID3D11Buffer? _constants;
-    private ID3D11SamplerState? _sampler;
-    private ID3D11RasterizerState? _rasterizer;
+    private readonly IPresentationSurfaceTarget _surfaceTarget;
+    private readonly GpuRenderGraph _renderGraph;
+    private readonly List<CardGpuData> _cardScratch = new(16);
+
     private GpuOwnedResource<ID3D11Texture2D>? _emptyTexture;
     private GpuOwnedResource<ID3D11ShaderResourceView>? _emptyView;
     private GpuOwnedResource<ID3D11Texture2D>? _fixedTexture;
     private GpuOwnedResource<ID3D11ShaderResourceView>? _fixedView;
     private FixedBackgroundInput? _fixedInput;
     private SceneBackgroundMode _backgroundMode;
+
+    private GpuOwnedResource<ID3D11Texture2D>? _foregroundTexture;
+    private ID3D11RenderTargetView? _foregroundRenderTargetView;
+    private GpuOwnedResource<ID3D11ShaderResourceView>? _foregroundView;
+
+    private GpuOwnedResource<ID3D11Texture2D>? _foregroundEmissiveTexture;
+    private ID3D11RenderTargetView? _foregroundEmissiveRtv;
+    private GpuOwnedResource<ID3D11ShaderResourceView>? _foregroundEmissiveView;
+
+    private Direct2DForegroundPainter? _foregroundPainter;
+    private DesktopDuplicationFrameSource? _captureSource;
+
     private bool _foregroundWasDisabled;
+    private SceneSnapshot? _lastForegroundScene;
+    private bool _lastForegroundHorizontal;
+    private ForegroundBuildOptions _lastForegroundOptions;
     private int _presentAttempts;
     private int _presentedFrames;
-    private GpuResourceLease? _swapChainLease;
-    private GpuResourceLease? _shaderLease;
+
     private MaterialKind _material;
     private MaterialRuntimeSettings _runtimeSettings;
     private int _dpi;
     private float _userScale;
     private readonly float _minimumFontScale;
+
+    private Vector2 _pointerPx;
+    private float _pointerIntensity;
+    private float _windowOpacity = 1.0f;
+    private StudioCanvasMode _studioCanvasMode;
+    private RgbaColor _studioCanvasColor = new(0.08f, 0.09f, 0.11f, 1.0f);
+
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly RollingTimingWindow _presentIntervals = new(2048);
     private readonly RollingTimingWindow _renderDurations = new(2048);
@@ -93,41 +128,20 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
     private readonly RollingTimingWindow _captureFrameAges = new(2048);
     private readonly List<GpuTimestampQuerySet> _gpuTimestampQueries = [];
     private readonly List<GpuResourceLease> _gpuTimestampLeases = [];
-    private GpuOwnedResource<ID3D11Texture2D>? _sceneTexture;
-    private ID3D11RenderTargetView? _sceneRenderTargetView;
-    private GpuOwnedResource<ID3D11Texture2D>? _foregroundTexture;
-    private ID3D11RenderTargetView? _foregroundRenderTargetView;
-    private GpuOwnedResource<ID3D11ShaderResourceView>? _foregroundView;
-    private Direct2DForegroundPainter? _foregroundPainter;
-    private DesktopDuplicationFrameSource? _captureSource;
 
-    /// <summary>
-    /// 上一次实时捕获失败的**显示器句柄**。
-    /// <para>★ 为什么记它：实时捕获要按「窗口当前所在显示器」选 DXGI 输出。
-    /// 双屏分属不同 GPU 时，窗口所在显示器可能根本不在渲染适配器的输出列表里
-    /// ⇒ 捕获必然失败（<c>capture_output_not_on_render_adapter</c>）。
-    /// 旧实现里渲染循环每帧都会重试一次（<c>_captureSource == null</c> ⇒ 重试），
-    /// 每 8ms 重建一次捕获对象：CPU 被拖垮，反复的设备查询/创建还可能把 GPU
-    /// 拖进 DEVICE_REMOVED ⇒ **整场降级到 legacy**（用户看到"切液态玻璃就回退"）。
-    /// 记住失败显示器后，同一屏不再重复尝试；换屏时句柄变化 ⇒ 自动允许再试一次。</para>
-    /// </summary>
     private IntPtr _liveCaptureFailedMonitor;
-
-    /// <summary>上一次实时捕获失败的原因码（抑制同屏重试时原样回传）。</summary>
     private string? _liveCaptureFailureCode;
-
-    /// <summary>上一次实时捕获失败的原因描述。</summary>
     private string? _liveCaptureFailureMessage;
     private IntPtr _captureMonitor;
 
-    // This also remembers a failed output selection: retry on the next
-    // monitor change or explicit settings/display change, not every frame.
     public bool IsCaptureOutputCurrent =>
+        _windowHandle != IntPtr.Zero &&
         _captureMonitor != IntPtr.Zero &&
         _captureMonitor == MonitorFromWindow(_windowHandle, 2);
 
     [DllImport("user32.dll")]
     private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+
     private RenderGenerations _generations;
     private int _width;
     private int _height;
@@ -147,6 +161,7 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
         IntPtr windowHandle,
         GpuResourceLedger ledger,
         D3D11DeviceService deviceService,
+        SurfaceTargetKind surfaceKind,
         RenderGenerations generations,
         MaterialKind material,
         MaterialRuntimeSettings runtimeSettings,
@@ -155,7 +170,8 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
         Action<GpuRendererInitializationStage>? initializationHook,
         int width,
         int height,
-        float minimumFontScale)
+        float minimumFontScale,
+        bool offscreenTransparent)
     {
         _windowHandle = windowHandle;
         _ledger = ledger;
@@ -171,57 +187,22 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
 
         try
         {
-            using IDXGIDevice dxgiDevice = deviceService.Device.QueryInterface<IDXGIDevice>();
-            using IDXGIAdapter adapter = dxgiDevice.GetAdapter();
-            _factory = adapter.GetParent<IDXGIFactory2>();
-            SwapChainDescription1 swapChainDescription = new()
+            _surfaceTarget = surfaceKind switch
             {
-                Width = (uint)width,
-                Height = (uint)height,
-                Format = Format.B8G8R8A8_UNorm,
-                Stereo = false,
-                SampleDescription = new SampleDescription(1, 0),
-                BufferUsage = Usage.RenderTargetOutput,
-                BufferCount = 2,
-                Scaling = Scaling.Stretch,
-                SwapEffect = SwapEffect.FlipSequential,
-                AlphaMode = AlphaMode.Ignore,
-                Flags = SwapChainFlags.None
+                SurfaceTargetKind.DirectComposition => new CompositionSwapChainTarget(
+                    deviceService, ledger, windowHandle, width, height, generations),
+                SurfaceTargetKind.Offscreen => new OffscreenSurfaceTarget(width, height, offscreenTransparent),
+                _ => new HwndSwapChainTarget(
+                    deviceService, ledger, windowHandle, width, height, generations)
             };
-            _swapChainLease = ledger.Reserve(
-                GpuResourceKind.SwapChain,
-                bytes: (long)width * height * 4 * 2,
-                "production-scene-swap-chain",
-                generations);
-            _shaderLease = ledger.Reserve(
-                GpuResourceKind.Shader,
-                bytes: 0,
-                "production-scene-material-shaders",
-                generations);
-            _swapChain = _factory.CreateSwapChainForHwnd(
-                deviceService.Device,
-                windowHandle,
-                swapChainDescription,
-                null,
-                null);
-            _factory.MakeWindowAssociation(windowHandle, WindowAssociationFlags.IgnoreAltEnter);
-            initializationHook?.Invoke(
-                GpuRendererInitializationStage.AfterSwapChain);
 
-            string shaderRoot = Path.Combine(AppContext.BaseDirectory, "resources", "shaders");
-            byte[] vertexBytecode = File.ReadAllBytes(
-                Path.Combine(shaderRoot, "SceneMaterialVS.cso"));
-            byte[] pixelBytecode = File.ReadAllBytes(
-                Path.Combine(shaderRoot, "SceneMaterialPS.cso"));
-            _vertexShader = deviceService.Device.CreateVertexShader(vertexBytecode);
-            _pixelShader = deviceService.Device.CreatePixelShader(pixelBytecode);
-            _constants = deviceService.Device.CreateBuffer(
-                (uint)Marshal.SizeOf<MaterialFrameConstants>(),
-                BindFlags.ConstantBuffer);
-            _sampler = deviceService.Device.CreateSamplerState(
-                SamplerDescription.LinearClamp);
-            _rasterizer = deviceService.Device.CreateRasterizerState(
-                RasterizerDescription.CullNone);
+            _studioCanvasMode = _surfaceTarget.SupportsPremultipliedAlpha
+                ? StudioCanvasMode.TransparentPremultiplied
+                : StudioCanvasMode.SolidCanvas;
+
+            initializationHook?.Invoke(GpuRendererInitializationStage.AfterSwapChain);
+
+            _renderGraph = new GpuRenderGraph(deviceService, ledger, width, height, generations);
 
             _emptyTexture = deviceService.CreateTexture(
                 "production-empty-background",
@@ -241,11 +222,10 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
                 "production-empty-background-view",
                 _emptyTexture.Value,
                 generations);
-            initializationHook?.Invoke(
-                GpuRendererInitializationStage.AfterShaderResources);
 
-            initializationHook?.Invoke(
-                GpuRendererInitializationStage.BeforeSizeDependentResources);
+            initializationHook?.Invoke(GpuRendererInitializationStage.AfterShaderResources);
+            initializationHook?.Invoke(GpuRendererInitializationStage.BeforeSizeDependentResources);
+
             TryCreateGpuTimestampQueries();
             CreateSizeDependentResources();
         }
@@ -257,6 +237,54 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
     }
 
     public MaterialKind Material => _material;
+
+    public ShaderFamily ActiveFamily => _runtimeSettings.Family;
+
+    public SurfaceTargetKind SurfaceKind => _surfaceTarget.Kind;
+
+    public string LastActivePasses => _renderGraph.LastActivePasses;
+
+    public int Width => _width;
+
+    public int Height => _height;
+
+    public bool IsLiveCaptureActive =>
+        _captureSource is not null &&
+        _captureSource.State is CaptureLifecycleState.Running or
+            CaptureLifecycleState.Initializing or
+            CaptureLifecycleState.AccessLost;
+
+    public int PresentAttemptCount => _presentAttempts;
+
+    public int PresentedFrameCount => _presentedFrames;
+
+    public int CaptureSessionsCreated => _captureSessionsCreated;
+
+    public Rectangle CaptureBounds =>
+        _captureSource?.Bounds ?? new Rectangle(0, 0, _width, _height);
+
+    /// <summary>设置鼠标指针位置（表面物理像素）与平滑悬停权重（0..1）。</summary>
+    public void SetPointerState(float xPx, float yPx, float intensity)
+    {
+        _pointerPx = new Vector2(xPx, yPx);
+        _pointerIntensity = Math.Clamp(intensity, 0f, 1f);
+    }
+
+    /// <summary>设置全局窗体不透明度（DirectComposition 模式下直接作用于 PostCompositePS，不触发 LWA_ALPHA）。</summary>
+    public void SetWindowOpacity(float opacity)
+    {
+        _windowOpacity = Math.Clamp(opacity, 0f, 1f);
+    }
+
+    /// <summary>设置工作台预览或离屏导出的合成底图模式。</summary>
+    public void SetStudioCanvas(StudioCanvasMode mode, RgbaColor? canvasColor = null)
+    {
+        _studioCanvasMode = mode;
+        if (canvasColor.HasValue)
+        {
+            _studioCanvasColor = canvasColor.Value;
+        }
+    }
 
     public void UpdateConfiguration(
         MaterialKind material,
@@ -277,65 +305,44 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
         {
             throw new ArgumentOutOfRangeException(nameof(material));
         }
-
         if (dpi <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(dpi));
         }
-
         if (!float.IsFinite(userScale) || userScale <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(userScale));
         }
-
-        if (_foregroundTexture is null)
+        if (_foregroundTexture is null || _foregroundPainter is null)
         {
             throw new InvalidOperationException(
                 "The foreground target is unavailable for a configuration update.");
         }
 
-        Direct2DForegroundPainter replacement =
-            Direct2DForegroundPainter.Create(
-                _foregroundTexture.Value,
-                material,
-                Direct2DForegroundPainter.ResolveFontScale(dpi, userScale, _minimumFontScale),
-                runtimeSettings.ForegroundTheme,
-                _minimumFontScale,
-                runtimeSettings.BarPaint);
-        Direct2DForegroundPainter? previous = _foregroundPainter;
-        _foregroundPainter = replacement;
         _material = material;
         _runtimeSettings = runtimeSettings;
         _dpi = dpi;
         _userScale = userScale;
         _generations = generations;
-        previous?.Dispose();
+
+        SyncForegroundEmissiveTarget(runtimeSettings.UsesBloomPass);
+
+        // 复用持久化 Direct2D 1.1 设备上下文：原地更新样式，不重建工厂！
+        _foregroundPainter.UpdateStyle(
+            Direct2DForegroundPainter.ResolveFontScale(dpi, userScale, _minimumFontScale),
+            runtimeSettings.ForegroundTheme,
+            runtimeSettings.BarPaint,
+            _minimumFontScale);
+        _lastForegroundScene = null;
     }
 
-    public int Width => _width;
-
-    public int Height => _height;
-
-    public bool IsLiveCaptureActive =>
-        _captureSource is not null &&
-        _captureSource.State is CaptureLifecycleState.Running or
-            CaptureLifecycleState.Initializing or
-            CaptureLifecycleState.AccessLost;
-
-    /// <summary>
-    /// 【诊断 / 合同 §2 维度 6】已提交给合成器的呈现次数。
-    /// <para>用于区分"从未尝试呈现"与"尝试过但结果不明"（U03 / 计划 §4.1 :124）。</para>
-    /// </summary>
-    public int PresentAttemptCount => _presentAttempts;
-
-    /// <summary>
-    /// 【诊断】当前渲染适配器是否驱动着窗口所在的显示器。
-    /// <para>★ 关键判据：混合显卡机器上，窗口所在屏可能只接在核显上，
-    /// 而渲染适配器（默认多为独显）不覆盖该屏 ⇒ 交换链无法呈现、实时捕获也拿不到画面。
-    /// 这条判定把"画面出不来"的原因从模糊的"启动失败"变成可核对的事实。</para>
-    /// </summary>
     public bool AdapterCoversWindowMonitor()
     {
+        if (_windowHandle == IntPtr.Zero)
+        {
+            return true;
+        }
+
         try
         {
             using IDXGIDevice dxgiDevice = _deviceService.Device.QueryInterface<IDXGIDevice>();
@@ -349,10 +356,6 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
             return false;
         }
     }
-    /// <summary>
-    /// 【诊断 / 合同 §2 维度 6】合成器已接受的呈现帧数（&gt; 0 ⇒ 已成功呈现）。
-    /// </summary>
-    public int PresentedFrameCount => _presentedFrames;
 
     public BackgroundInputDiagnostics CurrentBackgroundInput => _backgroundMode == SceneBackgroundMode.LiveCapture
         ? new(_backgroundMode, "desktop-duplication", _captureSource?.Bounds.Width ?? 0,
@@ -405,10 +408,10 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
         _fixedTexture?.Dispose(); _fixedTexture = null;
         _fixedInput = null;
         if (_backgroundMode == SceneBackgroundMode.FixedTexture)
+        {
             _backgroundMode = SceneBackgroundMode.Procedural;
+        }
     }
-
-    public int CaptureSessionsCreated => _captureSessionsCreated;
 
     public static bool TryCreate(
         IntPtr windowHandle,
@@ -424,35 +427,36 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
         out GpuSceneRenderer? renderer,
         out string? errorCode,
         out string? errorMessage,
-        float minimumFontScale = 0.5f)
+        float minimumFontScale = 0.5f,
+        SurfaceTargetKind surfaceKind = SurfaceTargetKind.HwndSwapChain)
     {
         ArgumentNullException.ThrowIfNull(ledger);
         renderer = null;
-        if (windowHandle == IntPtr.Zero ||
+
+        bool requiresHwnd = surfaceKind != SurfaceTargetKind.Offscreen;
+        if ((requiresHwnd && windowHandle == IntPtr.Zero) ||
             physicalWidth <= 0 ||
             physicalHeight <= 0 ||
             dpi <= 0 ||
             material is not MaterialKind.LiquidGlass and not MaterialKind.CyberPunk)
         {
             errorCode = "gpu_scene_renderer_invalid_request";
-            errorMessage = "A valid HWND, positive physical size and GPU material are required.";
+            errorMessage = "A valid HWND (or Offscreen target), positive physical size and GPU material are required.";
             return false;
         }
 
-        // ★ 按窗口所在显示器选择渲染适配器（混合显卡机器的关键）：
-        //   默认适配器（通常独显）可能并不驱动窗口所在屏 ⇒ 交换链呈现不出来、
-        //   Desktop Duplication 也抓不到该屏（capture_output_not_on_render_adapter）。
-        //   现象就是"切液态玻璃没反应，拖到另一块屏才正常"。
-        //   选不到覆盖该屏的适配器时回退默认适配器（保持既有行为，由后续错误码暴露）。
-        IntPtr windowMonitor = MonitorFromWindow(windowHandle, 2);
         IDXGIAdapter? renderAdapter = null;
-        try
+        if (windowHandle != IntPtr.Zero)
         {
-            renderAdapter = GpuAdapterSelector.SelectAdapterForMonitor(windowMonitor);
-        }
-        catch (Exception exception) when (exception is SharpGenException or COMException)
-        {
-            renderAdapter = null;
+            IntPtr windowMonitor = MonitorFromWindow(windowHandle, 2);
+            try
+            {
+                renderAdapter = GpuAdapterSelector.SelectAdapterForMonitor(windowMonitor);
+            }
+            catch (Exception exception) when (exception is SharpGenException or COMException)
+            {
+                renderAdapter = null;
+            }
         }
 
         if (!D3D11DeviceService.TryCreate(
@@ -475,6 +479,7 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
                 windowHandle,
                 ledger,
                 deviceService!,
+                surfaceKind,
                 generations,
                 material,
                 runtimeSettings ?? MaterialRuntimeSettings.Create(null, material),
@@ -483,11 +488,18 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
                 initializationHook,
                 physicalWidth,
                 physicalHeight,
-                minimumFontScale);
+                minimumFontScale,
+                offscreenTransparent: surfaceKind == SurfaceTargetKind.Offscreen);
             deviceService = null;
             errorCode = null;
             errorMessage = null;
             return true;
+        }
+        catch (GpuResourceBudgetExceededException exception)
+        {
+            errorCode = exception.RejectionCode;
+            errorMessage = exception.Message;
+            return false;
         }
         catch (Exception exception) when (
             exception is IOException or
@@ -505,16 +517,53 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
         }
     }
 
+    /// <summary>创建零 HWND 纯离屏 GPU 渲染器（用于主题导出、预览缓存与 CLI theme-render）。</summary>
+    public static bool TryCreateOffscreen(
+        RenderGenerations generations,
+        int physicalWidth,
+        int physicalHeight,
+        MaterialKind material,
+        GpuResourceLedger ledger,
+        MaterialRuntimeSettings? runtimeSettings,
+        int dpi,
+        float userScale,
+        out GpuSceneRenderer? renderer,
+        out string? errorCode,
+        out string? errorMessage,
+        float minimumFontScale = 0.5f) =>
+        TryCreate(
+            IntPtr.Zero,
+            generations,
+            physicalWidth,
+            physicalHeight,
+            material,
+            ledger,
+            runtimeSettings,
+            dpi,
+            userScale,
+            initializationHook: null,
+            out renderer,
+            out errorCode,
+            out errorMessage,
+            minimumFontScale,
+            SurfaceTargetKind.Offscreen);
+
     public bool TryStartLiveCapture(
         RenderGenerations generations,
         out string? errorCode,
         out string? errorMessage)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_material != MaterialKind.LiquidGlass)
+        if (_windowHandle == IntPtr.Zero)
+        {
+            errorCode = "capture_offscreen_unsupported";
+            errorMessage = "Offscreen renderer cannot attach desktop capture.";
+            return false;
+        }
+        if (_material != MaterialKind.LiquidGlass && _runtimeSettings.Family != ShaderFamily.FrostedMinimal)
         {
             errorCode = "capture_material_forbidden";
-            errorMessage = "The cyberpunk material must not create a desktop capture source.";
+            errorMessage = "Non-glass material must not create a desktop capture source.";
             return false;
         }
 
@@ -526,8 +575,6 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
             return true;
         }
 
-        // ★ 同一显示器上已经失败过 ⇒ 不再重复尝试（详见 _liveCaptureFailedMonitor 注释）。
-        //   换屏时 monitor 变化 ⇒ 自动放行再试一次。
         if (_liveCaptureFailureCode is not null && monitor == _liveCaptureFailedMonitor)
         {
             errorCode = _liveCaptureFailureCode;
@@ -539,9 +586,6 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
         _captureMonitor = monitor;
         try
         {
-            // Select by the HWND's current monitor, independently of the last
-            // output presented by the swap chain. Never reuse a primary-screen
-            // frame after crossing into a negative desktop coordinate.
             using IDXGIDevice dxgiDevice = _deviceService.Device.QueryInterface<IDXGIDevice>();
             using IDXGIAdapter adapter = dxgiDevice.GetAdapter();
             IDXGIOutput? selected = null;
@@ -597,11 +641,6 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
         }
     }
 
-    /// <summary>
-    /// 记住本次实时捕获失败（同一显示器不再重复尝试）。
-    /// <para>★ 抑制的是「重复重建捕获对象」，不是「放弃液态玻璃」：
-    /// 捕获失败后仍走 **GPU 路线 + 程序化固定材质**，不会降级到 legacy。</para>
-    /// </summary>
     private void RecordLiveCaptureFailure(IntPtr monitor, string? errorCode, string? errorMessage)
     {
         _liveCaptureFailedMonitor = monitor;
@@ -609,17 +648,14 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
         _liveCaptureFailureMessage = errorMessage;
     }
 
-    /// <summary>
-    /// 允许在**同一显示器**上重新尝试实时捕获。
-    /// <para>供宿主在「用户主动操作」（切主题 / 重新配置 / 显式重试）后调用，
-    /// 以便环境变化后（例如换了输出接线、驱动重装）能重新捕获。</para>
-    /// </summary>
     public void ResetLiveCaptureFailure()
     {
         _liveCaptureFailedMonitor = IntPtr.Zero;
         _liveCaptureFailureCode = null;
         _liveCaptureFailureMessage = null;
     }
+
+    public void RefreshHdrMetadata() => _captureSource?.RefreshHdrMetadata();
 
     public void StopLiveCapture()
     {
@@ -642,24 +678,18 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
         bool captureRequested,
         bool horizontalLayout = false,
         Rectangle? materialRoot = null,
-        bool drawForeground = true)
+        bool drawForeground = true,
+        uint syncInterval = 1)
     {
         long renderStartedTimestamp = Stopwatch.GetTimestamp();
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(scene);
 
-        // ★ 局部变量承接 + 守卫（计划 §5.3 变体 B）。
-        //   局部变量**不会**收窄字段的 null-state，所以「守卫」与「后续一律改用局部变量」
-        //   必须成对实施，只做前者等于没做（§4.3 铁律六）。
-        //   _swapChain / _emptyView 仅在构造函数里赋值一次、此后无置 null 路径
-        //   （Dispose 只释放不置空），运行时必非空 —— 这里把该不变量显式化，
-        //   而不是用 `?.` 静默降级（会把"设备已丢失"伪装成"这一帧没画出来"，违反铁律五）。
-        var swapChain = _swapChain;
         var emptyView = _emptyView;
         if (!scene.IsValid ||
-            _sceneRenderTargetView is null || _foregroundPainter is null ||
-            _foregroundView is null || _constants is null ||
-            swapChain is null || emptyView is null)
+            _foregroundPainter is null ||
+            _foregroundView is null ||
+            emptyView is null)
         {
             throw new InvalidOperationException("The GPU scene renderer is not ready to draw.");
         }
@@ -669,9 +699,6 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
             throw new InvalidOperationException("The scene generation does not match the renderer session.");
         }
 
-        ForegroundDrawList drawList = ForegroundDrawListBuilder.Build(
-            scene,
-            horizontalLayout);
         PollGpuTimestampQueries();
         GpuTimestampQuerySet? timestampQueries = TakeAvailableTimestampQueries();
         if (timestampQueries is not null)
@@ -680,10 +707,51 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
             _deviceService.Context.End(timestampQueries.Start);
         }
 
-        _foregroundPainter.Paint(drawList, force: _foregroundWasDisabled);
-        _foregroundWasDisabled = !drawForeground;
+        Rectangle panelRectPx = materialRoot ?? new Rectangle(0, 0, _width, _height);
+        bool runBloom = _runtimeSettings.UsesBloomPass;
+        SyncForegroundEmissiveTarget(runBloom);
+
         if (!drawForeground)
+        {
             _deviceService.Context.ClearRenderTargetView(_foregroundRenderTargetView!, new Color4(0, 0, 0, 0));
+            if (_foregroundEmissiveRtv is not null)
+            {
+                _deviceService.Context.ClearRenderTargetView(_foregroundEmissiveRtv, new Color4(0, 0, 0, 0));
+            }
+            _foregroundWasDisabled = true;
+            _lastForegroundScene = null;
+        }
+        else
+        {
+            bool emissiveAccent = runBloom && (_runtimeSettings.BarPaint.Glow > 0 || _runtimeSettings.Glow > 0);
+            bool emissiveText = runBloom && _runtimeSettings.Family is ShaderFamily.CrtTerminal or ShaderFamily.NixieBrass;
+            ForegroundBuildOptions fgOptions = new(
+                SurfaceOffsetX: panelRectPx.X,
+                SurfaceOffsetY: panelRectPx.Y,
+                HeaderPlacement: scene.HeaderPlacementOverride ?? _runtimeSettings.HeaderPlacement,
+                SparklineEnabled: _runtimeSettings.SparklineEnabled,
+                SparklineStyle: _runtimeSettings.SparklineStyle,
+                SparklineHeightDip: _runtimeSettings.SparklineHeightDip,
+                EmissiveAccent: emissiveAccent,
+                EmissiveText: emissiveText);
+
+            bool foregroundChanged = _foregroundWasDisabled
+                || !ReferenceEquals(_lastForegroundScene, scene)
+                || _lastForegroundHorizontal != horizontalLayout
+                || _lastForegroundOptions != fgOptions;
+            if (foregroundChanged)
+            {
+                ForegroundDrawList drawList = ForegroundDrawListBuilder.Build(
+                    scene,
+                    horizontalLayout,
+                    fgOptions);
+                _foregroundPainter.Paint(drawList, force: _foregroundWasDisabled);
+                _lastForegroundScene = scene;
+                _lastForegroundHorizontal = horizontalLayout;
+                _lastForegroundOptions = fgOptions;
+            }
+            _foregroundWasDisabled = false;
+        }
 
         GpuDesktopFrameLease? liveLease = null;
         ID3D11ShaderResourceView backgroundView = emptyView.Value;
@@ -692,10 +760,18 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
         if (_fixedInput is not null && _fixedView is not null)
         {
             backgroundView = _fixedView.Value;
-            captureRectangle = new Rectangle(contentRectangle.X + _fixedInput.Origin.X,
-                contentRectangle.Y + _fixedInput.Origin.Y, _fixedInput.Width, _fixedInput.Height);
+            captureRectangle = _fixedInput.AbsoluteScreenBounds is Rectangle absBounds
+                ? absBounds
+                : new Rectangle(
+                    contentRectangle.X + _fixedInput.Origin.X,
+                    contentRectangle.Y + _fixedInput.Origin.Y,
+                    _fixedInput.Width,
+                    _fixedInput.Height);
         }
-        if (captureRequested && _material == MaterialKind.LiquidGlass)
+
+        if (captureRequested &&
+            _windowHandle != IntPtr.Zero &&
+            (_material == MaterialKind.LiquidGlass || _runtimeSettings.Family == ShaderFamily.FrostedMinimal))
         {
             if (_captureSource is null &&
                 !TryStartLiveCapture(generations, out _, out _))
@@ -705,7 +781,10 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
 
             if (_captureSource is not null)
             {
-                DesktopCaptureRequestResult result = _captureSource.Acquire(generations, 0);
+                // 首帧尚未拿到桌面画面时允许短暂等待 16ms 以避免静止桌面误退回壁纸/程序化背景；
+                // 拿到首帧后稳态全程保持 0ms 非阻塞拉取。
+                int acquireTimeoutMs = _captureSource.HasFrame ? 0 : 16;
+                DesktopCaptureRequestResult result = _captureSource.Acquire(generations, acquireTimeoutMs);
                 _lastCaptureDiagnostic = result.Diagnostic;
                 liveLease = result.Lease as GpuDesktopFrameLease;
                 if (result.Result == DesktopCaptureResult.FrameAvailable &&
@@ -725,70 +804,89 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
 
         try
         {
-            SceneMaterialLayout layout = SceneMaterialLayoutBuilder.Build(
+            bool hasExternalBackdrop = hasLiveBackground || _fixedInput is not null;
+            bool wantsProceduralBackdrop =
+                _runtimeSettings.BackdropMode == BackdropSourceMode.Procedural ||
+                (_runtimeSettings.Family == ShaderFamily.LiquidGlass && !hasExternalBackdrop);
+            bool needsBackdropPrep =
+                hasExternalBackdrop ||
+                wantsProceduralBackdrop ||
+                _studioCanvasMode == StudioCanvasMode.BackdropSurface;
+
+            bool runBlur = needsBackdropPrep && _runtimeSettings.UsesBlurPass;
+            bool needsOverscan =
+                runBlur ||
+                (_runtimeSettings.Family == ShaderFamily.LiquidGlass && _runtimeSettings.Refraction > 0.25f);
+
+            _renderGraph.EnsurePassTargets(needsBackdropPrep, runBlur, runBloom, needsOverscan);
+
+            // effectiveBgMode: 0=None, 1=Procedural, 2=Wallpaper/Fixed, 3=Live
+            int effectiveBgMode = hasLiveBackground
+                ? 3
+                : (_fixedInput is not null ? 2 : (needsBackdropPrep ? 1 : 0));
+
+            _backgroundMode = hasLiveBackground
+                ? SceneBackgroundMode.LiveCapture
+                : (_fixedInput is not null ? SceneBackgroundMode.FixedTexture : SceneBackgroundMode.Procedural);
+
+            float animSeconds = _runtimeSettings.MotionEnabled ? (float)animationTime.TotalSeconds : 0f;
+            int captureRotation = hasLiveBackground ? (int)_captureSource!.Rotation : 0;
+
+            bool isHdrLive = hasLiveBackground && _captureSource!.IsHdrFrame;
+            float hdrSdrWhiteScale = isHdrLive ? _captureSource!.SdrWhiteScale : 1.0f;
+
+            RenderGraphConstantsBuilder.Build(
                 scene,
-                _material,
+                _runtimeSettings,
                 _width,
                 _height,
+                panelRectPx,
+                _renderGraph.CurrentPrepWidth,
+                _renderGraph.CurrentPrepHeight,
+                _renderGraph.CurrentPrepOverscan,
+                hasBackdrop: needsBackdropPrep,
+                effectiveBgMode,
                 contentRectangle,
                 captureRectangle,
-                hasLiveBackground
-                    ? SceneBackgroundMode.LiveCapture
-                    : _fixedInput is not null ? SceneBackgroundMode.FixedTexture : SceneBackgroundMode.Procedural,
-                _runtimeSettings.MotionEnabled
-                    ? (float)animationTime.TotalSeconds
-                    : 0,
-                _runtimeSettings,
-                _userScale);
-            MaterialFrameConstants constants = layout.Constants;
-            // The texture is in DXGI's unrotated orientation; desktop/window
-            // bounds remain signed physical coordinates in display space.
-            constants.State.W = hasLiveBackground ? (float)_captureSource!.Rotation : 0;
-            if (materialRoot is Rectangle root)
-                constants.RootRect = new System.Numerics.Vector4(root.X, root.Y, root.Width, root.Height);
-            _backgroundMode = layout.BackgroundMode;
-            _deviceService.Context.UpdateSubresource(
-                in constants,
-                _constants);
+                captureRotation,
+                animSeconds,
+                _userScale,
+                _pointerPx,
+                _pointerIntensity,
+                _windowOpacity,
+                _studioCanvasMode,
+                _studioCanvasColor,
+                _cardScratch,
+                out RenderGraphFrameConstants constants,
+                isHdrBackdrop: isHdrLive,
+                hdrSdrWhiteScale: hdrSdrWhiteScale);
 
-            _deviceService.Context.OMSetRenderTargets(_sceneRenderTargetView);
-            _deviceService.Context.RSSetViewport(0, 0, _width, _height);
-            _deviceService.Context.IASetPrimitiveTopology(
-                PrimitiveTopology.TriangleList);
-            _deviceService.Context.RSSetState(_rasterizer);
-            _deviceService.Context.VSSetShader(_vertexShader);
-            _deviceService.Context.PSSetShader(_pixelShader);
-            _deviceService.Context.VSSetConstantBuffer(0, _constants);
-            _deviceService.Context.PSSetConstantBuffer(0, _constants);
-            _deviceService.Context.PSSetShaderResource(0, backgroundView);
-            _deviceService.Context.PSSetShaderResource(1, _foregroundView.Value);
-            _deviceService.Context.PSSetSampler(0, _sampler);
-            _deviceService.Context.Draw(3, 0);
+            _renderGraph.Execute(
+                ref constants,
+                _cardScratch,
+                _runtimeSettings.Family,
+                backgroundView,
+                _foregroundView.Value,
+                runBloom ? _foregroundEmissiveView?.Value : null,
+                emptyView.Value,
+                runBackdropPrep: needsBackdropPrep,
+                runBlur,
+                runBloom);
+
             if (timestampQueries is not null)
             {
                 _deviceService.Context.End(timestampQueries.End);
                 _deviceService.Context.End(timestampQueries.Disjoint);
             }
 
-            using ID3D11Texture2D backBuffer =
-                swapChain.GetBuffer<ID3D11Texture2D>(0);
-            _deviceService.Context.CopyResource(backBuffer, _sceneTexture!.Value);
-            // Present(0) only records submission cadence. Synchronize the
-            // production frame to the compositor so present timing, frame
-            // age and the 30 FPS budget describe an actually displayed frame.
-            //
-            // 【诊断】呈现历史计数：尝试数在提交前自增，成功数在合成器接受后自增。
-            // 宿主据此上报合同 §2 维度 6 的呈现历史与 §2 维度 8 的首帧结果。
             _presentAttempts++;
-            swapChain.Present(1, PresentFlags.None).CheckError();
+            _surfaceTarget.PresentFrom(_deviceService.Context, _renderGraph.OutputTexture, syncInterval);
             _presentedFrames++;
             RecordPresentTiming(renderStartedTimestamp);
         }
         finally
         {
             liveLease?.Dispose();
-            _deviceService.Context.PSSetShaderResource(0, null!);
-            _deviceService.Context.PSSetShaderResource(1, null!);
         }
     }
 
@@ -804,63 +902,75 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
             return;
         }
 
-        // ★ 局部变量承接 + 守卫（计划 §5.3 变体 B）：守卫与「后续改用局部变量」必须成对实施。
-        //   放在尺寸未变化的提前返回**之后**，以免把"无事可做"变成异常。
-        var swapChain = _swapChain;
-        if (swapChain is null)
-        {
-            throw new InvalidOperationException("The GPU scene renderer is not ready to resize.");
-        }
-
         _deviceService.Context.ClearState();
         _deviceService.Context.Flush();
 
-        // ★★ 两段式改尺寸（复审 B2 方案 A）★★
-        //   旧顺序：先释放全部尺寸相关资源 → 再 ResizeBuffers。
-        //   一旦 ResizeBuffers 抛异常（DXGI_ERROR_INVALID_CALL / DEVICE_REMOVED 等），
-        //   渲染器就停在「半残」状态：_sceneTexture / _foregroundTexture / RTV / 画笔全为 null，
-        //   下一帧 Render 必抛 "not ready to draw"（:554-560）⇒
-        //   一次本可恢复的尺寸抖动会被渲染路径升级成**整场降级**，
-        //   用户看到的就是「液态玻璃突然消失、过一阵才恢复」。
-        //   新顺序：**先让交换链改尺寸，成功后才销毁/重建尺寸相关资源**。
-        //   这些资源不是后备缓冲（后缓冲只在 Render 里 using GetBuffer 现取现放），
-        //   因此释放顺序不影响 ResizeBuffers 的合法性。
-        //   ⇒ ResizeBuffers 失败时旧资源仍在，渲染器仍可按旧尺寸继续画，
-        //     且 _width/_height/_generations 都没动 ⇒ 宿主与渲染器代次不会永久错位。
-        swapChain.ResizeBuffers(
-            2,
-            (uint)physicalWidth,
-            (uint)physicalHeight,
-            Format.B8G8R8A8_UNorm,
-            SwapChainFlags.None).CheckError();
+        // 两段式 Resize：先调整表面，成功后再释放旧尺寸资源并重建，确保失败时旧表面保持完好。
+        _surfaceTarget.Resize(physicalWidth, physicalHeight);
 
         _width = physicalWidth;
         _height = physicalHeight;
         _generations = generations;
+
         ReleaseSizeDependentResources();
+        _renderGraph.Resize(physicalWidth, physicalHeight, generations);
         _captureSource?.UpdateGenerations(generations);
         CreateSizeDependentResources();
     }
 
-    /// <summary>
-    /// 释放与尺寸相关的 GPU 资源（不含交换链本身）。
-    /// <para>★ 与 <see cref="Resize"/> 的两段式顺序配套：只有在交换链改尺寸**成功之后**才调用，
-    /// 失败路径必须让旧资源保持有效。</para>
-    /// </summary>
     private void ReleaseSizeDependentResources()
     {
-        _foregroundPainter?.Dispose();
-        _foregroundPainter = null;
+        _lastForegroundScene = null;
+        _foregroundPainter?.DetachTargets();
+
+        ReleaseForegroundEmissiveTarget();
+
         _foregroundView?.Dispose();
         _foregroundView = null;
         _foregroundRenderTargetView?.Dispose();
         _foregroundRenderTargetView = null;
         _foregroundTexture?.Dispose();
         _foregroundTexture = null;
-        _sceneRenderTargetView?.Dispose();
-        _sceneRenderTargetView = null;
-        _sceneTexture?.Dispose();
-        _sceneTexture = null;
+    }
+
+    private void SyncForegroundEmissiveTarget(bool needed)
+    {
+        if (needed)
+        {
+            if (_foregroundEmissiveTexture is null)
+            {
+                _foregroundEmissiveTexture = _deviceService.CreateTexture(
+                    "production-fg-emissive",
+                    (uint)_width,
+                    (uint)_height,
+                    Format.B8G8R8A8_UNorm,
+                    BindFlags.RenderTarget | BindFlags.ShaderResource,
+                    ResourceUsage.Default,
+                    CpuAccessFlags.None,
+                    _generations);
+                _foregroundEmissiveRtv = _deviceService.Device.CreateRenderTargetView(_foregroundEmissiveTexture.Value);
+                _foregroundEmissiveView = _deviceService.CreateShaderResourceView(
+                    "production-fg-emissive-view",
+                    _foregroundEmissiveTexture.Value,
+                    _generations);
+                _foregroundPainter?.AttachTargets(_foregroundTexture!.Value, _foregroundEmissiveTexture.Value);
+            }
+        }
+        else if (_foregroundEmissiveTexture is not null)
+        {
+            _foregroundPainter?.AttachTargets(_foregroundTexture!.Value, null);
+            ReleaseForegroundEmissiveTarget();
+        }
+    }
+
+    private void ReleaseForegroundEmissiveTarget()
+    {
+        _foregroundEmissiveView?.Dispose();
+        _foregroundEmissiveView = null;
+        _foregroundEmissiveRtv?.Dispose();
+        _foregroundEmissiveRtv = null;
+        _foregroundEmissiveTexture?.Dispose();
+        _foregroundEmissiveTexture = null;
     }
 
     public GpuSceneRendererDiagnostics Diagnostics()
@@ -894,7 +1004,12 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
             _lastCaptureDiagnostic?.Code,
             _lastCaptureDiagnostic?.Message,
             resources.ActiveBytes,
-            resources.ActiveResourceCount);
+            resources.ActiveResourceCount)
+        {
+            ActivePasses = _renderGraph.LastActivePasses,
+            SurfaceKind = _surfaceTarget.Kind.ToString(),
+            ActiveFamily = ThemeSchemaRegistry.ToFamilyId(_runtimeSettings.Family)
+        };
     }
 
     public void ResetPerformanceWindows()
@@ -911,19 +1026,12 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
         _lastPresentTimestamp = 0;
     }
 
-    public Rectangle CaptureBounds =>
-        _captureSource?.Bounds ?? new Rectangle(0, 0, _width, _height);
-
     /// <summary>
-    /// Explicit cold-path evidence capture. Never called from the render loop.
+    /// 显式冷路径证据抓图。若当前输出为预乘透明 Alpha，自动执行反预乘写入直通 PNG（杜绝半透明阴影黑边）。
     /// </summary>
-    public void CaptureScenePng(string path)
+    public SceneCaptureMetrics CaptureScenePng(string path)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_sceneTexture is null)
-        {
-            throw new InvalidOperationException("The scene render target is unavailable.");
-        }
 
         string? directory = Path.GetDirectoryName(path);
         if (!string.IsNullOrWhiteSpace(directory))
@@ -931,6 +1039,7 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
             Directory.CreateDirectory(directory);
         }
 
+        bool unpremultiply = _studioCanvasMode == StudioCanvasMode.TransparentPremultiplied;
         using ID3D11Texture2D staging = _deviceService.Device.CreateTexture2D(
             new Texture2DDescription
             {
@@ -945,12 +1054,23 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
                 CPUAccessFlags = CpuAccessFlags.Read,
                 MiscFlags = ResourceOptionFlags.None
             });
-        _deviceService.Context.CopyResource(staging, _sceneTexture.Value);
+        _deviceService.Context.CopyResource(staging, _renderGraph.OutputTexture);
         MappedSubresource mapped = _deviceService.Context.Map(
             staging,
             0,
             MapMode.Read,
             Vortice.Direct3D11.MapFlags.None);
+
+        double lumaSum = 0;
+        double centerLumaSum = 0;
+        long centerCount = 0;
+        long opaqueCount = 0;
+        long totalPixels = (long)_width * _height;
+        int cx0 = _width / 4;
+        int cx1 = (_width * 3) / 4;
+        int cy0 = _height / 4;
+        int cy1 = (_height * 3) / 4;
+
         try
         {
             using Bitmap bitmap = new(_width, _height, PixelFormat.Format32bppArgb);
@@ -968,6 +1088,36 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
                         row,
                         0,
                         row.Length);
+
+                    bool inCenterY = y >= cy0 && y < cy1;
+                    for (int x = 0; x < _width; x++)
+                    {
+                        int off = x * 4;
+                        byte b = row[off];
+                        byte g = row[off + 1];
+                        byte r = row[off + 2];
+                        byte a = row[off + 3];
+
+                        if (unpremultiply && a > 0 && a < 255)
+                        {
+                            r = (byte)Math.Min(255, (r * 255 + (a >> 1)) / a);
+                            g = (byte)Math.Min(255, (g * 255 + (a >> 1)) / a);
+                            b = (byte)Math.Min(255, (b * 255 + (a >> 1)) / a);
+                            row[off] = b;
+                            row[off + 1] = g;
+                            row[off + 2] = r;
+                        }
+
+                        if (a >= 16) opaqueCount++;
+                        double lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
+                        lumaSum += lum;
+                        if (inCenterY && x >= cx0 && x < cx1)
+                        {
+                            centerLumaSum += lum;
+                            centerCount++;
+                        }
+                    }
+
                     Marshal.Copy(row, 0, IntPtr.Add(data.Scan0, y * data.Stride), row.Length);
                 }
             }
@@ -982,21 +1132,25 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
         {
             _deviceService.Context.Unmap(staging, 0);
         }
+
+        // Map/Unmap 已隐式同步 GPU 队列，立即回收已完成的时间戳查询以确保离屏基准拿到确定性耗时
+        PollGpuTimestampQueries();
+
+        GpuResourceSnapshot res = _ledger.Snapshot();
+        return new SceneCaptureMetrics(
+            _width,
+            _height,
+            MeanLuminance: totalPixels > 0 ? lumaSum / totalPixels : 0,
+            CenterLuminance: centerCount > 0 ? centerLumaSum / centerCount : 0,
+            OpaquePixelRatio: totalPixels > 0 ? (double)opaqueCount / totalPixels : 0,
+            ActivePasses: _renderGraph.LastActivePasses,
+            GpuPassMilliseconds: _lastGpuPassMilliseconds,
+            ResourceCount: res.ActiveResourceCount,
+            ResourceBytes: res.ActiveBytes);
     }
 
     private void CreateSizeDependentResources()
     {
-        _sceneTexture = _deviceService.CreateTexture(
-            "production-scene-target",
-            (uint)_width,
-            (uint)_height,
-            Format.B8G8R8A8_UNorm,
-            BindFlags.RenderTarget | BindFlags.ShaderResource,
-            ResourceUsage.Default,
-            CpuAccessFlags.None,
-            _generations);
-        _sceneRenderTargetView = _deviceService.Device.CreateRenderTargetView(
-            _sceneTexture.Value);
         _foregroundTexture = _deviceService.CreateTexture(
             "production-foreground-target",
             (uint)_width,
@@ -1012,26 +1166,47 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
             "production-foreground-view",
             _foregroundTexture.Value,
             _generations);
-        _foregroundPainter = Direct2DForegroundPainter.Create(
-            _foregroundTexture.Value,
-            _material,
-            Direct2DForegroundPainter.ResolveFontScale(_dpi, _userScale, _minimumFontScale),
-            _runtimeSettings.ForegroundTheme,
-            _minimumFontScale,
-            _runtimeSettings.BarPaint);
+
+        ID3D11Texture2D? emissiveTex = null;
+        if (_runtimeSettings.UsesBloomPass)
+        {
+            _foregroundEmissiveTexture = _deviceService.CreateTexture(
+                "production-fg-emissive",
+                (uint)_width,
+                (uint)_height,
+                Format.B8G8R8A8_UNorm,
+                BindFlags.RenderTarget | BindFlags.ShaderResource,
+                ResourceUsage.Default,
+                CpuAccessFlags.None,
+                _generations);
+            _foregroundEmissiveRtv =
+                _deviceService.Device.CreateRenderTargetView(_foregroundEmissiveTexture.Value);
+            _foregroundEmissiveView = _deviceService.CreateShaderResourceView(
+                "production-fg-emissive-view",
+                _foregroundEmissiveTexture.Value,
+                _generations);
+            emissiveTex = _foregroundEmissiveTexture.Value;
+        }
+
+        if (_foregroundPainter is null)
+        {
+            _foregroundPainter = Direct2DForegroundPainter.Create(
+                _foregroundTexture.Value,
+                _material,
+                Direct2DForegroundPainter.ResolveFontScale(_dpi, _userScale, _minimumFontScale),
+                _runtimeSettings.ForegroundTheme,
+                _minimumFontScale,
+                _runtimeSettings.BarPaint,
+                emissiveTex);
+        }
+        else
+        {
+            _foregroundPainter.AttachTargets(_foregroundTexture.Value, emissiveTex);
+        }
     }
 
     private void RecordPresentTiming(long renderStartedTimestamp)
     {
-        // ★ 局部变量承接 + 守卫（计划 §5.3 变体 B）。
-        //   ⚠️ 本方法与 Render / Resize 是**并列**的方法体，字段状态不跨方法传递，
-        //     前两处入口的守卫覆盖不到这里，必须单独同样处理。
-        var swapChain = _swapChain;
-        if (swapChain is null)
-        {
-            throw new InvalidOperationException("The GPU scene renderer is not ready to record present timing.");
-        }
-
         long presentedTimestamp = Stopwatch.GetTimestamp();
         if (_lastPresentTimestamp != 0)
         {
@@ -1046,9 +1221,7 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
             Stopwatch.Frequency);
         _lastPresentTimestamp = presentedTimestamp;
 
-        Result statisticsResult = swapChain.GetFrameStatistics(
-            out FrameStatistics statistics);
-        if (statisticsResult.Failure)
+        if (!_surfaceTarget.TryGetFrameStatistics(out FrameStatistics statistics))
         {
             return;
         }
@@ -1120,22 +1293,13 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
             InvalidOperationException or
             COMException)
         {
-            foreach (GpuTimestampQuerySet querySet in _gpuTimestampQueries)
-            {
-                querySet.Dispose();
-            }
-
+            foreach (GpuTimestampQuerySet querySet in _gpuTimestampQueries) querySet.Dispose();
             _gpuTimestampQueries.Clear();
-            foreach (GpuResourceLease lease in _gpuTimestampLeases)
-            {
-                lease.Dispose();
-            }
-
+            foreach (GpuResourceLease lease in _gpuTimestampLeases) lease.Dispose();
             _gpuTimestampLeases.Clear();
             _lastGpuPassMilliseconds = null;
             _gpuTimestampStatus = "unavailable";
-            _gpuTimestampUnavailableReason =
-                $"{exception.GetType().Name}: {exception.Message}";
+            _gpuTimestampUnavailableReason = $"{exception.GetType().Name}: {exception.Message}";
             return;
         }
 
@@ -1146,15 +1310,10 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
     {
         foreach (GpuTimestampQuerySet querySet in _gpuTimestampQueries)
         {
-            if (querySet.InFlight)
-            {
-                continue;
-            }
-
+            if (querySet.InFlight) continue;
             querySet.InFlight = true;
             return querySet;
         }
-
         return null;
     }
 
@@ -1162,10 +1321,7 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
     {
         foreach (GpuTimestampQuerySet querySet in _gpuTimestampQueries)
         {
-            if (!querySet.InFlight)
-            {
-                continue;
-            }
+            if (!querySet.InFlight) continue;
 
             if (!_deviceService.Context.GetData(
                     querySet.Disjoint,
@@ -1184,20 +1340,10 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
             }
 
             querySet.InFlight = false;
-            if (disjoint.Disjoint ||
-                disjoint.Frequency == 0 ||
-                end < start)
-            {
-                continue;
-            }
+            if (disjoint.Disjoint || disjoint.Frequency == 0 || end < start) continue;
 
-            double milliseconds =
-                (end - start) * 1000.0 / disjoint.Frequency;
-            if (!double.IsFinite(milliseconds) ||
-                milliseconds is < 0 or > 5000)
-            {
-                continue;
-            }
+            double milliseconds = (end - start) * 1000.0 / disjoint.Frequency;
+            if (!double.IsFinite(milliseconds) || milliseconds is < 0 or > 5000) continue;
 
             _lastGpuPassMilliseconds = milliseconds;
             _gpuPassDurations.Add(milliseconds);
@@ -1207,58 +1353,38 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
 
     public void Dispose()
     {
-        if (_disposed)
-        {
-            return;
-        }
-
+        if (_disposed) return;
         _disposed = true;
+
         StopLiveCapture();
         ClearFixedBackground();
+        _deviceService.Context.ClearState();
+        _deviceService.Context.Flush();
         _foregroundPainter?.Dispose();
         _foregroundPainter = null;
+        ReleaseForegroundEmissiveTarget();
         _foregroundView?.Dispose();
         _foregroundView = null;
         _foregroundRenderTargetView?.Dispose();
         _foregroundRenderTargetView = null;
         _foregroundTexture?.Dispose();
         _foregroundTexture = null;
-        _sceneRenderTargetView?.Dispose();
-        _sceneRenderTargetView = null;
-        _sceneTexture?.Dispose();
-        _sceneTexture = null;
-        foreach (GpuTimestampQuerySet querySet in _gpuTimestampQueries)
-        {
-            querySet.Dispose();
-        }
 
+        foreach (GpuTimestampQuerySet querySet in _gpuTimestampQueries) querySet.Dispose();
         _gpuTimestampQueries.Clear();
-        foreach (GpuResourceLease lease in _gpuTimestampLeases)
-        {
-            lease.Dispose();
-        }
-
+        foreach (GpuResourceLease lease in _gpuTimestampLeases) lease.Dispose();
         _gpuTimestampLeases.Clear();
-        _rasterizer?.Dispose();
-        _sampler?.Dispose();
-        _constants?.Dispose();
-        _pixelShader?.Dispose();
-        _vertexShader?.Dispose();
+
+        _renderGraph?.Dispose();
         _emptyView?.Dispose();
         _emptyTexture?.Dispose();
-        _swapChain?.Dispose();
-        _factory?.Dispose();
-        _swapChainLease?.Dispose();
-        _shaderLease?.Dispose();
+        _surfaceTarget?.Dispose();
         _deviceService.Dispose();
     }
 
     private sealed class GpuTimestampQuerySet : IDisposable
     {
-        public GpuTimestampQuerySet(
-            ID3D11Query disjoint,
-            ID3D11Query start,
-            ID3D11Query end)
+        public GpuTimestampQuerySet(ID3D11Query disjoint, ID3D11Query start, ID3D11Query end)
         {
             Disjoint = disjoint;
             Start = start;
@@ -1266,11 +1392,8 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
         }
 
         public ID3D11Query Disjoint { get; }
-
         public ID3D11Query Start { get; }
-
         public ID3D11Query End { get; }
-
         public bool InFlight { get; set; }
 
         public void Dispose()

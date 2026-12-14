@@ -102,6 +102,16 @@ public sealed class HardwareClientAdapter : IHardwareClient
     /// </summary>
     private HardwareCatalog BuildCatalog()
     {
+        bool collectionFailed = string.Equals(
+            _collector.CurrentMissingReason,
+            SnapshotPublisher.CollectionFailedReason,
+            StringComparison.Ordinal);
+
+        if (!collectionFailed)
+        {
+            _collector.RefreshCatalogValues();
+        }
+
         HardwareCatalog? published = _collector.PublishedCatalog;
         if (published == null || published.Entries.Count == 0)
         {
@@ -109,10 +119,6 @@ public sealed class HardwareClientAdapter : IHardwareClient
         }
 
         HardwareSnapshot snapshot = ReadPublishedSnapshot();
-        bool collectionFailed = string.Equals(
-            _collector.CurrentMissingReason,
-            SnapshotPublisher.CollectionFailedReason,
-            StringComparison.Ordinal);
 
         Dictionary<string, float?> values = BuildSensorValueIndex(snapshot);
 
@@ -136,7 +142,7 @@ public sealed class HardwareClientAdapter : IHardwareClient
 
             entries[i] = values.TryGetValue(entry.StableId, out float? value)
                 ? entry with { Value = value }
-                : entry with { Value = null };
+                : entry;
         }
 
         return new HardwareCatalog(published.Version, entries);
@@ -272,6 +278,7 @@ public sealed class HardwareClientAdapter : IHardwareClient
             throw new ArgumentException("consumerId 不能为空", nameof(consumerId));
 
         _demands.Submit(consumerId, demand);
+        _collector.SetSensorWindowDemand(_demands.Aggregate.SensorWindow);
 
         // ★ 只有 "web" 桶驱动 SetWebDataDemand（保持既有 Web 需求语义）。
         if (string.Equals(consumerId, WebConsumerId, StringComparison.Ordinal))
@@ -290,9 +297,13 @@ public sealed class HardwareClientAdapter : IHardwareClient
         ThrowIfDisposed();
         bool removed = _demands.Release(consumerId);
 
-        if (removed && string.Equals(consumerId, WebConsumerId, StringComparison.Ordinal))
+        if (removed)
         {
-            _collector.SetWebDataDemand(false);
+            _collector.SetSensorWindowDemand(_demands.Aggregate.SensorWindow);
+            if (string.Equals(consumerId, WebConsumerId, StringComparison.Ordinal))
+            {
+                _collector.SetWebDataDemand(false);
+            }
         }
 
         return removed;

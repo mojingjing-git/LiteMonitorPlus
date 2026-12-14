@@ -122,8 +122,8 @@ namespace LiteMonitor
                 HandleGeneration: handleGeneration.Current,
                 HostGeneration: 0,
                 LastAppliedRequestVersion: 0,
-                ExpectedRoute: RenderingRoute.Legacy,
-                EffectiveRoute: RenderingRoute.Legacy,
+                ExpectedRoute: RenderingRoute.GpuUnavailable,
+                EffectiveRoute: RenderingRoute.GpuUnavailable,
                 Phase: RenderingTransitionPhase.Stable,
                 BindingState: PresentationBindingState.Unbound,
                 CleanupState: CapturePolicyCleanupState.None,
@@ -340,9 +340,8 @@ namespace LiteMonitor
                 return false;
             }
 
-            if (IsIdempotentLegacyRepeat(computed))
+            if (IsIdempotentUnavailableRepeat(computed))
             {
-                // U04：同一请求重复到达 ⇒ 不再次重建，返回相同稳定状态。
                 decision = computed;
                 return false;
             }
@@ -548,10 +547,10 @@ namespace LiteMonitor
             };
         }
 
-        /// <summary>【合同 §4 步 9 / U11】故障回退：有效路由落到 legacy，但**期望路由保留用户选择**。</summary>
-        internal void PublishLegacyFallback()
+        /// <summary>故障回退：有效路由落到 <see cref="RenderingRoute.GpuUnavailable"/>，期望路由保留用户选择。</summary>
+        internal void PublishUnavailableFallback()
         {
-            PublishStable(RenderingRoute.Legacy);
+            PublishStable(RenderingRoute.GpuUnavailable);
         }
 
         // ================================================================
@@ -746,17 +745,16 @@ namespace LiteMonitor
         private RenderingWindowSnapshot? _windowSnapshot;
 
         /// <summary>
-        /// U04 幂等判定：已处于稳定非 GPU 呈现（经典或占位）、上一次判定也是同一非 GPU 路由，
-        /// 且两次判定的路由结果**完全一致**。
+        /// 幂等判定：已处于稳定不可用占位、上一次判定也是同一不可用路由，且两次判定的路由结果完全一致。
         /// </summary>
-        private bool IsIdempotentLegacyRepeat(RenderingRouteDecision computed)
+        private bool IsIdempotentUnavailableRepeat(RenderingRouteDecision computed)
         {
             if (_state.Phase != RenderingTransitionPhase.Stable)
             {
                 return false;
             }
 
-            if (computed.GpuPresentationRequested || _state.EffectiveRoute != RenderingRoute.Legacy)
+            if (computed.GpuPresentationRequested || _state.EffectiveRoute != RenderingRoute.GpuUnavailable)
             {
                 return false;
             }

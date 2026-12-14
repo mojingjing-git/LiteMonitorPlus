@@ -123,7 +123,7 @@ public sealed class D3D11DeviceService : IDisposable
                     out lease,
                     out string? rejection))
             {
-                throw new InvalidOperationException(rejection);
+                throw new GpuResourceBudgetExceededException(rejection ?? "gpu_resource_count_budget_exceeded");
             }
 
             GpuDeviceInfo info = new(
@@ -141,6 +141,13 @@ public sealed class D3D11DeviceService : IDisposable
             errorCode = null;
             errorMessage = null;
             return true;
+        }
+        catch (GpuResourceBudgetExceededException exception)
+        {
+            service = null;
+            errorCode = exception.RejectionCode;
+            errorMessage = exception.Message;
+            return false;
         }
         catch (Exception exception) when (
             exception is SharpGenException or
@@ -177,7 +184,15 @@ public sealed class D3D11DeviceService : IDisposable
             throw new ArgumentOutOfRangeException(nameof(width));
         }
 
-        long bytes = checked((long)width * height * 4L);
+        long bytesPerPixel = format switch
+        {
+            Format.R16G16B16A16_Float or Format.R16G16B16A16_UNorm => 8L,
+            Format.R32G32B32A32_Float => 16L,
+            Format.R8_UNorm => 1L,
+            Format.R16_Float or Format.R8G8_UNorm => 2L,
+            _ => 4L
+        };
+        long bytes = checked((long)width * height * bytesPerPixel);
         GpuResourceLease lease = _ledger.Reserve(
             GpuResourceKind.Texture,
             bytes,

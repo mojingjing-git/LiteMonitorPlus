@@ -165,16 +165,15 @@ namespace LiteMonitor.src.SystemServices
         }
 
         /// <summary>
-        /// 自动工作集检查（保留旧行为：工作集超过 30MB 才裁剪，
-        /// 避免以反复清空工作集制造「低内存」假象）。
+        /// 自动工作集检查：工作集超过 512MB 时才裁剪，
+        /// 避免反复清空正常常驻工作集导致硬缺页抖动。
         /// </summary>
         private static void TrimWorkingSetIfNeeded()
         {
             try
             {
                 using var proc = Process.GetCurrentProcess();
-                // 阈值 30MB，确保极致轻量
-                if (proc.WorkingSet64 > 30 * 1024 * 1024)
+                if (proc.WorkingSet64 > 512L * 1024 * 1024)
                 {
                     EmptyWorkingSet(proc.Handle);
                 }

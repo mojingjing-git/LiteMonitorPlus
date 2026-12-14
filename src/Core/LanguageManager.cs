@@ -45,6 +45,7 @@ namespace LiteMonitor.src.Core
                 using var doc = JsonDocument.Parse(json);
                 _texts = Flatten(doc.RootElement);
                 CurrentLang = langCode;
+                MetricLabelResolver.InvalidateCache();
             }
             catch (Exception ex)
             {
@@ -58,15 +59,20 @@ namespace LiteMonitor.src.Core
             if (string.IsNullOrEmpty(key)) return;
             if (string.IsNullOrEmpty(value))
             {
-                if (_overrides.ContainsKey(key)) _overrides.Remove(key);
+                if (_overrides.Remove(key)) MetricLabelResolver.InvalidateCache();
             }
             else
             {
                 _overrides[key] = value;
+                MetricLabelResolver.InvalidateCache();
             }
         }
 
-        public static void ClearOverrides() => _overrides.Clear();
+        public static void ClearOverrides()
+        {
+            _overrides.Clear();
+            MetricLabelResolver.InvalidateCache();
+        }
 
         // [新增] 获取原始翻译值（这是基础逻辑）
         public static string GetOriginal(string key)

@@ -241,7 +241,7 @@ namespace LiteMonitor.src.UI.SettingsPage
                     entry.Id, entry.Version, entry.Sha256, entry.Name, entry.NameEn,
                     entry.Description, entry.DescriptionEn, entry.Author,
                     entry.Verified ? "1" : "0",
-                    entry.Route, entry.Material, entry.Status,
+                    entry.Route, entry.Material, entry.Family, entry.Status,
                     entry.PageUrl, entry.File, entry.DownloadUrl));
             }
             return Of(sb.ToString());

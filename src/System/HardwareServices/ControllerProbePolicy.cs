@@ -2,8 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using LiteMonitor.src.Core;
+using LiteMonitor.src.SystemServices;
 
-namespace LiteMonitor.src.SystemServices
+namespace LiteMonitor.SystemServices
 {
     /// <summary>
     /// 控制器探测模式（P-F08b —— #245 缓解层）。

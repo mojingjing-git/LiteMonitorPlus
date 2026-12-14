@@ -58,6 +58,9 @@ namespace LiteMonitor.src.Core
         private static bool _saveRunning;
         private static readonly TrendHistoryV2Store _v2Store = new TrendHistoryV2Store();
         private static bool _v2Initialized;
+        private static readonly Queue<HardwareHistoryPoint> _pendingV2Points = new Queue<HardwareHistoryPoint>();
+        private static readonly object _v2QueueLock = new object();
+        private static int _v2DrainQueued;
 
         public static HardwareHistoryData Data { get; private set; } = new HardwareHistoryData();
 
@@ -107,12 +110,11 @@ namespace LiteMonitor.src.Core
 
                 var data = new HardwareHistoryData();
                 foreach (var minute in read.Points.GroupBy(
-                    p => p.TimeUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm")))
+                    p => p.TimeUtc.ToLocalTime().Ticks / TimeSpan.TicksPerMinute))
                 {
                     var point = new HardwareHistoryPoint
                     {
-                        Time = DateTime.ParseExact(minute.Key, "yyyy-MM-dd HH:mm",
-                            System.Globalization.CultureInfo.InvariantCulture)
+                        Time = new DateTime(minute.Key * TimeSpan.TicksPerMinute, DateTimeKind.Unspecified)
                     };
                     foreach (TrendHistoryPointRecord record in minute)
                     {
@@ -240,6 +242,7 @@ namespace LiteMonitor.src.Core
             {
                 try
                 {
+                    DrainPendingV2PointsLocked();
                     // T03：v2 JSONL 是唯一写入路径；旧 HardwareHistory.json 只读导入，不再双写。
                     _v2Store.TrimToNow();
                 }
@@ -312,12 +315,60 @@ namespace LiteMonitor.src.Core
             if (point == null) return;
 
             Data.Points.Add(point);
-            AppendPointToV2(point);
+            EnqueuePointForV2(point);
             _currentBucket.Clear();
             TrimUnsafe(DateTime.Now);
         }
 
-        private static void AppendPointToV2(HardwareHistoryPoint point)
+        private static void EnqueuePointForV2(HardwareHistoryPoint point)
+        {
+            lock (_v2QueueLock)
+            {
+                _pendingV2Points.Enqueue(point);
+            }
+
+            ScheduleV2Drain();
+        }
+
+        private static void ScheduleV2Drain()
+        {
+            if (System.Threading.Interlocked.CompareExchange(ref _v2DrainQueued, 1, 0) != 0) return;
+
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    lock (_ioLock)
+                    {
+                        DrainPendingV2PointsLocked();
+                    }
+                }
+                finally
+                {
+                    System.Threading.Interlocked.Exchange(ref _v2DrainQueued, 0);
+                    bool hasMore;
+                    lock (_v2QueueLock) hasMore = _pendingV2Points.Count > 0;
+                    if (hasMore) ScheduleV2Drain();
+                }
+            });
+        }
+
+        private static void DrainPendingV2PointsLocked()
+        {
+            while (true)
+            {
+                HardwareHistoryPoint next;
+                lock (_v2QueueLock)
+                {
+                    if (_pendingV2Points.Count == 0) return;
+                    next = _pendingV2Points.Dequeue();
+                }
+
+                WritePointToV2Locked(next);
+            }
+        }
+
+        private static void WritePointToV2Locked(HardwareHistoryPoint point)
         {
             try
             {

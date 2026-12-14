@@ -92,6 +92,7 @@ namespace LiteMonitor.src.SystemServices
 
         // Web 有效数据需求 (由 Web 层在存在合法需求时调用 SetWebDataDemand 写入)。
         private volatile bool _webDataDemand = false;
+        private volatile bool _sensorWindowDemand = false;
 
         // 计时器相关
         private double _secondAccumulator = 0;
@@ -122,9 +123,9 @@ namespace LiteMonitor.src.SystemServices
         private volatile Dictionary<string, LibreHardwareMonitor.Hardware.ISensor> _catalogSensors
             = new Dictionary<string, LibreHardwareMonitor.Hardware.ISensor>(StringComparer.Ordinal);
 
-        // ★ E01-A：本轮采集读到的传感器样本（在采集锁内、同一代次里生成）。
+        // ★ E01-A：本轮采集是否成功完成硬件读取（在采集锁内、同一代次里更新）。
         //   由采集线程写、由同一采集线程的完成回调读（不需要跨线程同步）。
-        private List<LiteMonitor.Contracts.MetricSample>? _pendingSensorSamples;
+        private bool _collectOnceSucceeded;
         #endregion
 
         #region Public Properties
@@ -427,6 +428,11 @@ namespace LiteMonitor.src.SystemServices
             _webDataDemand = hasDemand;
         }
 
+        public void SetSensorWindowDemand(bool hasDemand)
+        {
+            _sensorWindowDemand = hasDemand;
+        }
+
         /// <summary>
         /// 把 FPS 需求探针接到 <see cref="FpsCounter"/> 上（生产路径：构造函数里调用）。
         ///
@@ -517,22 +523,20 @@ namespace LiteMonitor.src.SystemServices
 
             try
             {
-                List<LiteMonitor.Contracts.MetricSample>? sensorSamples = _pendingSensorSamples;
-                _pendingSensorSamples = null;
+                bool collectSucceeded = _collectOnceSucceeded;
+                _collectOnceSucceeded = false;
 
                 double durationMs = _samplingStatistics.LastCollectionDurationMs;
                 var duration = TimeSpan.FromMilliseconds(durationMs < 0 ? 0 : durationMs);
                 long catalogVersion = _catalogPublisher.Version;
 
-                if (success && sensorSamples != null)
+                if (success && collectSucceeded)
                 {
                     // ★ 指标样本在"采集落定"之后组装：取值层缓存刚被清空，本轮**只算一次**
                     //   （UI / 任务栏 / Web 随后命中同一份缓存，性能计数器的 NextValue 语义不变）。
                     var samples = BuildMetricSamples();
-                    samples.AddRange(sensorSamples);
 
-                    // ★ 样本年龄：进程内发布时样本在采集锁内、发布前一刻生成，
-                    //   发布时刻 - 样本时刻在毫秒级，按 0 记（见 BuildSensorSamples 的说明）。
+                    // ★ 样本年龄：进程内发布时样本在采集锁内、发布前一刻生成，按 0 记。
                     _snapshotPublisher.Publish(samples, catalogVersion, duration);
                 }
                 else
@@ -565,28 +569,6 @@ namespace LiteMonitor.src.SystemServices
         // ===============================================================
 
         /// <summary>
-        /// 组装本轮快照的**传感器样本**（**必须在采集锁内**调用：读的是同一代次的传感器值）。
-        ///
-        /// ★ Key = 传感器在目录中的 StableId，StableDeviceId 同值：
-        ///   供"目录的传感器值按 StableId 从已发布快照刷新"使用
-        ///   （结构不变时刷新值**不需要**再遍历 LHM 树）。
-        ///
-        /// ★ 样本年龄：进程内发布时样本在采集锁内、发布前一刻生成，
-        ///   发布时刻 - 样本时刻在毫秒级，按 0 记（契约允许进程内为 0）。
-        /// </summary>
-        private List<LiteMonitor.Contracts.MetricSample> BuildSensorSamples()
-        {
-            var samples = new List<LiteMonitor.Contracts.MetricSample>();
-            Dictionary<string, LibreHardwareMonitor.Hardware.ISensor> sensors = _catalogSensors;
-            foreach (KeyValuePair<string, LibreHardwareMonitor.Hardware.ISensor> kv in sensors)
-            {
-                float? raw = kv.Value?.Value;
-                samples.Add(SnapshotSampleFactory.Create(kv.Key, raw, kv.Key, sampleAgeMs: 0));
-            }
-            return samples;
-        }
-
-        /// <summary>
         /// 组装本轮快照的**指标样本**（外部指标 Key）。
         ///
         /// ★ 值取自取值层（与面板显示同一口径），稳定身份取自映射表背靠传感器所属的硬件
@@ -598,10 +580,12 @@ namespace LiteMonitor.src.SystemServices
         /// </summary>
         private List<LiteMonitor.Contracts.MetricSample> BuildMetricSamples()
         {
-            var samples = new List<LiteMonitor.Contracts.MetricSample>();
+            string[] snapshotKeys = EnsureSnapshotKeys();
+            var samples = new List<LiteMonitor.Contracts.MetricSample>(snapshotKeys.Length);
 
-            foreach (string key in EnsureSnapshotKeys())
+            for (int i = 0; i < snapshotKeys.Length; i++)
             {
+                string key = snapshotKeys[i];
                 float? value = _valueProvider.GetValue(key);
                 LibreHardwareMonitor.Hardware.ISensor? sensor = _sensorMap.GetSensor(key);
                 string? stableDeviceId = sensor?.Hardware.Identifier.ToString();
@@ -623,21 +607,10 @@ namespace LiteMonitor.src.SystemServices
             return samples;
         }
 
-        /// <summary>
-        /// 快照覆盖的指标 Key 集合 = 映射表 Key ∪ 用户配置的监控项 Key。
-        /// </summary>
-        private string[] EnsureSnapshotKeys()
+        private bool IsCpuVoltageNeeded()
         {
-            var keys = new List<string>();
-            var seen = new HashSet<string>(StringComparer.Ordinal);
+            if (_webDataDemand) return true;
 
-            foreach (string key in _sensorMap.GetSensorKeys())
-            {
-                if (string.IsNullOrEmpty(key)) continue;
-                if (seen.Add(key)) keys.Add(key);
-            }
-
-            // 设置页可能在并发重建监控项列表：取快照失败时退回"只用映射表 Key"。
             try
             {
                 var items = _cfg.MonitorItems;
@@ -645,15 +618,131 @@ namespace LiteMonitor.src.SystemServices
                 {
                     for (int i = 0; i < items.Count; i++)
                     {
-                        string? key = items[i]?.Key;
-                        if (string.IsNullOrEmpty(key)) continue;
-                        if (seen.Add(key)) keys.Add(key);
+                        var item = items[i];
+                        if (item != null
+                            && (item.VisibleInPanel || item.VisibleInTaskbar)
+                            && string.Equals(item.Key, "CPU.Voltage", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return true;
+                        }
+                    }
+                }
+
+                var rules = _cfg.AlertRules;
+                if (rules != null)
+                {
+                    for (int i = 0; i < rules.Count; i++)
+                    {
+                        var rule = rules[i];
+                        if (rule != null
+                            && rule.Enabled
+                            && string.Equals(rule.MetricKey, "CPU.Voltage", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[CpuVoltage] 需求判定失败: {ex.Message}");
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// 快照覆盖的指标 Key 集合 = 可见监控项 ∪ 启用告警规则 ∪ 已发现 GPU.Load ∪ 网速测试 ∪ Web 需求项 ∪ 监控 GPU 映射键。
+        /// </summary>
+        private string[] EnsureSnapshotKeys()
+        {
+            var keys = new List<string>(32);
+            var seen = new HashSet<string>(32, StringComparer.Ordinal);
+            static void AddKey(HashSet<string> s, List<string> list, string? k)
+            {
+                if (!string.IsNullOrEmpty(k) && s.Add(k)) list.Add(k);
+            }
+
+            bool webDemand = _webDataDemand;
+
+            // 设置页可能在并发重建监控项列表：读失败时继续保留基础必需键。
+            try
+            {
+                var items = _cfg.MonitorItems;
+                if (items != null)
+                {
+                    for (int i = 0; i < items.Count; i++)
+                    {
+                        var item = items[i];
+                        string? key = item?.Key;
+                        if (item == null || string.IsNullOrEmpty(key)) continue;
+
+                        if (item.VisibleInPanel || item.VisibleInTaskbar)
+                        {
+                            AddKey(seen, keys, key);
+                        }
+                        else if (webDemand && !key.StartsWith("DASH.", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (string.Equals(key, "FPS", StringComparison.OrdinalIgnoreCase))
+                            {
+                                if (WebFpsDemand.IsFpsDemand(_cfg, true))
+                                {
+                                    AddKey(seen, keys, key);
+                                }
+                            }
+                            else
+                            {
+                                AddKey(seen, keys, key);
+                            }
+                        }
+                    }
+                }
+
+                var rules = _cfg.AlertRules;
+                if (rules != null)
+                {
+                    for (int i = 0; i < rules.Count; i++)
+                    {
+                        var rule = rules[i];
+                        if (rule != null && rule.Enabled)
+                        {
+                            AddKey(seen, keys, rule.MetricKey);
+                        }
                     }
                 }
             }
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine($"[Snapshot] 监控项 Key 读取失败: {ex.Message}");
+            }
+
+            AddKey(seen, keys, "NET.Up");
+            AddKey(seen, keys, "NET.Down");
+
+            int gpuCount = Math.Min(GpuKey.MaxGpuCount, Math.Max(_sensorMap.CachedGpus.Count, HardwareScanner.CachedGpuCount));
+            for (int i = 0; i < gpuCount; i++)
+            {
+                AddKey(seen, keys, GpuKey.Build(i, "Load"));
+            }
+
+            int monitoredGpus = Math.Max(0, _cfg.MonitoredGpuCount);
+            if (monitoredGpus > 0)
+            {
+                foreach (string key in _sensorMap.GetSensorKeys())
+                {
+                    if (string.IsNullOrEmpty(key)) continue;
+                    if (!key.StartsWith(GpuKey.Prefix, StringComparison.OrdinalIgnoreCase)) continue;
+
+                    if (GpuKey.TryParse(key, out int gpuIndex, out _))
+                    {
+                        if (gpuIndex < monitoredGpus) AddKey(seen, keys, key);
+                    }
+                    else
+                    {
+                        AddKey(seen, keys, key);
+                    }
+                }
             }
 
             return keys.ToArray();
@@ -686,7 +775,7 @@ namespace LiteMonitor.src.SystemServices
         /// 刷新**已发布目录**里的传感器当前值 / 峰值（结构不变 ⇒ 版本不变）。
         /// <para>★ 值来自传感器登记表（缓存的 ISensor 引用）：不遍历 LHM 树。</para>
         /// </summary>
-        private void RefreshCatalogValues()
+        public void RefreshCatalogValues()
         {
             LiteMonitor.Contracts.HardwareCatalog current = _catalogPublisher.Current;
             if (current.Entries.Count == 0) return;
@@ -708,7 +797,7 @@ namespace LiteMonitor.src.SystemServices
                 }
             }
 
-            _catalogPublisher.PublishSameVersion(current.Version, entries);
+            _catalogPublisher.PublishSameVersionOwned(current.Version, entries);
         }
 
         /// <summary>目录条目遍历（与目录 StableId 口径一致：设备用硬件标识、传感器用传感器标识）。</summary>
@@ -763,8 +852,8 @@ namespace LiteMonitor.src.SystemServices
             if (_disposed) return;
             if (!_isReady) return;   // 尚未就绪：不发生真实采集
 
-            // ★ E01-A：本轮样本重新组装（失败时保持 null ⇒ 发布失败批次，不保活上一批的值）。
-            _pendingSensorSamples = null;
+            // ★ E01-A：本轮硬件读取成功完成标记（在锁内写 true，失败或未完成则保持 false ⇒ 发布失败批次）。
+            _collectOnceSucceeded = false;
 
             // [Fix #290] 标记是否需要触发重载（因硬件变更或故障）
             bool needsReload = false;
@@ -864,19 +953,24 @@ namespace LiteMonitor.src.SystemServices
                         }
                     }
 
-                    // ★ [#166] CPU 电压候选：每代次**只准备一次**，且必须在所有 hw.Update() 之后读
-                    //   （否则读到的还是上一代的旧值）。候选 → 解析 → 发布都在这里完成，
-                    //   UI / Web 只读已发布的结果，绝不旁路采集。
-                    PublishCpuVoltageResolution();
+                    // ★ [#166] CPU 电压候选：仅在开启 CPU.Voltage 监控/告警或存在 Web 需求时解析发布。
+                    if (IsCpuVoltageNeeded())
+                    {
+                        PublishCpuVoltageResolution();
+                    }
+                    else if (CpuVoltageSourcePublisher.Current != null)
+                    {
+                        CpuVoltageSourcePublisher.Clear();
+                    }
 
-                    // ★★★★★ E01-A：在**同一把锁、同一采集代次**里读出传感器值。
-                    //   传感器读数在 hw.Update() 之后读（不会拿到更新前的旧值），
-                    //   且不触碰性能计数器（NextValue 语义保持"每轮一次"）。
-                    _pendingSensorSamples = BuildSensorSamples();
+                    // ★ E01-B：仅在传感器浏览器窗口处于打开状态时按秒刷新全量目录当前值，
+                    //   平时打开浏览窗/请求 /api/catalog 时按需即时刷新。
+                    if (_sensorWindowDemand)
+                    {
+                        RefreshCatalogValues();
+                    }
 
-                    // ★ E01-B：刷新已发布目录里的传感器当前值 / 峰值（结构不变 ⇒ 版本不变）。
-                    //   值来自传感器登记表（缓存的 ISensor 引用），**不**遍历 LHM 树。
-                    RefreshCatalogValues();
+                    _collectOnceSucceeded = true;
                 }
 
                 // ★ [#610] IP 流量排除后端：按需创建 / 应用配置 / 推进窗口。
@@ -1467,7 +1561,7 @@ namespace LiteMonitor.src.SystemServices
             // ★ [#166] 选中的 CPU 电压来源落在主板/SuperIO 上时，把它纳入**既有的**主板慢扫描需求
             //   （3 秒节奏，与 CpuVoltageResolver.MotherboardSlowScanIntervalMs 一致）。
             //   ★ 不新增第二个定时器，也不新增控制器。
-            bool cpuVoltageNeedsMobo = CpuVoltageNeedsMotherboardScan(
+            bool cpuVoltageNeedsMobo = IsCpuVoltageNeeded() && CpuVoltageNeedsMotherboardScan(
                 _sensorMap.CpuVoltageCandidates, _cfg.PreferredCpuVoltageSensor);
 
             return HardwareUpdateRequirements.Compute(_cfg, _webDataDemand, useCounter, cpuVoltageNeedsMobo);
@@ -1885,318 +1979,5 @@ namespace LiteMonitor.src.SystemServices
             public void VisitParameter(IParameter parameter) { }
         }
         #endregion
-    }
-
-    // =====================================================================
-    // 采集层的可测试策略类型
-    //
-    // 之所以把它们从 HardwareMonitor 里抽出来（而不是留在私有方法里）：
-    //   HardwareMonitor 的构造函数会启动异步初始化并打开 LHM 硬件树，
-    //   **无法在普通单元测试里构造**。把这些纯策略抽成独立类型后，
-    //   就能用假时钟 + 假硬件在**不启动 LHM / 驱动 / 真实 PresentMon / 外网**的前提下
-    //   锁定计划 §4.3 / §4.4 / §6.1 的硬性不变量。
-    // =====================================================================
-
-    /// <summary>
-    /// 采集层的**单调截止时间**调度（计划 §4.3）。
-    ///
-    /// 解决的问题：旧实现用「整数秒计数器取模」判断到期
-    /// （<c>_secondsCounter % 3 == 0</c> / <c>% 10 == 0</c>），
-    /// 同一个到期秒里被调用 N 次就会消费 N 次，而且依赖墙上时间。
-    ///
-    /// 语义：
-    ///  - 同一到期时间**最多消费一次**；
-    ///  - 跳过若干周期后**最多执行一次**，然后安排下一次（不补跑一串）；
-    ///  - 两次执行之间**至少**间隔各自的周期（见下方"为什么不用固定网格"）；
-    ///  - 状态由**实例**持有，墙上时间回拨不影响判断；
-    ///  - 时钟可注入 → 单元测试用假时钟，不做真 Sleep。
-    ///  - **线程安全**：<see cref="TryConsumeSlowScan"/> / <see cref="TryConsumeDiskBackgroundScan"/>
-    ///    的"比较 + 推进"在同一个临界区内完成，即使多个线程同时调用，
-    ///    同一个到期时间也只会有一次返回 true（"同一到期时间最多消费一次"的承诺在并发下同样成立）。
-    /// </summary>
-    public sealed class HardwareSamplingSchedule
-    {
-        /// <summary>主板 / SuperIO / 非目标网卡的最快更新间隔：不快于每 3 秒一次。</summary>
-        public static readonly TimeSpan SlowScanInterval = TimeSpan.FromSeconds(3);
-
-        /// <summary>磁盘后台扫描的最快间隔：不快于每 10 秒一次。</summary>
-        public static readonly TimeSpan DiskBackgroundScanInterval = TimeSpan.FromSeconds(10);
-
-        private readonly MinGapTrigger _slowScan;
-        private readonly MinGapTrigger _diskBackgroundScan;
-
-        /// <param name="timeProvider">可注入的单调时钟，默认 <see cref="TimeProvider.System"/>。</param>
-        public HardwareSamplingSchedule(TimeProvider? timeProvider = null)
-        {
-            var time = timeProvider ?? TimeProvider.System;
-
-            // 首次延迟 = 0：第一次采集就是一次慢扫描 / 后台扫描
-            //（与旧实现 "_secondsCounter == 0 时命中" 的行为一致）；之后按各自周期推进。
-            _slowScan = new MinGapTrigger(time, SlowScanInterval);
-            _diskBackgroundScan = new MinGapTrigger(time, DiskBackgroundScanInterval);
-        }
-
-        /// <summary>
-        /// 本轮是否应执行慢扫描（主板 / SuperIO / 非目标网卡）。
-        /// 同一到期时间只会被消费一次。
-        /// </summary>
-        public bool TryConsumeSlowScan() => _slowScan.TryConsume();
-
-        /// <summary>
-        /// 本轮是否应执行磁盘后台扫描。同一到期时间只会被消费一次。
-        /// </summary>
-        public bool TryConsumeDiskBackgroundScan() => _diskBackgroundScan.TryConsume();
-
-        /// <summary>
-        /// 最小间隔触发器（单调时钟）。
-        ///
-        /// ★ 为什么不用 <see cref="MonotonicPeriodicTrigger"/> 的固定网格推进：
-        ///   固定网格把下一次到期点锚在"原截止时间 + k*周期"上，
-        ///   当一次消费**迟到**时（例如采集周期 1 秒、慢扫描周期 3 秒，两条网格相位不同），
-        ///   两次实际执行之间的间隔最短只有 <c>周期 - 采集周期</c>（3 - 1 = 2 秒），
-        ///   违反计划 §4.3 表格里"主板/SuperIO 不快于每 3 秒一次"的硬性约定。
-        ///   本类改用"now + 周期"锚定，保证两次执行之间**至少**间隔一个周期。
-        ///
-        /// 其余语义与 <see cref="MonotonicPeriodicTrigger"/> 一致：
-        /// 同一到期时间只消费一次、跳过若干周期后最多执行一次、墙上时间回拨不影响判断。
-        ///
-        /// ★ 线程安全：<see cref="TryConsume"/> 的"比较 + 推进"在同一个临界区内完成
-        ///   （与 <see cref="MonotonicPeriodicTrigger"/> 同一写法），
-        ///   即使多个线程同时调用，同一个到期时间也只会有一次返回 true。
-        /// </summary>
-        private sealed class MinGapTrigger
-        {
-            private readonly TimeProvider _time;
-            private readonly long _periodTicks;
-            private readonly object _gate = new object();
-            private long _nextDue;
-            private bool _armed;
-
-            public MinGapTrigger(TimeProvider time, TimeSpan period)
-            {
-                _time = time;
-                long frequency = time.TimestampFrequency > 0 ? time.TimestampFrequency : TimeSpan.TicksPerSecond;
-                _periodTicks = (long)Math.Round(frequency * period.TotalSeconds);
-                if (_periodTicks <= 0) _periodTicks = 1;
-            }
-
-            /// <summary>
-            /// 到期则消费一次并返回 true；**同一到期时间只会被消费一次**。
-            /// 未到期返回 false（不执行任何动作）。
-            /// ★ 比较与推进在同一个临界区内完成：即使多个线程同时调用，
-            ///   同一个到期时间也只会有一次返回 true。
-            /// </summary>
-            public bool TryConsume()
-            {
-                long now = _time.GetTimestamp();
-
-                lock (_gate)
-                {
-                    if (_armed && now < _nextDue) return false;
-
-                    // 下一次到期 = 现在 + 周期（保证两次执行之间至少间隔一个周期）
-                    _nextDue = now > long.MaxValue - _periodTicks ? long.MaxValue : now + _periodTicks;
-                    _armed = true;
-                    return true;
-                }
-            }
-        }
-    }
-
-    /// <summary>
-    /// 一轮采集的更新需求（计划 §4.1 / §4.4）。
-    ///
-    /// ★ 关键语义：<see cref="ForceAll"/> 反映的是**有效的 Web 数据需求**，
-    ///   而不是"Web 服务开关"。旧行为是「WebServerEnabled 一开就全量采集」，
-    ///   无人访问网页时也在白采 —— 这正是本轮要修的根因。
-    /// </summary>
-    public readonly struct HardwareUpdateRequirements
-    {
-        public HardwareUpdateRequirements(
-            bool forceAll,
-            bool needCpu,
-            bool needGpu,
-            bool needMem,
-            bool needNet,
-            bool needDisk,
-            bool needBat,
-            bool needMobo)
-        {
-            ForceAll = forceAll;
-            NeedCpu = needCpu;
-            NeedGpu = needGpu;
-            NeedMem = needMem;
-            NeedNet = needNet;
-            NeedDisk = needDisk;
-            NeedBat = needBat;
-            NeedMobo = needMobo;
-        }
-
-        /// <summary>是否有合法的 Web 数据需求（此时按全量普通指标需求更新）。</summary>
-        public bool ForceAll { get; }
-        /// <summary>是否需要更新 CPU。</summary>
-        public bool NeedCpu { get; }
-        /// <summary>是否需要更新显卡（**具体哪几张卡仍由显卡选择规则决定**）。</summary>
-        public bool NeedGpu { get; }
-        /// <summary>是否需要更新内存。</summary>
-        public bool NeedMem { get; }
-        /// <summary>是否需要更新网卡。</summary>
-        public bool NeedNet { get; }
-        /// <summary>是否需要更新磁盘。</summary>
-        public bool NeedDisk { get; }
-        /// <summary>是否需要更新电池。</summary>
-        public bool NeedBat { get; }
-        /// <summary>是否需要更新主板 / SuperIO（仍强制跟随慢扫描周期）。</summary>
-        public bool NeedMobo { get; }
-
-        /// <summary>
-        /// 计算一轮采集的更新需求。
-        /// </summary>
-        /// <param name="cfg">当前设置（本地需求来源：面板/任务栏启用的监控项）。</param>
-        /// <param name="hasWebDataDemand">
-        /// 是否有**合法**的 Web 数据需求（已鉴权连接 或 未过期的已鉴权快照租期）。
-        /// 传 false 时**不会**扩大采集范围，但**也不会**清空本地需求。
-        /// </param>
-        /// <param name="usePerformanceCounters">
-        /// 是否正在使用 Windows 性能计数器（内存/磁盘速度可以不走 LHM 轮询）。
-        /// </param>
-        public static HardwareUpdateRequirements Compute(
-            Settings cfg,
-            bool hasWebDataDemand,
-            bool usePerformanceCounters,
-            bool cpuVoltageNeedsMotherboard = false)
-        {
-            if (cfg == null) throw new ArgumentNullException(nameof(cfg));
-
-            // ★ 全量判断 = 有效的 Web 数据需求（不是 WebServerEnabled 开关）
-            bool forceAll = hasWebDataDemand;
-
-            // CPU: 总是需要 (因为 LHM 要读温度)
-            bool needCpu = forceAll || cfg.IsAnyEnabled("CPU");
-
-            // 显卡: 总是需要（**具体哪几张卡**由 ShouldUpdateGpuHardware 决定，
-            //        全量需求不允许绕过显卡选择）
-            bool needGpu = forceAll || cfg.IsAnyEnabled("GPU");
-
-            // 内存: 如果走了计数器，就不需要 LHM 轮询了
-            // ★ [Fix #137] 这里必须用 IsAnyPhysicalMemoryEnabled() 而不是 IsAnyEnabled("MEM")：
-            //   "MEM.Commit.Load"（提交内存）也是 "MEM" 前缀，前缀匹配会把它算进来，
-            //   于是"只开提交内存"也会把 LHM 内存传感器拉起来（多余的轮询），
-            //   甚至把提交内存的可用性绑死在 LHM 内存上。
-            //   提交内存走独立的 GetPerformanceInfo 通路，与物理内存的采集需求彻底解耦。
-            bool needMem = forceAll || (cfg.IsAnyPhysicalMemoryEnabled() && !usePerformanceCounters);
-
-            // 网络
-            bool needNet = forceAll || cfg.IsAnyEnabled("NET") || cfg.IsAnyEnabled("DATA");
-
-            // 电池: 只有在开启时才更新
-            bool needBat = forceAll || cfg.IsAnyEnabled("BAT");
-
-            // 磁盘: 智能判断
-            // 只有当 (没开计数器 OR 指定了特定盘 OR 需要看温度) 时，才需要 LHM 介入
-            bool needDiskTemp = cfg.IsAnyEnabled("DISK.Temp");
-            bool hasSpecificDisk = !string.IsNullOrEmpty(cfg.PreferredDisk);
-            bool needDiskSpeed = cfg.IsAnyEnabled("DISK") && (!usePerformanceCounters || hasSpecificDisk);
-            bool needDisk = forceAll || needDiskSpeed || needDiskTemp;
-
-            // 主板
-            // ★ [#166] 选中的 CPU 电压来源来自主板/SuperIO 时，主板也必须被扫描 ——
-            //   否则这个电压会长期停在旧值上（它只能随 3 秒一次的主板慢扫描刷新）。
-            bool needMobo = forceAll ||
-                cfg.IsAnyEnabled("MOBO") ||
-                cfg.IsAnyEnabled("CPU.Fan") ||
-                cfg.IsAnyEnabled("CPU.Pump") ||
-                cfg.IsAnyEnabled("CASE.Fan") ||
-                cpuVoltageNeedsMotherboard;
-
-            return new HardwareUpdateRequirements(
-                forceAll, needCpu, needGpu, needMem, needNet, needDisk, needBat, needMobo);
-        }
-    }
-
-    /// <summary>
-    /// 显卡更新选择规则（计划 §4.4）。
-    ///
-    /// ★ 全量普通指标需求（Web）**不得**绕过这个规则：
-    ///   更新"未纳入监控集合、也不在网页快照里"的物理卡没有收益。
-    ///   <c>MonitoredGpuCount=1</c> 的 Web 不应隐式更新两张物理卡；配置两卡时两卡都必须更新。
-    ///   首选卡与编号规则保持不变。
-    /// </summary>
-    public static class GpuUpdateSelection
-    {
-        /// <summary>
-        /// 判断某个显卡这一轮是否需要更新。
-        /// </summary>
-        /// <param name="hw">待判断的显卡。</param>
-        /// <param name="preferredGpu">当前首选卡（可为空）。</param>
-        /// <param name="monitoredGpus">当前被监控的显卡集合（对应 MonitoredGpuCount）。</param>
-        public static bool ShouldUpdate(IHardware hw, IHardware? preferredGpu, IReadOnlyList<IHardware>? monitoredGpus)
-        {
-            if (hw == null) return false;
-
-            // ★ 映射还没建好时（首选卡与监控集合都为空）: 保持旧行为, 更新所有显卡。
-            //   否则热插拔触发 SensorMap.Clear() 之后到下一次 Rebuild 之间, 显卡会完全不刷新。
-            bool noMapping = preferredGpu == null && (monitoredGpus == null || monitoredGpus.Count == 0);
-            if (noMapping) return true;
-
-            if (preferredGpu != null && ReferenceEquals(hw, preferredGpu)) return true;
-
-            if (monitoredGpus != null)
-            {
-                foreach (var g in monitoredGpus)
-                {
-                    if (ReferenceEquals(g, hw)) return true;
-                }
-            }
-
-            return false;
-        }
-    }
-
-    /// <summary>
-    /// 采集层的设备 Update 计数入口。
-    ///
-    /// ★ 计数**归属**（防止同一个 Key 被记两遍）：
-    ///   - CPU / 显卡 / 内存 / 电池 / 主板 → 由采集层（本类）计数；
-    ///   - 网卡（Network）/ 磁盘（Storage） → 由 NetworkManager / DiskManager 计数
-    ///     （它们只在**真的执行了 hw.Update()** 时计数，Key 格式 "类型:名称"）。
-    ///
-    /// 本类会**直接忽略** Network / Storage 两类，防止重复计数。
-    /// </summary>
-    public sealed class HardwareDeviceUpdateCounter
-    {
-        /// <summary>网卡分类名（由 NetworkManager 计数）。</summary>
-        public const string NetworkCategory = "Network";
-        /// <summary>磁盘分类名（由 DiskManager 计数）。</summary>
-        public const string StorageCategory = "Storage";
-
-        private readonly HardwareSamplingStatistics? _statistics;
-
-        /// <param name="statistics">共享的统计计数器实例（null 时不计数）。</param>
-        public HardwareDeviceUpdateCounter(HardwareSamplingStatistics? statistics)
-        {
-            _statistics = statistics;
-        }
-
-        /// <summary>
-        /// 该分类是否由**采集层**自己计数。
-        /// 网卡与磁盘返回 false（它们由子管理器精确计数）。
-        /// </summary>
-        public static bool IsCollectLayerOwned(string category)
-        {
-            if (string.IsNullOrEmpty(category)) return false;
-            return !string.Equals(category, NetworkCategory, StringComparison.Ordinal)
-                && !string.Equals(category, StorageCategory, StringComparison.Ordinal);
-        }
-
-        /// <summary>
-        /// 记录一次设备更新。网卡 / 磁盘会被忽略（避免与子管理器重复计数）。
-        /// </summary>
-        public void Record(string deviceKey, string category)
-        {
-            if (_statistics == null) return;
-            if (!IsCollectLayerOwned(category)) return;
-            _statistics.RecordDeviceUpdate(deviceKey, category);
-        }
     }
 }

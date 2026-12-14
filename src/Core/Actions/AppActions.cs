@@ -250,8 +250,9 @@ namespace LiteMonitor.src.Core.Actions
             if (!cfg.AutoHide) form.DisableAutoHide();
 
             // 透明度
-            if (Math.Abs(form.Opacity - cfg.Opacity) > 0.01)
-                form.Opacity = Math.Clamp(cfg.Opacity, 0.1, 1.0);
+            double targetOpacity = Math.Clamp(cfg.Opacity, 0.1, 1.0);
+            if (Math.Abs(form.WindowOpacity - targetOpacity) > 0.01)
+                form.SetWindowOpacity(targetOpacity);
 
             // 5. 刷新菜单 (确保透明度、置顶等勾选状态同步更新)
             form.RebuildMenus();

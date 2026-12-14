@@ -94,14 +94,21 @@ namespace LiteMonitor.Tests
 
         // ─────────────────────────── 测试夹具 ───────────────────────────
 
-        private const string ClassicThemeName = "经典蓝";
+        private const string SampleThemeName = "液态蓝";
 
-        /// <summary>★ E-2（G2）：场景 4 必须用**真实 GPU 主题**（否则测不到 GPU 路线）。</summary>
+        /// <summary>场景 4 使用两份真实内置 GPU 主题往返切换，验证纯 GPU 路线下的资源稳定性。</summary>
         private const string GpuThemeName = "CyberPunk_GPU";
+        private const string AltGpuThemeName = "LiquidGlass_GPU";
 
-        private const string ClassicJson = @"{
-  ""version"": 3,
-  ""name"": ""经典蓝"",
+        private const string SampleGpuJson = @"{
+  ""version"": 5,
+  ""name"": ""液态蓝"",
+  ""rendering"": {
+    ""version"": 1,
+    ""backend"": ""gpu"",
+    ""material"": ""liquid_glass"",
+    ""parameters"": { ""liveBackground"": false, ""cornerRadius"": 24 }
+  },
   ""layout"": { ""rowHeight"": 40, ""padding"": 12 },
   ""font"": { ""family"": ""Microsoft YaHei UI"", ""value"": 14.0 },
   ""color"": { ""background"": ""#3C3C3C"", ""textTitle"": ""#FFFFFF"" },
@@ -118,10 +125,10 @@ namespace LiteMonitor.Tests
             ThemeDocumentStore.SetThemeDirForTests(_dir);
             ThemeDocumentStore.SetRecoveryDirForTests(Path.Combine(_dir, "recovery"));
 
-            // 预置一个经典主题（工作室资料库会列出它）
+            // 预置一个 GPU 主题（工作室资料库会列出它）
             File.WriteAllText(
-                Path.Combine(_dir, ClassicThemeName + ".json"),
-                ClassicJson,
+                Path.Combine(_dir, SampleThemeName + ".json"),
+                SampleGpuJson,
                 new UTF8Encoding(false));
 
             // 采样用的进程句柄只取一次并常驻：避免每次采样开关句柄造成噪声
@@ -193,8 +200,8 @@ namespace LiteMonitor.Tests
                         form.Show();
                         Application.DoEvents();
 
-                        // 打开预置的经典主题（走完整打开流程：会话 + 检查器 + 同源预览）
-                        form.OpenThemeForTesting(ClassicThemeName);
+                        // 打开预置主题（走完整打开流程：会话 + 检查器 + 同源预览）
+                        form.OpenThemeForTesting(SampleThemeName);
                         form.RefreshPreviewForTesting();
                         Application.DoEvents();
 
@@ -268,7 +275,7 @@ namespace LiteMonitor.Tests
         /// </summary>
         private static ThemeDocumentSession RunEdits(int count, Action<int>? checkpoint)
         {
-            ThemeDocumentSession session = ThemeDocumentSession.Open(ClassicThemeName);
+            ThemeDocumentSession session = ThemeDocumentSession.Open(SampleThemeName);
             ThemePropertyDescriptor background = Find("color.background");
             ThemePropertyDescriptor rowHeight = Find("layout.rowHeight");
 
@@ -347,26 +354,18 @@ namespace LiteMonitor.Tests
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void OpenAndDiscard()
         {
-            ThemeDocumentSession session = ThemeDocumentSession.Open(ClassicThemeName);
+            ThemeDocumentSession session = ThemeDocumentSession.Open(SampleThemeName);
             Assert.NotNull(session.Draft);
         }
 
-        // ─────────────────────────── 场景 4 (N09 G6 真实目标切换升级) ───────────────────────────
+        // ─────────────────────────── 场景 4 (GPU 真实主题切换 200 次) ───────────────────────────
 
         /// <summary>
-        /// 场景 4（G6 升级版 · ★ E-2/G2 整改）：真实编辑目标切换 200 次（主效果 ↔ 兼容外观）。
-        /// 验证双路线频繁切换时，D3D 会话与 GDI 回退派生之间资源平稳，无句柄或 GDI 泄漏。
-        /// <para>
-        /// ★ E-2 整改（旧实现的问题）：本场景旧版用**经典主题**（<c>经典蓝</c>，无 rendering 块），
-        /// 于是目标切换根本没走 GPU 路线 —— 测的是"没有 GPU 的资源稳定性"，与场景名不符；
-        /// 且旧版只断言净增上限，"1:1 线性累积"与"稳定平台"无法区分。
-        /// 现在：① 改用**真实 GPU 主题**（<c>resources/themes/*_GPU.json</c>，Phase 0 已入库）；
-        /// ② 通过**真实目标下拉**触发（不是测试钩子）；③ 增加**斜率断言**（首段 vs 末段），
-        /// 使"稳定平台"与"持续线性累积"可区分。
-        /// </para>
+        /// 场景 4：真实 GPU 主题之间切换 200 次（CyberPunk_GPU ↔ LiquidGlass_GPU）。
+        /// 验证 D3D11/D2D 会话复用、材质切换与检查器重绑期间无句柄、GDI 或 USER 对象泄漏。
         /// </summary>
         [Fact]
-        public void 场景4_真实GPU主题真实目标切换200次_主效果与兼容外观交替_资源增量不累积()
+        public void 场景4_真实GPU主题切换200次_材质交替_资源增量不累积()
         {
             if (Environment.GetEnvironmentVariable(C03ChildEnv) == "1")
             {
@@ -399,12 +398,31 @@ namespace LiteMonitor.Tests
         {
             string themesDir = ResolveGpuThemesDirectory();
             ThemeDocumentStore.SetThemeDirForTests(themesDir);
-            Settings settings = Settings.Load();
-            bool originalGpuEffects = settings.GpuThemeEffectsEnabled;
-            settings.GpuThemeEffectsEnabled = true;
             try
             {
-                ScenarioMeasurement measurement = Measure("S4-gpu-target-switch-200", 200, checkpoint =>
+                // 参照场景 1–3：先执行一次冷启动预热，把子进程首次初始化 D3D11 / Direct2D / DirectWrite 与
+                // 工作室控件的一次性成本与稳态 200 次切换增量分离，不放宽任何稳态上限或斜率断言。
+                RunSta(() =>
+                {
+                    try { Application.EnableVisualStyles(); } catch { }
+                    using var warmupForm = new ThemeStudioForm();
+                    warmupForm.Show();
+                    Application.DoEvents();
+                    warmupForm.OpenThemeForTesting(GpuThemeName);
+                    Application.DoEvents();
+                    ThemePreviewControl? warmupPreview = warmupForm.PreviewControlForTesting;
+                    for (int wait = 0; wait < 250 && warmupPreview is not null && !warmupPreview.IsGpuPreviewActive; wait++)
+                    {
+                        Thread.Sleep(20);
+                        Application.DoEvents();
+                    }
+                    warmupForm.OpenThemeForTesting(AltGpuThemeName);
+                    Application.DoEvents();
+                    warmupForm.Close();
+                    Application.DoEvents();
+                });
+
+                ScenarioMeasurement measurement = Measure("S4-gpu-theme-switch-200", 200, checkpoint =>
                 {
                     RunSta(() =>
                     {
@@ -413,7 +431,6 @@ namespace LiteMonitor.Tests
                         form.Show();
                         Application.DoEvents();
 
-                        // ★ E-2：真实 GPU 主题 —— 目标切换才会真的走 GPU 渲染往返。
                         form.OpenThemeForTesting(GpuThemeName);
                         Application.DoEvents();
 
@@ -426,30 +443,31 @@ namespace LiteMonitor.Tests
                         }
                         Assert.True(
                             preview.IsGpuPreviewActive,
-                            "场景4 必须先走真实 GPU：IsGpuPreviewActive=false，" +
-                            "error=" + (preview.GpuPreviewError ?? "<null>") +
-                            ", GpuThemeEffectsEnabled=" + settings.GpuThemeEffectsEnabled);
+                            "场景4 必须走真实 GPU：IsGpuPreviewActive=false，error=" +
+                            (preview.GpuPreviewError ?? "<null>"));
                         Assert.True(
                             preview.PresentedFrameCount > 0,
-                            "场景4 未观察到 GPU 呈现帧，不能把 GDI 回退资源数据当作 GPU 压力基线。");
+                            "场景4 未观察到 GPU 呈现帧。");
 
                         int devicesBefore = preview.DeviceCreationCount;
                         int framesBefore = preview.PresentedFrameCount;
 
                         for (int i = 1; i <= 200; i++)
                         {
-                            // ★ E-2：走**真实目标下拉**（SelectedIndexChanged → OnTargetChanged → ApplyEditTarget）。
-                            form.TargetComboForTesting.SelectedIndex = i % 2 == 0 ? 1 : 0;
+                            form.OpenThemeForTesting(i % 2 == 0 ? GpuThemeName : AltGpuThemeName);
                             Application.DoEvents();
 
                             if (i % 20 == 0 || i == 200)
                             {
-                                // ★ E-2：采样点必须**先归一化**（GC + 终结器）——
-                                //   D3D 设备的释放走终结器，不归一化就会把"待终结的句柄"记成"泄漏"，
-                                //   斜率恒为正。归一化后序列反映的是**真正被持有的**资源。
                                 Settle();
                                 checkpoint(i);
                             }
+                        }
+
+                        for (int wait = 0; wait < 50 && preview.PresentedFrameCount <= framesBefore; wait++)
+                        {
+                            Thread.Sleep(20);
+                            Application.DoEvents();
                         }
 
                         Assert.True(
@@ -463,13 +481,12 @@ namespace LiteMonitor.Tests
                     });
                 });
 
-                AssertScenario(measurement);
                 Report(measurement);
+                AssertScenario(measurement);
                 AssertScenarioSlope(measurement);
             }
             finally
             {
-                settings.GpuThemeEffectsEnabled = originalGpuEffects;
                 ThemeDocumentStore.SetThemeDirForTests(null);
             }
         }
@@ -874,7 +891,7 @@ namespace LiteMonitor.Tests
 
         private static ThemePropertyDescriptor Find(string path) =>
             System.Linq.Enumerable.Single(
-                ThemePropertyCatalog.ClassicProperties,
+                ThemePropertyCatalog.SharedBaseProperties,
                 p => p.JsonPath == path);
     }
 }

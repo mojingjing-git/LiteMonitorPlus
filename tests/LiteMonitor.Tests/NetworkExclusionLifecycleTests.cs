@@ -479,5 +479,37 @@ namespace LiteMonitor.Tests
             Assert.True(f.Service.TryGetFilteredRate("NET.Up", out double up));
             Assert.Equal(0.0, up, 6);
         }
+
+        [Fact]
+        public void SnapshotAndResetWindow_原子采样并开启下一代窗口()
+        {
+            var attributor = new FakeAttributor().Add(IpKey.Parse("192.168.31.71"), 6);
+            var filter = new NetworkTrafficFilter(attributor);
+            filter.BeginWindow(0, 0, 0, sessionGeneration: 1);
+
+            filter.Apply(Event("1.1.1.1", "192.168.31.71", 2048, NetworkTrafficDirection.Receive), sessionGeneration: 1);
+            FilteredNetworkSnapshot first = filter.SnapshotAndResetWindow(
+                nowTicks: TimeSpan.TicksPerSecond,
+                realSeconds: 1.0,
+                nextGeneration: 2);
+
+            Assert.True(first.IsValid);
+            Assert.Equal(1, first.SessionGeneration);
+            Assert.Equal(2048, first.FilteredReceiveBytes);
+            Assert.Equal(2048.0, first.FilteredReceiveBytesPerSecond, 6);
+
+            // 旧代次迟到事件必须被忽略，只有新代次事件计入下一窗口
+            filter.Apply(Event("1.1.1.1", "192.168.31.71", 9999, NetworkTrafficDirection.Receive), sessionGeneration: 1);
+            filter.Apply(Event("1.1.1.2", "192.168.31.71", 512, NetworkTrafficDirection.Send), sessionGeneration: 2);
+            FilteredNetworkSnapshot second = filter.SnapshotAndResetWindow(
+                nowTicks: 2 * TimeSpan.TicksPerSecond,
+                realSeconds: 1.0,
+                nextGeneration: 3);
+
+            Assert.True(second.IsValid);
+            Assert.Equal(2, second.SessionGeneration);
+            Assert.Equal(0, second.FilteredReceiveBytes);
+            Assert.Equal(512, second.FilteredSendBytes);
+        }
     }
 }

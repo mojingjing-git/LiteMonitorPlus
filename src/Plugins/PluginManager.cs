@@ -235,7 +235,11 @@ namespace LiteMonitor.src.Plugins
         private void CleanupPluginData(string instanceId)
         {
             if (string.IsNullOrEmpty(instanceId)) return;
-            if (_ownedDataKeys.Remove(instanceId, out var keys)) InfoService.Instance.RemoveDataByKeys(keys);
+            if (_ownedDataKeys.Remove(instanceId, out var keys))
+            {
+                InfoService.Instance.RemoveDataByKeys(keys);
+                LiteMonitor.Plugins.PluginVisualStateStore.Instance.RemoveByKeys(keys);
+            }
         }
 
         public void Reload(Settings cfg)
@@ -492,12 +496,11 @@ namespace LiteMonitor.src.Plugins
         {
             var settings = Settings.Load();
             if (settings?.MonitorItems == null) return false;
-            if (LiteWebServer.Instance != null && LiteWebServer.Instance.IsRunning) return true;
+            var web = LiteWebServer.Instance;
+            if (web != null && web.IsRunning && web.HasWebDataDemand) return true;
             lock (settings.MonitorItems)
             {
-                var keys = PluginKeyOwnership.MonitorKeys(settings, instanceId);
-                return settings.MonitorItems.Any(item => keys.Contains(item.Key) &&
-                    (item.VisibleInPanel || item.VisibleInTaskbar));
+                return PluginKeyOwnership.HasVisibleMonitorItem(settings, instanceId);
             }
         }
 

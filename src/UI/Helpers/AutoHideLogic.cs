@@ -67,65 +67,71 @@ namespace LiteMonitor.src.UI.Helpers
             bool inKeepVisible,
             int hideWidthPx,
             int thresholdPx,
-            int hoverBandPx)
+            int hoverBandPx,
+            int insetPx = 0)
         {
             if (inKeepVisible) return new(DecisionKind.None, DockEdge.None, default);
 
+            int inset = Math.Max(0, insetPx);
+            Rectangle vis = inset > 0
+                ? new Rectangle(
+                    formBounds.Left + inset,
+                    formBounds.Top + inset,
+                    Math.Max(1, formBounds.Width - inset * 2),
+                    Math.Max(1, formBounds.Height - inset * 2))
+                : formBounds;
+
             if (!parkedArea.HasValue)
             {
-                // ---- 泊出判定（旧语义逐字迁移）----
-                bool nearLeft = formBounds.Left <= screenArea.Left + thresholdPx;
-                bool nearRight = screenArea.Right - formBounds.Right <= thresholdPx;
-                bool nearTop = formBounds.Top <= screenArea.Top + thresholdPx;
+                bool nearLeft = vis.Left <= screenArea.Left + thresholdPx;
+                bool nearRight = screenArea.Right - vis.Right <= thresholdPx;
+                bool nearTop = vis.Top <= screenArea.Top + thresholdPx;
                 bool shouldHide = nearLeft || nearRight || nearTop;
                 if (!shouldHide || containsCursor) return new(DecisionKind.None, DockEdge.None, default);
 
-                // 优先级与旧实现一致：Right > Left > Top（Bottom 从未实现）。
                 if (nearRight)
                     return new(DecisionKind.Park, DockEdge.Right,
-                        new Point(screenArea.Right - hideWidthPx, formBounds.Y));
+                        new Point(screenArea.Right - hideWidthPx - inset, formBounds.Y));
                 if (nearLeft)
                     return new(DecisionKind.Park, DockEdge.Left,
-                        new Point(screenArea.Left - (formBounds.Width - hideWidthPx), formBounds.Y));
+                        new Point(screenArea.Left - (vis.Width - hideWidthPx) - inset, formBounds.Y));
                 return new(DecisionKind.Park, DockEdge.Top,
-                    new Point(formBounds.X, screenArea.Top - (formBounds.Height - hideWidthPx)));
+                    new Point(formBounds.X, screenArea.Top - (vis.Height - hideWidthPx) - inset));
             }
 
-            // ---- 弹出判定（R2：hoverBand 主导，范围约束防误弹）----
             var area = parkedArea.Value;
-            bool inSpanY = cursor.Y >= formBounds.Y && cursor.Y <= formBounds.Y + formBounds.Height;
-            bool inSpanX = cursor.X >= formBounds.X && cursor.X <= formBounds.X + formBounds.Width;
+            bool inSpanY = cursor.Y >= vis.Y && cursor.Y <= vis.Y + vis.Height;
+            bool inSpanX = cursor.X >= vis.X && cursor.X <= vis.X + vis.Width;
             switch (dock)
             {
                 case DockEdge.Left:
                     return cursor.X <= area.Left + hoverBandPx && inSpanY
-                        ? new(DecisionKind.Show, DockEdge.None, new Point(area.Left, formBounds.Y))
+                        ? new(DecisionKind.Show, DockEdge.None, new Point(area.Left - inset, formBounds.Y))
                         : new(DecisionKind.None, DockEdge.None, default);
                 case DockEdge.Right:
                     return cursor.X >= area.Right - hoverBandPx && inSpanY
-                        ? new(DecisionKind.Show, DockEdge.None, new Point(area.Right - formBounds.Width, formBounds.Y))
+                        ? new(DecisionKind.Show, DockEdge.None, new Point(area.Right - vis.Width - inset, formBounds.Y))
                         : new(DecisionKind.None, DockEdge.None, default);
                 case DockEdge.Top:
                     return cursor.Y <= area.Top + hoverBandPx && inSpanX
-                        ? new(DecisionKind.Show, DockEdge.None, new Point(formBounds.X, area.Top))
+                        ? new(DecisionKind.Show, DockEdge.None, new Point(formBounds.X, area.Top - inset))
                         : new(DecisionKind.None, DockEdge.None, default);
                 default:
                     return new(DecisionKind.None, DockEdge.None, default);
             }
         }
 
-        /// <summary>
-        /// 屏内钳制（原 <c>MainFormBizHelper.SetSafeLocation</c> 数学逐字迁移）：
-        /// 完全在屏内的位置原样返回；越界部分拉回 <paramref name="area"/> 工作区内。
-        /// </summary>
-        internal static Point ClampToArea(Point location, Size size, Rectangle area)
+        internal static Point ClampToArea(Point location, Size size, Rectangle area, int insetPx = 0)
         {
+            int inset = Math.Max(0, insetPx);
+            int visW = Math.Max(1, size.Width - inset * 2);
+            int visH = Math.Max(1, size.Height - inset * 2);
             int x = location.X;
             int y = location.Y;
-            if (x < area.Left) x = area.Left;
-            if (y < area.Top) y = area.Top;
-            if (x + size.Width > area.Right) x = area.Right - size.Width;
-            if (y + size.Height > area.Bottom) y = area.Bottom - size.Height;
+            if (x + inset < area.Left) x = area.Left - inset;
+            if (y + inset < area.Top) y = area.Top - inset;
+            if (x + inset + visW > area.Right) x = area.Right - visW - inset;
+            if (y + inset + visH > area.Bottom) y = area.Bottom - visH - inset;
             return new Point(x, y);
         }
 

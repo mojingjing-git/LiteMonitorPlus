@@ -112,9 +112,9 @@ namespace LiteMonitor.src.UI.Helpers
         /// </summary>
         private void OnPollingTimerTick(object? sender, EventArgs e)
         {
-            if (_targetForm.IsDisposed) return;
+            if (_targetForm.IsDisposed || !_targetForm.IsHandleCreated) return;
 
-            bool containsMouse = _targetForm.Bounds.Contains(Cursor.Position);
+            bool containsMouse = _targetForm.RectangleToScreen(_targetForm.ClientRectangle).Contains(Cursor.Position);
 
             if (containsMouse && !_isHovering)
             {
@@ -265,7 +265,7 @@ namespace LiteMonitor.src.UI.Helpers
                             it.Key.IndexOf("DASH.Time", StringComparison.OrdinalIgnoreCase) >= 0||
                             it.Key.IndexOf("DASH.Uptime", StringComparison.OrdinalIgnoreCase) >= 0) continue;
 
-                        string txt = (it.Label ?? it.Key) + it.GetFormattedText(false);
+                        string txt = (it.Label ?? it.Key) + " " + it.GetFormattedText(false);
                         
                         // 只有当最长项超过 14 个字时，才进行 GDI+ 测量
                         if (txt.Length > 14)

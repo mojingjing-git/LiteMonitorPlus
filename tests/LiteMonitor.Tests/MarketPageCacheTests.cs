@@ -424,8 +424,8 @@ namespace LiteMonitor.Tests
                     Author = "f14a",
                     Version = "1.0.0",
                     Sha256 = new string('b', 64),
-                    Route = "legacy",
-                    Material = "legacy",
+                    Route = "gpu",
+                    Material = i % 2 == 0 ? "liquid_glass" : "cyber_punk",
                     Status = "ok",
                     Verified = true
                 });

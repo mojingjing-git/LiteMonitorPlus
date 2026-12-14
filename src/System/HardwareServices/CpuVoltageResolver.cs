@@ -1,4 +1,5 @@
 using System;
+using LiteMonitor.SystemServices;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -225,15 +226,15 @@ namespace LiteMonitor.src.SystemServices
 
         /// <summary>名称里带独立单词 "VID" —— 厂商自己标注的请求电压。</summary>
         private static readonly Regex _vidWord =
-            new Regex(@"\bVID\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            new Regex(@"\bVID\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
         /// <summary>每核心命名: "Core #1" / "CPU Core #1" / "P-Core #1" / "E-Core #1"。</summary>
         private static readonly Regex _perCoreName =
-            new Regex(@"\b(core|p-core|e-core|cpu core)\s*#\s*\d+\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            new Regex(@"\b(core|p-core|e-core|cpu core)\s*#\s*\d+\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
         /// <summary>名称里带独立单词 "VCORE" —— 主板明确命名的核心轨。</summary>
         private static readonly Regex _vcoreWord =
-            new Regex(@"\bVCORE\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            new Regex(@"\bVCORE\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
         /// <summary>独立单词形式的排除词 (避免 "sa" 误伤 "vccsa" 之外的词, 也避免子串误判)。</summary>
         private static readonly string[] _excludedTokens = { "gt", "sa", "vccsa", "ram", "vram", "gpu" };
@@ -254,7 +255,8 @@ namespace LiteMonitor.src.SystemServices
         private readonly object _gate = new();
         private int _cachedGeneration = int.MinValue;
         private string? _cachedPreferredIdentifier;
-        private string _cachedFingerprint = "";
+        private CpuVoltageQuery? _cachedQuery;
+        private string? _cachedFingerprint;
         private CpuVoltageResolution? _cached;
 
         /// <summary>
@@ -268,26 +270,33 @@ namespace LiteMonitor.src.SystemServices
         {
             if (query == null) throw new ArgumentNullException(nameof(query));
 
-            string fingerprint = BuildFingerprint(query);
             lock (_gate)
             {
                 if (_cached != null
                     && _cachedGeneration == query.Generation
-                    && string.Equals(_cachedPreferredIdentifier, query.PreferredSensorIdentifier, StringComparison.OrdinalIgnoreCase)
-                    && string.Equals(_cachedFingerprint, fingerprint, StringComparison.Ordinal))
+                    && string.Equals(_cachedPreferredIdentifier, query.PreferredSensorIdentifier, StringComparison.OrdinalIgnoreCase))
                 {
-                    return CopyWith(_cached, wasReused: true);
+                    if (_cachedFingerprint == null && _cachedQuery != null)
+                    {
+                        _cachedFingerprint = BuildFingerprint(_cachedQuery);
+                    }
+                    string incomingFingerprint = BuildFingerprint(query);
+                    if (string.Equals(_cachedFingerprint, incomingFingerprint, StringComparison.Ordinal))
+                    {
+                        return CopyWith(_cached, wasReused: true);
+                    }
                 }
             }
 
-            CpuVoltageResolution result = Compute(query, fingerprint);
+            CpuVoltageResolution result = Compute(query);
 
             lock (_gate)
             {
                 _cached = result;
                 _cachedGeneration = query.Generation;
                 _cachedPreferredIdentifier = query.PreferredSensorIdentifier;
-                _cachedFingerprint = fingerprint;
+                _cachedQuery = query;
+                _cachedFingerprint = null;
             }
 
             return result;
@@ -304,7 +313,8 @@ namespace LiteMonitor.src.SystemServices
                 _cached = null;
                 _cachedGeneration = int.MinValue;
                 _cachedPreferredIdentifier = null;
-                _cachedFingerprint = "";
+                _cachedQuery = null;
+                _cachedFingerprint = null;
             }
         }
 
@@ -390,7 +400,7 @@ namespace LiteMonitor.src.SystemServices
             return true;
         }
 
-        private CpuVoltageResolution Compute(CpuVoltageQuery query, string fingerprint)
+        private CpuVoltageResolution Compute(CpuVoltageQuery query)
         {
             var classified = new List<(CpuVoltageCandidate Candidate, CpuVoltageSourceKind Kind, CpuVoltageGranularity Granularity)>();
             foreach (var c in CandidatesOf(query))

@@ -1,0 +1,81 @@
+{
+  "name": "Swiss Graphite Minimal",
+  "version": 5,
+  "author": "LiteMonitor++",
+  "font": {
+    "family": "Segoe UI Variable",
+    "valueFamily": "Cascadia Mono",
+    "title": 12.0,
+    "group": 10.0,
+    "item": 9.5,
+    "value": 11.0,
+    "bold": true
+  },
+  "layout": {
+    "width": 272,
+    "rowHeight": 38,
+    "padding": 12,
+    "cornerRadius": 18,
+    "groupRadius": 12,
+    "groupPadding": 9,
+    "groupSpacing": 10,
+    "groupBottom": 0,
+    "itemGap": 6,
+    "groupTitleOffset": 6,
+    "barStyle": 0
+  },
+  "color": {
+    "background": "#14171F",
+    "groupBackground": "#1C202B",
+    "border": "#2D3546",
+    "shadow": "rgba(4,6,10,0.32)",
+    "textTitle": "#F2F6FC",
+    "textGroup": "#E6ECF7",
+    "textPrimary": "#F2F6FC",
+    "textSecondary": "#93A0B6",
+    "barBackground": "#272E3E",
+    "barLow": "#4E9EFF",
+    "barMid": "#F2AC3E",
+    "barHigh": "#F25F6E",
+    "valueSafe": "#68B0FF",
+    "valueWarn": "#F6BC54",
+    "valueCrit": "#FF7480"
+  },
+  "rendering": {
+    "version": 1,
+    "backend": "gpu",
+    "family": "frosted_minimal",
+    "material": "liquid_glass",
+    "parameters": {
+      "backdropMode": "none",
+      "headerPlacement": "inside",
+      "surfaceMargin": 22,
+      "cornerRadius": 18,
+      "cardRadius": 12,
+      "squircleExponent": 4.4,
+      "outlineWidth": 1.0,
+      "panelOpacity": 0.99,
+      "blurRadius": 0,
+      "bloomIntensity": 0,
+      "glow": 0,
+      "highlight": 0.72,
+      "pointerLight": 0.22,
+      "shadow": 0.48,
+      "shadowRadius": 16,
+      "barShape": "round",
+      "barHighlight": 0.14,
+      "barGlow": 0,
+      "barHeightScale": 0.78,
+      "sparklineEnabled": true,
+      "sparklineStyle": "area",
+      "sparklineHeight": 14,
+      "sparklineGlow": 0
+    },
+    "motion": {
+      "motionEnabled": false,
+      "targetFps": 30,
+      "stateTransitionMs": 160,
+      "scannerPeriodMs": 0
+    }
+  }
+}

@@ -85,9 +85,9 @@ flowchart TD
 | System | 硬件采样实现（`HardwareMonitor`、`HardwareSamplingCoordinator`、`HardwareClientAdapter`）；设备目录与探测策略；网络流量采集；Web 服务（`LiteWebServer`、`WebSessionManager`、`WebServerAccessPolicy`）；命名管道 IPC（`PipeHardwareClient`、`PipeServerEndpoint`、`HardwareHostSupervisor`）；自启与更新检查 | 指标格式化决策；UI 控件；GPU 渲染实现；插件市场流程 |
 | HardwareHost | 子进程内的最小采样器 `MinimalHardwareSampler`；主机侧命令处理 `HostCommandProtocol`、`HostPipeSession` | 主程序的设置与主题；任何 WinForms 类型；主程序窗口与渲染 |
 | Rendering | GPU 渲染路线与设备生命周期（`D3D11DeviceService`、`GpuDeviceLifecycle`、`GpuAdapterSelector`）；场景快照 `SceneSnapshotBuilder`、`UiSceneSnapshotAdapter`；材质与前景绘制；渲染契约 `RenderContracts`；路线决策与降级 `RenderingRoutePolicy`、`GpuFailureFallbackScheduler` | 采集设备树与采样锁；用户设置对象；插件执行 |
-| UI | 窗口与控件；自绘渲染（`UIRenderer`、`DecorRenderer`、`BarRenderer`、`TaskbarRenderer`）；布局；设置页；应用动作 `AppActions`、`WebActions` | 采集设备树与采集锁；插件沙箱策略；渲染路线决策 |
+| UI | 窗口与控件；GPU 呈现编排与不可用占位；轻量任务栏绘制（`TaskbarRenderer`）；布局（`UILayout`、`HorizontalLayout`）；窗口轮廓（`WindowAppearanceController`）；设置页；应用动作 `AppActions`、`WebActions` | 采集设备树与采集锁；插件沙箱策略；渲染路线决策 |
 | Plugins | 插件模板与输出键模型（`PluginTemplate`、`PluginOutputKeys`）；市场安装记录 `MarketPluginRecord`；插件执行与沙箱 `PluginExecutor`、`PluginProcessor`；插件与主题市场；主题校验 `ThemeMarketValidator`；地址与网络授权策略 | 采集设备树；主窗口；用户设置持久化 |
-| ThemeEditor | 主题文档模型与编辑会话 `ThemeDocumentStore`、`ThemeDocumentSession`、`ThemeEditHistory`；属性目录 `ThemePropertyCatalog`；预览控件与导出 | 采集与指标格式化规则；生产设置的持久化写入 |
+| ThemeEditor | GPU 主题文档模型与编辑会话 `ThemeDocumentStore`、`ThemeDocumentSession`、`ThemeDocumentHistory`；属性目录 `ThemePropertyCatalog`；GPU 与任务栏预览控件与导出 | 采集与指标格式化规则；生产设置的持久化写入 |
 | Diagnostics | 进程内诊断事件存储与出口 `DiagnosticHub`、`DiagnosticEventStore`、`DiagnosticEvent`；诊断快照与诊断包导出；脱敏 `DiagnosticRedaction` | 业务决策；界面绘制 |
 | Cli | 命令行入口、退出码与 `error_code` 契约；主题校验命令 | 主程序运行时状态；采集器 |
 | Updater | 自更新流程、下载与签名校验 | 主程序集的任何类型 |

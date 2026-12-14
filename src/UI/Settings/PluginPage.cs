@@ -19,6 +19,8 @@ namespace LiteMonitor.src.UI.SettingsPage
         // Track modified instances for batch restart on Save
         private HashSet<string> _modifiedInstanceIds = new HashSet<string>();
 
+        public Action<string>? NavigateRequested { get; set; }
+
         // [Fix] Custom Panel without WS_EX_COMPOSITED to prevent "Unable to set Win32 parent" crash
         // when dynamically toggling visibility of deeply nested controls.
         private class SafeBufferedPanel : Panel
@@ -291,9 +293,34 @@ namespace LiteMonitor.src.UI.SettingsPage
 
             hintRow.Dock = DockStyle.Top;
             container.Controls.Add(hintRow);
+
+            var quickFlow = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                BackColor = Color.Transparent,
+                Margin = new Padding(0),
+                Padding = UIUtils.S(new Padding(0, 2, 0, 6))
+            };
+            var goMarketLink = new LiteLink(LanguageManager.T("Menu.PluginPageGoMarket"), () => NavigateRequested?.Invoke("PluginMarket"))
+            {
+                Margin = UIUtils.S(new Padding(0, 2, 16, 2))
+            };
+            var goMonitorLink = new LiteLink(LanguageManager.T("Menu.PluginPageGoMonitor"), () => NavigateRequested?.Invoke("Monitor"))
+            {
+                Margin = UIUtils.S(new Padding(0, 2, 0, 2))
+            };
+            quickFlow.Controls.Add(goMarketLink);
+            quickFlow.Controls.Add(goMonitorLink);
+            container.Controls.Add(quickFlow);
+            container.Controls.SetChildIndex(quickFlow, 0);
             
             var hintSpacer = new Panel { Dock = DockStyle.Top, Height = 5, BackColor = Color.Transparent };
             container.Controls.Add(hintSpacer);
+            container.Controls.SetChildIndex(hintSpacer, 0);
             
             if (instances == null || instances.Count == 0)
             {
@@ -301,9 +328,12 @@ namespace LiteMonitor.src.UI.SettingsPage
                     Text = LanguageManager.T("Menu.PluginNoInstances"), 
                     AutoSize = true, 
                     ForeColor = UIColors.TextSub, 
-                    Location = new Point(UIUtils.S(20), UIUtils.S(60)) 
+                    Font = UIFonts.Regular(9F),
+                    Dock = DockStyle.Top,
+                    Padding = UIUtils.S(new Padding(0, 12, 0, 12))
                 };
                 container.Controls.Add(lbl);
+                container.Controls.SetChildIndex(lbl, 0);
             }
             else
             {

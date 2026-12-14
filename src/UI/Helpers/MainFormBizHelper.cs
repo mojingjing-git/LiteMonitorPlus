@@ -87,6 +87,8 @@ namespace LiteMonitor.src.UI.Helpers
         private readonly UIController _ui;
         private readonly MainFormWinHelper _winHelper;
         private readonly NotifyIcon _tray;
+        private Action? _notificationClick;
+        private long _notificationClickExpires;
 
         // 自动隐藏相关
         private System.Windows.Forms.Timer? _autoHideTimer;
@@ -99,6 +101,7 @@ namespace LiteMonitor.src.UI.Helpers
         private string? _parkedScreenDevice;     // 泊出屏设备名（SavePos 泊出态落盘用）
         private Point _preParkLocation;          // 泊出前位置（SavePos/ForceShow/恢复用）
         private int _zeroIntersectTicks;         // 看门狗：连续零交集 tick 计数
+        private long _lastWatchdogCheckMs = long.MinValue;
         private bool _watchdogNotified;          // 看门狗气泡只弹一次
         // 【R2】DockEdge 统一使用 AutoHideLogic.DockEdge（原私有枚举删除——Bottom 从未实现）。
         private AutoHideLogic.DockEdge _dock = AutoHideLogic.DockEdge.None;
@@ -184,7 +187,7 @@ namespace LiteMonitor.src.UI.Helpers
                 // 用 ClampToScreen(force) 会弹到错误的屏。
                 if (_parkedArea.HasValue)
                 {
-                    _form.Location = AutoHideLogic.ClampToArea(_preParkLocation, _form.Size, _parkedArea.Value);
+                    _form.Location = AutoHideLogic.ClampToArea(_preParkLocation, _form.Size, _parkedArea.Value, CurrentInsetPx());
                     _parkedArea = null;
                     _parkedScreenDevice = null;
                 }
@@ -216,7 +219,7 @@ namespace LiteMonitor.src.UI.Helpers
             if (!_isHidden) return;
             if (_parkedArea.HasValue)
             {
-                _form.Location = AutoHideLogic.ClampToArea(_preParkLocation, _form.Size, _parkedArea.Value);
+                _form.Location = AutoHideLogic.ClampToArea(_preParkLocation, _form.Size, _parkedArea.Value, CurrentInsetPx());
             }
             _isHidden = false;
             _dock = AutoHideLogic.DockEdge.None;
@@ -312,29 +315,29 @@ namespace LiteMonitor.src.UI.Helpers
 
             var (hideWidthPx, thresholdPx) = AutoHideLogic.MetricsForDpi(_form.DeviceDpi);
             var cursor = Cursor.Position;
+            int insetPx = CurrentInsetPx();
+            Rectangle visibleBounds = VisibleScreenBounds();
 
             if (_parkedArea.HasValue)
             {
-                // ---- 泊出态：弹出判定**只**用泊出屏（评审 B）。
-                // 旧实现用 Screen.FromPoint(center)，而泊出后中心在所有屏之外，
-                // 取屏结果随布局翻转 ⇒ 弹出带坐标错位。
                 var decision = AutoHideLogic.Decide(
                     _form.Bounds, _parkedArea, _dock, default, cursor,
-                    containsCursor: _form.Bounds.Contains(cursor),
+                    containsCursor: visibleBounds.Contains(cursor),
                     inKeepVisible: false,
-                    hideWidthPx, thresholdPx, AutoHideLogic.HoverBandPx);
+                    hideWidthPx, thresholdPx, AutoHideLogic.HoverBandPx,
+                    insetPx);
                 ApplyDecision(decision, screenArea: null, screenDevice: null);
                 return;
             }
 
-            // ---- 泊出判定：中心此刻必在屏内 ⇒ FromPoint 取屏可靠（逐字保持旧口径）。
-            var center = new Point(_form.Left + _form.Width / 2, _form.Top + _form.Height / 2);
+            var center = new Point(visibleBounds.Left + visibleBounds.Width / 2, visibleBounds.Top + visibleBounds.Height / 2);
             var screen = Screen.FromPoint(center);
             var parkDecision = AutoHideLogic.Decide(
                 _form.Bounds, null, AutoHideLogic.DockEdge.None, screen.WorkingArea, cursor,
-                containsCursor: _form.Bounds.Contains(cursor),
+                containsCursor: visibleBounds.Contains(cursor),
                 inKeepVisible: false,
-                hideWidthPx, thresholdPx, AutoHideLogic.HoverBandPx);
+                hideWidthPx, thresholdPx, AutoHideLogic.HoverBandPx,
+                insetPx);
             ApplyDecision(parkDecision, screen.WorkingArea, screen.DeviceName);
         }
 
@@ -377,6 +380,13 @@ namespace LiteMonitor.src.UI.Helpers
                 return;
             }
 
+            long nowMs = Environment.TickCount64;
+            if (_lastWatchdogCheckMs != long.MinValue && unchecked(nowMs - _lastWatchdogCheckMs) < 1000)
+            {
+                return;
+            }
+            _lastWatchdogCheckMs = nowMs;
+
             var bounds = _form.Bounds;
             bool intersectsAny = false;
             foreach (var s in Screen.AllScreens)
@@ -395,7 +405,7 @@ namespace LiteMonitor.src.UI.Helpers
             }
 
             _zeroIntersectTicks++;
-            if (_zeroIntersectTicks < 20) return; // ≈5s（防抖：拓扑变化由 ReconcileDisplayChange 先行自愈）
+            if (_zeroIntersectTicks < 5) return; // ≈5s（1Hz 防抖：拓扑变化由 ReconcileDisplayChange 先行自愈）
             _zeroIntersectTicks = 0;
 
             try
@@ -439,6 +449,14 @@ namespace LiteMonitor.src.UI.Helpers
 
             RebuildMenus();
 
+            _tray.BalloonTipClicked += (_, _) =>
+            {
+                Action? callback = _notificationClick;
+                _notificationClick = null;
+                if (Environment.TickCount64 <= _notificationClickExpires)
+                    callback?.Invoke();
+            };
+
             _tray.MouseUp += (_, e) => 
             {
                 if (e.Button == MouseButtons.Right)
@@ -466,15 +484,23 @@ namespace LiteMonitor.src.UI.Helpers
                 _form.ContextMenuStrip = null;
             }
             _form.ContextMenuStrip = MenuManager.Build((MainForm)_form, _cfg, _ui);
-            UIUtils.ClearBrushCache();
+            UIUtils.ClearFontCache();
         }
 
-        public void ShowNotification(string title, string text, ToolTipIcon icon)
+        public void ShowNotification(string title, string text, ToolTipIcon icon, Action? onClick = null)
         {
-            if (_tray.Visible) _tray.ShowBalloonTip(5000, title, text, icon);
+            _notificationClick = null;
+            if (!_tray.Visible) return;
+            _tray.ShowBalloonTip(5000, title, text, icon);
+            _notificationClick = onClick;
+            _notificationClickExpires = Environment.TickCount64 + 30_000;
         }
 
-        public void SetTrayVisible(bool visible) => _tray.Visible = visible;
+        public void SetTrayVisible(bool visible)
+        {
+            if (!visible) _notificationClick = null;
+            _tray.Visible = visible;
+        }
 
         // =================================================================
         // 布局切换与位置管理
@@ -499,19 +525,33 @@ namespace LiteMonitor.src.UI.Helpers
             }
         }
 
+        private int CurrentInsetPx() =>
+            _form is MainForm mf ? mf.FrameMetrics.MarginPx : 0;
+
+        private Rectangle VisibleScreenBounds() =>
+            _form is MainForm mf
+                ? mf.FrameMetrics.VisibleBoundsInScreen(_form.Location)
+                : _form.Bounds;
+
         public void SavePos()
         {
             ClampToScreen(force: false);
-            var center = new Point(_form.Left + _form.Width / 2, _form.Top + _form.Height / 2);
+            Rectangle vis = VisibleScreenBounds();
+            var center = new Point(vis.Left + vis.Width / 2, vis.Top + vis.Height / 2);
             var scr = Screen.FromPoint(center);
 
             _cfg.ScreenDevice = scr.DeviceName;
-            _cfg.Position = new Point(_form.Left, _form.Top);
+            // 持久化可见面板左上角（切换不同外阴影边距的主题时视觉位置不跳动）
+            Point saveLoc = AutoHideLogic.EffectiveSaveLocation(_isHidden, _preParkLocation, _form.Location);
+            int inset = CurrentInsetPx();
+            _cfg.Position = new Point(saveLoc.X + inset, saveLoc.Y + inset);
             _cfg.Save();
         }
 
         public void RestorePos()
         {
+            int inset = CurrentInsetPx();
+            Point formTarget = new(_cfg.Position.X - inset, _cfg.Position.Y - inset);
             Screen? savedScreen = null;
             if (!string.IsNullOrEmpty(_cfg.ScreenDevice))
             {
@@ -521,26 +561,22 @@ namespace LiteMonitor.src.UI.Helpers
             if (savedScreen != null)
             {
                 var area = savedScreen.WorkingArea;
-                int x = _cfg.Position.X;
-                int y = _cfg.Position.Y;
-                SetSafeLocation(area, x, y);
-                
-                // [Fix #288] 恢复位置后完整退出泊出态并让 Timer 重新接管。
-                // R5：旧实现只清 _isHidden/_dock，留下 _parkedArea——下一次检查仍进"已泊出"分支
-                // 而 dock=None，纯决策返回 None ⇒ 自动隐藏卡死。
+                SetSafeLocation(area, formTarget.X, formTarget.Y);
                 ExitParkedState();
-                KeepVisible(0.5); // 短暂保持可见，让用户确认位置，随后由 Timer 自动隐藏
+                KeepVisible(0.5);
             }
             else
             {
                 var screen = Screen.FromControl(_form);
                 var area = screen.WorkingArea;
                 if (Screen.AllScreens.Any(s => s.Bounds.Contains(_cfg.Position)))
-                    _form.Location = _cfg.Position;
+                    _form.Location = formTarget;
                 else
                 {
-                    int x = area.Right - _form.Width - 50; 
-                    int y = area.Top + (area.Height - _form.Height) / 2;
+                    int visW = Math.Max(1, _form.Width - inset * 2);
+                    int visH = Math.Max(1, _form.Height - inset * 2);
+                    int x = area.Right - visW - 50 - inset;
+                    int y = area.Top + (area.Height - visH) / 2 - inset;
                     _form.Location = new Point(x, y);
                 }
             }
@@ -551,29 +587,12 @@ namespace LiteMonitor.src.UI.Helpers
             if (!_cfg.ClampToScreen && !force) return;
 
             var area = Screen.FromControl(_form).WorkingArea;
-            int x = _form.Left;
-            int y = _form.Top;
-
-            // 修复逻辑：
-            // 如果启用了自动隐藏，允许窗口稍微贴边，而不是强制弹开
-            // 只有当窗口完全跑出屏幕外时，才强制拉回
-            // 之前的 margin = _hideThreshold + 1 逻辑会导致：用户刚拖到边缘想隐藏，就被弹回来了
-
-            if (x < area.Left) x = area.Left;
-            if (x + _form.Width > area.Right) x = area.Right - _form.Width;
-            if (y < area.Top) y = area.Top;
-            if (y + _form.Height > area.Bottom) y = area.Bottom - _form.Height;
-
-            _form.Location = new Point(x, y);
+            _form.Location = AutoHideLogic.ClampToArea(_form.Location, _form.Size, area, CurrentInsetPx());
         }
 
         private void SetSafeLocation(Rectangle area, int x, int y)
         {
-            if (x < area.Left) x = area.Left;
-            if (y < area.Top) y = area.Top;
-            if (x + _form.Width > area.Right) x = area.Right - _form.Width;
-            if (y + _form.Height > area.Bottom) y = area.Bottom - _form.Height;
-            _form.Location = new Point(x, y);
+            _form.Location = AutoHideLogic.ClampToArea(new Point(x, y), _form.Size, area, CurrentInsetPx());
         }
 
         // =================================================================
@@ -818,6 +837,7 @@ namespace LiteMonitor.src.UI.Helpers
         public void Dispose()
         {
             _tray.Visible = false;
+            _notificationClick = null;
             _tray.Dispose();
             _autoHideTimer?.Stop();
             _autoHideTimer?.Dispose();

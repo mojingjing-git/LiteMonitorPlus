@@ -136,32 +136,32 @@ public sealed class EtwNetworkTrafficEventSource : INetworkTrafficEventSource
 
     public string? StatusDetail { get { lock (_gate) { return _statusDetail; } } }
 
-    public long EventsProcessed { get { lock (_gate) { return _eventsProcessed; } } }
+    public long EventsProcessed => Interlocked.Read(ref _eventsProcessed);
 
-    public long EventsUndecodable { get { lock (_gate) { return _eventsUndecodable; } } }
+    public long EventsUndecodable => Interlocked.Read(ref _eventsUndecodable);
 
     public long EventsLost => _session?.EventsLost ?? 0;
 
     public long BuffersLost => 0;
 
-    public long CopyEventsObserved { get { lock (_gate) { return _copyEvents; } } }
+    public long CopyEventsObserved => Interlocked.Read(ref _copyEvents);
 
-    public long RetransmitEventsObserved { get { lock (_gate) { return _retransmitEvents; } } }
+    public long RetransmitEventsObserved => Interlocked.Read(ref _retransmitEvents);
 
     /// <summary>送到源里的 provider 事件总数（解码之前）。</summary>
-    public long EventsSeen { get { lock (_gate) { return _eventsSeen; } } }
+    public long EventsSeen => Interlocked.Read(ref _eventsSeen);
 
     /// <summary>连接级事件（connect/disconnect/accept/fail）计数，永远不计入字节。</summary>
-    public long ControlEventsObserved { get { lock (_gate) { return _controlEvents; } } }
+    public long ControlEventsObserved => Interlocked.Read(ref _controlEvents);
 
-    /// <summary>走**零拷贝**路径成功解码的事件数。</summary>
-    public long ZeroCopyDecoded { get { lock (_gate) { return _zeroCopyDecoded; } } }
+    /// <summary>走零拷贝路径成功解码的事件数。</summary>
+    public long ZeroCopyDecoded => Interlocked.Read(ref _zeroCopyDecoded);
 
     /// <summary>回退到拷贝路径才解码成功的事件数（应当接近 0）。</summary>
-    public long CopyFallbackDecoded { get { lock (_gate) { return _copyFallbackDecoded; } } }
+    public long CopyFallbackDecoded => Interlocked.Read(ref _copyFallbackDecoded);
 
     /// <summary>拷贝路径也解码失败的事件数。</summary>
-    public long CopyFallbackFailures { get { lock (_gate) { return _copyFallbackFailures; } } }
+    public long CopyFallbackFailures => Interlocked.Read(ref _copyFallbackFailures);
 
     public int Generation { get { lock (_gate) { return _generation; } } }
 
@@ -329,38 +329,32 @@ public sealed class EtwNetworkTrafficEventSource : INetworkTrafficEventSource
 
     private void OnEvent(TraceEvent e)
     {
-        int task = Convert.ToInt32(e.Task);
-        int opcode = Convert.ToInt32(e.Opcode);
-        lock (_gate) { _eventsSeen++; }
+        int task = (int)e.Task;
+        int opcode = (int)e.Opcode;
+        Interlocked.Increment(ref _eventsSeen);
 
         if (!IsDataEvent(task, opcode))
         {
-            // 连接级事件没有字节口径，单独计数以便在证据里看到它们。
-            lock (_gate)
-            {
-                if (IsControlEvent(task, opcode)) { _controlEvents++; }
-                else { _eventsUndecodable++; }
-            }
+            if (IsControlEvent(task, opcode)) { Interlocked.Increment(ref _controlEvents); }
+            else { Interlocked.Increment(ref _eventsUndecodable); }
             return;
         }
 
         NetworkTrafficEvent ev = default;
         bool decoded = false;
 
-        // ---- 零拷贝路径：直接读原生内存 ----
         int payloadLength = e.EventDataLength;
         if (payloadLength is 28 or 36 or 52 or 60 && e.DataStart != IntPtr.Zero)
         {
             var reader = new NativePayloadReader(
                 e.DataStart + PayloadOffsetFromDataStart, payloadLength);
-            decoded = TryDecode(reader, task, opcode, e.TimeStamp, out ev);
+            decoded = TryDecode(in reader, task, opcode, e.TimeStamp, out ev);
             if (decoded)
             {
-                lock (_gate) { _zeroCopyDecoded++; }
+                Interlocked.Increment(ref _zeroCopyDecoded);
             }
         }
 
-        // ---- 回退路径：EventData() 会复制载荷（分配主因），只在自检失败时用 ----
         if (!decoded)
         {
             byte[]? data;
@@ -368,25 +362,23 @@ public sealed class EtwNetworkTrafficEventSource : INetworkTrafficEventSource
             catch { return; }
             if (data == null || data.Length == 0) { return; }
 
-            decoded = TryDecode(new ArrayPayloadReader(data), task, opcode, e.TimeStamp, out ev);
-            lock (_gate)
+            var arrayReader = new ArrayPayloadReader(data);
+            decoded = TryDecode(in arrayReader, task, opcode, e.TimeStamp, out ev);
+            if (decoded)
             {
-                if (decoded) { _copyFallbackDecoded++; }
-                else { _copyFallbackFailures++; }
+                Interlocked.Increment(ref _copyFallbackDecoded);
             }
-            if (!decoded)
+            else
             {
-                lock (_gate) { _eventsUndecodable++; }
+                Interlocked.Increment(ref _copyFallbackFailures);
+                Interlocked.Increment(ref _eventsUndecodable);
                 return;
             }
         }
 
-        lock (_gate)
-        {
-            _eventsProcessed++;
-            if (ev.Kind == NetworkTrafficEventKind.CopyUp) { _copyEvents++; }
-            else if (ev.Kind == NetworkTrafficEventKind.Retransmit) { _retransmitEvents++; }
-        }
+        Interlocked.Increment(ref _eventsProcessed);
+        if (ev.Kind == NetworkTrafficEventKind.CopyUp) { Interlocked.Increment(ref _copyEvents); }
+        else if (ev.Kind == NetworkTrafficEventKind.Retransmit) { Interlocked.Increment(ref _retransmitEvents); }
 
         EventReceived?.Invoke(ev);
     }
@@ -425,14 +417,12 @@ public sealed class EtwNetworkTrafficEventSource : INetworkTrafficEventSource
     {
         ev = default;
         if (payload == null || payload.Length == 0) { return false; }
-        return TryDecode(new ArrayPayloadReader(payload), task, opcode, ts, out ev);
+        var reader = new ArrayPayloadReader(payload);
+        return TryDecode(in reader, task, opcode, ts, out ev);
     }
 
-    /// <summary>
-    /// 解码 provider 载荷。零拷贝路径与拷贝路径**共用这一份逻辑**，保证结果一致。
-    /// <para>布局经受控流量验证：28 = v4 基础，36 = v4 + seq/conn，52 = v6 基础，60 = v6 + seq/conn。</para>
-    /// </summary>
-    internal static bool TryDecode(TrafficPayloadReader r, int task, int opcode, DateTime ts, out NetworkTrafficEvent ev)
+    internal static bool TryDecode<TReader>(in TReader r, int task, int opcode, DateTime ts, out NetworkTrafficEvent ev)
+        where TReader : struct, ITrafficPayloadReader
     {
         ev = default;
 
@@ -449,7 +439,7 @@ public sealed class EtwNetworkTrafficEventSource : INetworkTrafficEventSource
                 case 11: dir = NetworkTrafficDirection.Receive; kind = NetworkTrafficEventKind.Data; break;
                 case 14: dir = NetworkTrafficDirection.Send; kind = NetworkTrafficEventKind.Retransmit; break;
                 case 18: dir = NetworkTrafficDirection.Send; kind = NetworkTrafficEventKind.CopyUp; break;
-                default: return false;   // connect/disconnect/accept/fail 没有字节口径
+                default: return false;
             }
         }
         else if (task == 11)
@@ -486,9 +476,9 @@ public sealed class EtwNetworkTrafficEventSource : INetworkTrafficEventSource
         uint pid = r.ReadUInt32(0, littleEndian: true);
         uint size = r.ReadUInt32(4, littleEndian: true);
 
-        IpKey remote = ReadIpKey(r, isV6, off);
+        IpKey remote = ReadIpKey(in r, isV6, off);
         off += addrLen;
-        IpKey local = ReadIpKey(r, isV6, off);
+        IpKey local = ReadIpKey(in r, isV6, off);
         off += addrLen;
 
         int remotePort = r.ReadUInt16(off, littleEndian: false);
@@ -508,8 +498,8 @@ public sealed class EtwNetworkTrafficEventSource : INetworkTrafficEventSource
         return true;
     }
 
-    /// <summary>按网络字节序读取地址，并做 IPv4-mapped IPv6 归一化。</summary>
-    private static IpKey ReadIpKey(TrafficPayloadReader r, bool isV6, int offset)
+    private static IpKey ReadIpKey<TReader>(in TReader r, bool isV6, int offset)
+        where TReader : struct, ITrafficPayloadReader
     {
         if (!isV6)
         {

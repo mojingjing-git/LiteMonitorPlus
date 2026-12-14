@@ -1059,5 +1059,39 @@ namespace LiteMonitor.Tests
                 try { _cts.Dispose(); } catch { }
             }
         }
+
+        [Fact]
+        public void 密码指纹缓存在未改密时稳定_改密或清空后立即刷新()
+        {
+            _cfg.WebServerPassword = "";
+            _cfg.WebServerPasswordSalt = "salt-a";
+            _cfg.WebServerPasswordHash = "hash-a";
+
+            string first = _cfg.GetWebPasswordFingerprint();
+            string second = _cfg.GetWebPasswordFingerprint();
+            Assert.NotEmpty(first);
+            Assert.Equal(first, second);
+
+            _cfg.WebServerPasswordHash = "hash-b";
+            string changed = _cfg.GetWebPasswordFingerprint();
+            Assert.NotEmpty(changed);
+            Assert.NotEqual(first, changed);
+
+            _cfg.WebServerPasswordHash = "";
+            Assert.Equal("", _cfg.GetWebPasswordFingerprint());
+        }
+
+        [Theory]
+        [InlineData(429, "Too Many Requests")]
+        [InlineData(503, "Service Unavailable")]
+        public void 状态码原因短语映射覆盖429与503(int code, string expected)
+        {
+            MethodInfo? method = typeof(WebSessionManager).GetMethod(
+                "GetReasonPhrase",
+                BindingFlags.NonPublic | BindingFlags.Static);
+            Assert.NotNull(method);
+            string? actual = method!.Invoke(null, new object[] { code }) as string;
+            Assert.Equal(expected, actual);
+        }
     }
 }

@@ -34,6 +34,7 @@ public sealed class MinimalHardwareSampler : IDisposable
             // 最小设备面：仅 CPU/GPU（母板/存储/网络/内存控制器不在 I2 范围，见报告已知边界）。
             _computer = new Computer { IsCpuEnabled = true, IsGpuEnabled = true };
             _computer.Open();
+            _computer.Accept(new DisableHistoryVisitor());
         }
         _generation++;
     }
@@ -217,4 +218,24 @@ public sealed class MinimalHardwareSampler : IDisposable
     }
 
     private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);
+
+    private sealed class DisableHistoryVisitor : IVisitor
+    {
+        public void VisitComputer(IComputer computer) => computer.Traverse(this);
+        public void VisitHardware(IHardware hardware)
+        {
+            foreach (IHardware sub in hardware.SubHardware) sub.Accept(this);
+            foreach (ISensor sensor in hardware.Sensors) VisitSensor(sensor);
+        }
+        public void VisitSensor(ISensor sensor)
+        {
+            try
+            {
+                var prop = sensor.GetType().GetProperty("ValuesTimeWindow");
+                if (prop != null && prop.CanWrite) prop.SetValue(sensor, TimeSpan.Zero);
+            }
+            catch { }
+        }
+        public void VisitParameter(IParameter parameter) { }
+    }
 }

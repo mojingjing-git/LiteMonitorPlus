@@ -66,7 +66,6 @@ internal static class AuditProbe
             var cfg = new Settings
             {
                 Skin = "AuditPrevious",
-                GpuThemeEffectsEnabled = false,
                 SettingThemeMode = SettingThemeMode.Dark
             };
             if (!cfg.TrySave())
@@ -101,19 +100,11 @@ internal static class AuditProbe
                 form.OpenThemeForTesting("AuditGpu");
                 Pump(50);
                 ThemePreviewControl preview = form.PreviewControlForTesting!;
-                string before = form.RenderedBackgroundForTesting ?? string.Empty;
-                form.TargetComboForTesting.SelectedIndex = 1;
-                Pump(200);
-                string after = form.RenderedBackgroundForTesting ?? string.Empty;
-                results["target_switch"] = new
+                results["studio_target"] = new
                 {
                     inspector = form.InspectorForTesting.Target.ToString(),
-                    previewTarget = form.RenderedTargetForTesting?.ToString(),
-                    before,
-                    after,
-                    expected = "#AABBCC",
                     status = form.RouteStatusTextForTesting,
-                    classification = string.Equals(after, "#AABBCC", StringComparison.OrdinalIgnoreCase)
+                    classification = form.InspectorForTesting.Target == ThemeEditTarget.GpuMain
                         ? "expected"
                         : "defect"
                 };
@@ -144,7 +135,6 @@ internal static class AuditProbe
                     classification = "expected"
                 };
 
-                form.SelectTargetForTesting(ThemeEditTarget.GpuMain);
                 string mapped = ThemePropertyCatalog.ResolvePropertyPath(
                     ThemePropertyCatalog.SemanticElementRole.PanelBackground,
                     ThemeEditTarget.GpuMain);
@@ -206,15 +196,21 @@ internal static class AuditProbe
             ThemeDocumentSession session = ThemeDocumentSession.Open("AuditGpu");
             try
             {
-                string fallbackPng = Path.Combine(output, "fallback-export.png");
-                ThemeImageExportResult fallbackExport = ThemeExportService.ExportEffectImage(
+                string taskbarPng = Path.Combine(output, "taskbar-export.png");
+                ThemeImageExportResult taskbarExport = ThemeExportService.ExportEffectImage(
                     session,
-                    fallbackPng,
-                    ImageRoutePreference.Classic);
-                results["fallback_export"] = DescribeFallbackExport(
-                    session,
-                    fallbackExport,
-                    fallbackPng);
+                    taskbarPng,
+                    ImageRoutePreference.Auto,
+                    ThemeExportImageFormFactor.Taskbar);
+                results["taskbar_export"] = new
+                {
+                    taskbarExport.Success,
+                    taskbarExport.Error,
+                    route = taskbarExport.Route.ToString(),
+                    classification = taskbarExport.Success && taskbarExport.Route == ThemeExportImageRoute.Taskbar
+                        ? "expected"
+                        : "defect"
+                };
 
                 string horizontalPng = Path.Combine(output, "gpu-horizontal-export.png");
                 ThemeImageExportResult horizontalExport = ThemeExportService.ExportEffectImage(
@@ -353,7 +349,6 @@ internal static class AuditProbe
                 : "defect"
         };
 
-        cfg.GpuThemeEffectsEnabled = true;
         cfg.Save();
         Settings.Load(forceReload: true);
         using var parent = new ThemePreviewControl { Size = new Size(320, 440) };
@@ -375,65 +370,10 @@ internal static class AuditProbe
         {
             parent.IsGpuPreviewActive,
             parent.GpuPreviewError,
-            selectedTheme = parent.RenderedTheme?.Name,
+            placeholderReason = parent.GpuPlaceholderReason,
             renderedTheme = gpu.Error is null ? gpu.CurrentGeneration.ToString() : null,
             classification = !parent.IsGpuPreviewActive
                 ? "expected-rejection"
-                : "defect"
-        };
-    }
-
-    private static object DescribeFallbackExport(
-        ThemeDocumentSession session,
-        ThemeImageExportResult exported,
-        string pngPath)
-    {
-        if (!exported.Success || !File.Exists(pngPath))
-        {
-            return new
-            {
-                exported.Success,
-                exported.Error,
-                route = exported.Route.ToString(),
-                classification = "defect"
-            };
-        }
-
-        using var image = new Bitmap(pngPath);
-        int fallbackPixels = 0;
-        int mainPixels = 0;
-        int sampled = 0;
-        // 方案二：GPU 主题不再有经典着装，经典图判据改用占位中性底色。
-        Color fallback = ParseRgb(LegacyFallbackStyleResolver.DefaultBackground);
-        Color main = ParseRgb(session.Draft.Color.Background);
-        for (int y = 8; y < image.Height - 20; y += 4)
-        {
-            for (int x = 8; x < image.Width - 8; x += 4)
-            {
-                sampled++;
-                Color pixel = image.GetPixel(x, y);
-                if (DistanceSquared(pixel, fallback) <= 20 * 20) fallbackPixels++;
-                if (DistanceSquared(pixel, main) <= 20 * 20) mainPixels++;
-            }
-        }
-
-        return new
-        {
-            exported.Success,
-            route = exported.Route.ToString(),
-            width = image.Width,
-            height = image.Height,
-            sampled,
-            fallbackPixels,
-            mainPixels,
-            rawBackground = session.Draft.Color.Background,
-            fallbackBackground = fallbackBackgroundText,
-            sha256 = Sha256(pngPath),
-            classification = exported.Route == ThemeExportImageRoute.Fallback &&
-                image.Width == ThemeExportService.VerticalImageWidth &&
-                image.Height == ThemeExportService.VerticalImageHeight &&
-                fallbackPixels > mainPixels
-                ? "expected"
                 : "defect"
         };
     }

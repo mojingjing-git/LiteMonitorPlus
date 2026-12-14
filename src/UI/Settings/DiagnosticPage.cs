@@ -5,71 +5,121 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using LiteMonitor.Diagnostics;
+using LiteMonitor.src.Core;
 using LiteMonitor.src.UI.Controls;
 
 namespace LiteMonitor.src.UI.SettingsPage
 {
     /// <summary>
-    /// D03 诊断窗口：模块快照、事件时间线、详情、导出四个区域。
+    /// 诊断中心页面：模块快照、事件时间线、详情、导出四个区域。
     /// 只读；1 Hz 刷新，不触发额外采样。
     /// </summary>
-    public sealed class DiagnosticPage : SettingsPageBase
+    public sealed class DiagnosticPage : SettingsPageBase, IThemeRefreshable
     {
         private readonly System.Windows.Forms.Timer _refreshTimer;
-        private readonly Label _status;
+        private readonly Panel _header;
+        private readonly Label _titleLabel;
+        private readonly Label _subtitleLabel;
+        private readonly FlowLayoutPanel _toolbar;
+        private readonly LiteButton _btnRefresh;
+        private readonly LiteButton _btnRescan;
+        private readonly LiteButton _btnExport;
+        private readonly Panel _filterBar;
+        private readonly Label _filterLabel;
         private readonly TextBox _filter;
+        private readonly SplitContainer _mainSplit;
+        private readonly SplitContainer _upperSplit;
         private readonly ListView _modules;
         private readonly ListView _events;
         private readonly TextBox _details;
+        private readonly Label _status;
         private readonly DiagnosticPackageService _packageService = new();
         private bool _refreshing;
+        private bool _statusIsError;
+        private bool _adjustingSplitters;
+        private bool _userMovedMain;
+        private bool _userMovedUpper;
 
         public DiagnosticPage()
         {
-            BackColor = GlobalBackColor;
-            Padding = new Padding(12);
+            BackColor = UIColors.MainBg;
+            ForeColor = UIColors.TextMain;
+            Padding = UIUtils.S(new Padding(20, 14, 20, 14));
 
-            var top = new Panel { Dock = DockStyle.Top, Height = 38 };
-            var title = new Label
+            _header = new Panel
             {
-                Text = "Diagnostics",
-                Dock = DockStyle.Left,
-                Width = 120,
-                TextAlign = ContentAlignment.MiddleLeft,
-                Font = new Font(Font, FontStyle.Bold),
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = UIColors.MainBg,
+                Padding = UIUtils.S(new Padding(0, 0, 0, 8)),
             };
-            _status = new Label
+            _subtitleLabel = new Label
             {
-                Dock = DockStyle.Fill,
-                TextAlign = ContentAlignment.MiddleLeft,
-                ForeColor = Color.DimGray,
+                Text = LanguageManager.T("Menu.DiagSubtitle"),
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                Font = UIFonts.Regular(8.5F),
+                ForeColor = UIColors.TextSub,
+                BackColor = Color.Transparent,
+                Padding = UIUtils.S(new Padding(0, 4, 0, 0)),
             };
-            var refresh = new Button { Text = "Refresh", Dock = DockStyle.Right, Width = 86 };
-            var export = new Button { Text = "Export…", Dock = DockStyle.Right, Width = 92 };
-            var rescan = new Button { Text = "Rescan", Dock = DockStyle.Right, Width = 86 };
-            refresh.Click += (_, _) => RefreshView();
-            export.Click += (_, _) => ExportPackage();
-            rescan.Click += async (_, _) => await RescanHardwareAsync();
-            top.Controls.Add(_status);
-            top.Controls.Add(export);
-            top.Controls.Add(rescan);
-            top.Controls.Add(refresh);
-            top.Controls.Add(title);
-            Controls.Add(top);
+            _titleLabel = new Label
+            {
+                Text = LanguageManager.T("Menu.DiagTitle"),
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                Font = UIFonts.Bold(10.5F),
+                ForeColor = UIColors.TextMain,
+                BackColor = Color.Transparent,
+            };
+            _header.Controls.Add(_subtitleLabel);
+            _header.Controls.Add(_titleLabel);
 
-            var filterBar = new Panel { Dock = DockStyle.Top, Height = 32 };
-            var filterLabel = new Label
+            _toolbar = new FlowLayoutPanel
             {
-                Text = "Filter",
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                BackColor = UIColors.MainBg,
+                Margin = new Padding(0),
+                Padding = UIUtils.S(new Padding(0, 0, 0, 8)),
+            };
+            _btnRefresh = MakeButton("Menu.DiagRefresh");
+            _btnRescan = MakeButton("Menu.DiagRescan");
+            _btnExport = MakeButton("Menu.DiagExport");
+            _btnRefresh.Click += (_, _) => RefreshView();
+            _btnRescan.Click += async (_, _) => await RescanHardwareAsync();
+            _btnExport.Click += (_, _) => ExportPackage();
+            _toolbar.Controls.AddRange(new Control[] { _btnRefresh, _btnRescan, _btnExport });
+
+            _filterBar = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = UIUtils.S(34),
+                BackColor = UIColors.MainBg,
+                Padding = UIUtils.S(new Padding(0, 2, 0, 6)),
+            };
+            _filterLabel = new Label
+            {
+                Text = LanguageManager.T("Menu.DiagFilter"),
                 Dock = DockStyle.Left,
-                Width = 52,
+                Width = UIUtils.S(64),
                 TextAlign = ContentAlignment.MiddleLeft,
+                Font = UIFonts.Regular(9F),
+                ForeColor = UIColors.TextSub,
+                BackColor = Color.Transparent,
             };
             _filter = new TextBox
             {
                 Dock = DockStyle.Fill,
-                Margin = new Padding(0, 3, 0, 3),
-                PlaceholderText = "module, state, reason or summary",
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = UIFonts.Regular(9F),
+                BackColor = UIColors.InputBg,
+                ForeColor = UIColors.InputText,
+                PlaceholderText = LanguageManager.T("Menu.DiagFilterPlaceholder"),
             };
             _filter.TextChanged += (_, _) => RefreshView();
             _filter.KeyDown += (_, e) =>
@@ -78,24 +128,39 @@ namespace LiteMonitor.src.UI.SettingsPage
                 _filter.Clear();
                 e.SuppressKeyPress = true;
             };
-            filterBar.Controls.Add(_filter);
-            filterBar.Controls.Add(filterLabel);
-            Controls.Add(filterBar);
+            _filterBar.Controls.Add(_filter);
+            _filterBar.Controls.Add(_filterLabel);
 
-            var main = new SplitContainer
+            _mainSplit = new SplitContainer
             {
                 Dock = DockStyle.Fill,
                 Orientation = Orientation.Horizontal,
-                SplitterDistance = 250,
+                Panel1MinSize = 40,
+                Panel2MinSize = 40,
+                SplitterWidth = Math.Max(4, UIUtils.S(5)),
+                BackColor = UIColors.Border,
             };
-            var upper = new SplitContainer
+            _mainSplit.Panel1.BackColor = UIColors.MainBg;
+            _mainSplit.Panel2.BackColor = UIColors.MainBg;
+
+            _upperSplit = new SplitContainer
             {
                 Dock = DockStyle.Fill,
                 Orientation = Orientation.Vertical,
-                SplitterDistance = 560,
+                Panel1MinSize = 40,
+                Panel2MinSize = 40,
+                SplitterWidth = Math.Max(4, UIUtils.S(5)),
+                BackColor = UIColors.Border,
             };
+            _upperSplit.Panel1.BackColor = UIColors.MainBg;
+            _upperSplit.Panel2.BackColor = UIColors.MainBg;
 
-            _modules = CreateList(new[] { "Module", "State", "Reason", "Summary" });
+            _mainSplit.SplitterMoved += (_, _) => { if (!_adjustingSplitters) _userMovedMain = true; };
+            _upperSplit.SplitterMoved += (_, _) => { if (!_adjustingSplitters) _userMovedUpper = true; };
+            _mainSplit.SizeChanged += (_, _) => AdjustSplitters();
+            _upperSplit.SizeChanged += (_, _) => AdjustSplitters();
+
+            _modules = CreateList(new[] { "Menu.DiagColModule", "Menu.DiagColState", "Menu.DiagColReason", "Menu.DiagColSummary" });
             _modules.SelectedIndexChanged += (_, _) => ShowSelectedModule();
             _details = new TextBox
             {
@@ -104,24 +169,152 @@ namespace LiteMonitor.src.UI.SettingsPage
                 ReadOnly = true,
                 ScrollBars = ScrollBars.Both,
                 WordWrap = false,
-                BackColor = GlobalBackColor,
-                ForeColor = Color.Black,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = UIFonts.Regular(8.5F),
+                BackColor = UIColors.CardBg,
+                ForeColor = UIColors.TextMain,
             };
-            upper.Panel1.Controls.Add(_modules);
-            upper.Panel2.Controls.Add(_details);
+            _upperSplit.Panel1.Controls.Add(_modules);
+            _upperSplit.Panel2.Controls.Add(_details);
 
-            _events = CreateList(new[] { "Time", "Severity", "Module", "Reason", "Count" });
-            main.Panel1.Controls.Add(upper);
-            main.Panel2.Controls.Add(_events);
-            Controls.Add(main);
+            _events = CreateList(new[] { "Menu.DiagColTime", "Menu.DiagColSeverity", "Menu.DiagColModule", "Menu.DiagColReason", "Menu.DiagColCount" });
+            _mainSplit.Panel1.Controls.Add(_upperSplit);
+            _mainSplit.Panel2.Controls.Add(_events);
+
+            _status = new Label
+            {
+                Dock = DockStyle.Bottom,
+                Height = UIUtils.S(24),
+                TextAlign = ContentAlignment.MiddleLeft,
+                Font = UIFonts.Regular(8.5F),
+                ForeColor = UIColors.TextSub,
+                BackColor = UIColors.MainBg,
+            };
+
+            Controls.Add(_mainSplit);
+            Controls.Add(_status);
+            Controls.Add(_filterBar);
+            Controls.Add(_toolbar);
+            Controls.Add(_header);
+            _mainSplit.BringToFront();
 
             _refreshTimer = new System.Windows.Forms.Timer { Interval = 1000 };
             _refreshTimer.Tick += (_, _) => RefreshView();
         }
 
+        private void AdjustSplitters()
+        {
+            if (_adjustingSplitters || IsDisposed) return;
+            _adjustingSplitters = true;
+            try
+            {
+                if (!_userMovedMain &&
+                    _mainSplit.Height > _mainSplit.Panel1MinSize + _mainSplit.Panel2MinSize + _mainSplit.SplitterWidth)
+                {
+                    int min = _mainSplit.Panel1MinSize;
+                    int max = _mainSplit.Height - _mainSplit.Panel2MinSize - _mainSplit.SplitterWidth;
+                    if (max >= min)
+                    {
+                        _mainSplit.SplitterDistance = Math.Clamp((int)(_mainSplit.Height * 0.58), min, max);
+                    }
+                }
+
+                if (!_userMovedUpper &&
+                    _upperSplit.Width > _upperSplit.Panel1MinSize + _upperSplit.Panel2MinSize + _upperSplit.SplitterWidth)
+                {
+                    int min = _upperSplit.Panel1MinSize;
+                    int max = _upperSplit.Width - _upperSplit.Panel2MinSize - _upperSplit.SplitterWidth;
+                    if (max >= min)
+                    {
+                        _upperSplit.SplitterDistance = Math.Clamp((int)(_upperSplit.Width * 0.56), min, max);
+                    }
+                }
+            }
+            finally
+            {
+                _adjustingSplitters = false;
+            }
+        }
+
+        private static LiteButton MakeButton(string textKey)
+        {
+            string text = LanguageManager.T(textKey);
+            var btn = new LiteButton(text, false);
+            UpdateButtonWidth(btn);
+            btn.Margin = UIUtils.S(new Padding(0, 0, 6, 4));
+            return btn;
+        }
+
+        private static void UpdateButtonWidth(LiteButton btn)
+        {
+            int w = TextRenderer.MeasureText(btn.Text, btn.Font).Width + UIUtils.S(22);
+            btn.Size = new Size(Math.Max(UIUtils.S(76), w), UIUtils.S(28));
+        }
+
+        public void ApplyTheme()
+        {
+            BackColor = UIColors.MainBg;
+            ForeColor = UIColors.TextMain;
+            _header.BackColor = UIColors.MainBg;
+            _titleLabel.ForeColor = UIColors.TextMain;
+            _subtitleLabel.ForeColor = UIColors.TextSub;
+            _toolbar.BackColor = UIColors.MainBg;
+            _filterBar.BackColor = UIColors.MainBg;
+            _filterLabel.ForeColor = UIColors.TextSub;
+            _filter.BackColor = UIColors.InputBg;
+            _filter.ForeColor = UIColors.InputText;
+            _mainSplit.BackColor = UIColors.Border;
+            _mainSplit.Panel1.BackColor = UIColors.MainBg;
+            _mainSplit.Panel2.BackColor = UIColors.MainBg;
+            _upperSplit.BackColor = UIColors.Border;
+            _upperSplit.Panel1.BackColor = UIColors.MainBg;
+            _upperSplit.Panel2.BackColor = UIColors.MainBg;
+            _modules.BackColor = UIColors.CardBg;
+            _modules.ForeColor = UIColors.TextMain;
+            _details.BackColor = UIColors.CardBg;
+            _details.ForeColor = UIColors.TextMain;
+            _events.BackColor = UIColors.CardBg;
+            _events.ForeColor = UIColors.TextMain;
+            _status.BackColor = UIColors.MainBg;
+            _status.ForeColor = _statusIsError ? UIColors.TextCrit : UIColors.TextSub;
+            Invalidate(true);
+        }
+
+        private void SyncLocalizedTexts()
+        {
+            _titleLabel.Text = LanguageManager.T("Menu.DiagTitle");
+            _subtitleLabel.Text = LanguageManager.T("Menu.DiagSubtitle");
+            _btnRefresh.Text = LanguageManager.T("Menu.DiagRefresh");
+            _btnRescan.Text = LanguageManager.T("Menu.DiagRescan");
+            _btnExport.Text = LanguageManager.T("Menu.DiagExport");
+            foreach (var btn in new[] { _btnRefresh, _btnRescan, _btnExport })
+                UpdateButtonWidth(btn);
+
+            _filterLabel.Text = LanguageManager.T("Menu.DiagFilter");
+            _filter.PlaceholderText = LanguageManager.T("Menu.DiagFilterPlaceholder");
+
+            if (_modules.Columns.Count >= 4)
+            {
+                _modules.Columns[0].Text = LanguageManager.T("Menu.DiagColModule");
+                _modules.Columns[1].Text = LanguageManager.T("Menu.DiagColState");
+                _modules.Columns[2].Text = LanguageManager.T("Menu.DiagColReason");
+                _modules.Columns[3].Text = LanguageManager.T("Menu.DiagColSummary");
+            }
+            if (_events.Columns.Count >= 5)
+            {
+                _events.Columns[0].Text = LanguageManager.T("Menu.DiagColTime");
+                _events.Columns[1].Text = LanguageManager.T("Menu.DiagColSeverity");
+                _events.Columns[2].Text = LanguageManager.T("Menu.DiagColModule");
+                _events.Columns[3].Text = LanguageManager.T("Menu.DiagColReason");
+                _events.Columns[4].Text = LanguageManager.T("Menu.DiagColCount");
+            }
+        }
+
         public override void OnShow()
         {
             base.OnShow();
+            SyncLocalizedTexts();
+            AdjustSplitters();
             RefreshView();
             _refreshTimer.Start();
         }
@@ -170,7 +363,7 @@ namespace LiteMonitor.src.UI.SettingsPage
             base.Dispose(disposing);
         }
 
-        private static ListView CreateList(string[] columns)
+        private static ListView CreateList(string[] columnKeys)
         {
             var list = new ListView
             {
@@ -180,10 +373,12 @@ namespace LiteMonitor.src.UI.SettingsPage
                 GridLines = true,
                 HideSelection = false,
                 MultiSelect = false,
-                BackColor = GlobalBackColor,
-                ForeColor = Color.Black,
+                BorderStyle = BorderStyle.FixedSingle,
+                BackColor = UIColors.CardBg,
+                ForeColor = UIColors.TextMain,
+                Font = UIFonts.Regular(9F),
             };
-            foreach (string column in columns) list.Columns.Add(column, 120);
+            foreach (string key in columnKeys) list.Columns.Add(LanguageManager.T(key), UIUtils.S(115));
             return list;
         }
 
@@ -200,7 +395,9 @@ namespace LiteMonitor.src.UI.SettingsPage
                 }
                 catch (Exception ex)
                 {
-                    _status.Text = "Snapshot failed: " + ex.GetType().Name;
+                    _statusIsError = true;
+                    _status.Text = string.Format(LanguageManager.T("Menu.DiagSnapshotFailed"), ex.GetType().Name);
+                    _status.ForeColor = UIColors.TextCrit;
                     return;
                 }
 
@@ -260,9 +457,16 @@ namespace LiteMonitor.src.UI.SettingsPage
                 }
                 _events.EndUpdate();
 
-                _status.Text = $"Captured {snapshot.CapturedAtUtc.ToLocalTime():HH:mm:ss} · " +
-                    $"{moduleCount}/{snapshot.Modules.Count} modules · {eventCount}/{events.Count} events · " +
-                    $"dropped {DiagnosticHub.Current.Store.DroppedCount}";
+                _statusIsError = false;
+                _status.ForeColor = UIColors.TextSub;
+                _status.Text = string.Format(
+                    LanguageManager.T("Menu.DiagStatusFormat"),
+                    snapshot.CapturedAtUtc.ToLocalTime().ToString("HH:mm:ss"),
+                    moduleCount,
+                    snapshot.Modules.Count,
+                    eventCount,
+                    events.Count,
+                    DiagnosticHub.Current.Store.DroppedCount);
             }
             finally
             {
@@ -292,13 +496,13 @@ namespace LiteMonitor.src.UI.SettingsPage
 
             var lines = new List<string>
             {
-                "Module: " + module.Module,
-                "State: " + module.State,
-                "Reason: " + (module.ReasonCode ?? string.Empty),
-                "Summary: " + (module.Summary ?? string.Empty),
-                "Observed: " + module.ObservedAtUtc.ToLocalTime().ToString("O"),
+                LanguageManager.T("Menu.DiagDetailModule") + ": " + module.Module,
+                LanguageManager.T("Menu.DiagDetailState") + ": " + module.State,
+                LanguageManager.T("Menu.DiagDetailReason") + ": " + (module.ReasonCode ?? string.Empty),
+                LanguageManager.T("Menu.DiagDetailSummary") + ": " + (module.Summary ?? string.Empty),
+                LanguageManager.T("Menu.DiagDetailObserved") + ": " + module.ObservedAtUtc.ToLocalTime().ToString("O"),
                 string.Empty,
-                "Facts:",
+                LanguageManager.T("Menu.DiagDetailFacts") + ":",
             };
             foreach (KeyValuePair<string, string> pair in module.Facts)
                 lines.Add($"  {pair.Key} = {pair.Value}");
@@ -307,6 +511,8 @@ namespace LiteMonitor.src.UI.SettingsPage
 
         private async Task RescanHardwareAsync()
         {
+            if (UI?.HardwareClient == null) return;
+            string title = LanguageManager.T("Menu.DiagTitle");
             try
             {
                 var result = await UI.HardwareClient.RequestFullRescanAsync();
@@ -321,8 +527,10 @@ namespace LiteMonitor.src.UI.SettingsPage
                         ["failureReason"] = result.FailureReason ?? string.Empty,
                     });
                 MessageBox.Show(
-                    result.Accepted ? $"Rescan requested ({result.State})." : $"Rescan rejected: {result.FailureReason}",
-                    "Diagnostics", MessageBoxButtons.OK,
+                    result.Accepted
+                        ? string.Format(LanguageManager.T("Menu.DiagRescanRequested"), result.State)
+                        : string.Format(LanguageManager.T("Menu.DiagRescanRejected"), result.FailureReason),
+                    title, MessageBoxButtons.OK,
                     result.Accepted ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
                 RefreshView();
             }
@@ -330,13 +538,14 @@ namespace LiteMonitor.src.UI.SettingsPage
             {
                 DiagnosticHub.Current.Record("sampling", DiagnosticSeverity.Error, "manual-rescan-failed",
                     context: new Dictionary<string, string> { ["error"] = ex.GetType().Name });
-                MessageBox.Show($"Rescan failed: {ex.GetType().Name}", "Diagnostics",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(string.Format(LanguageManager.T("Menu.DiagRescanFailed"), ex.GetType().Name),
+                    title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
 
         private void ExportPackage()
         {
+            string title = LanguageManager.T("Menu.DiagTitle");
             DiagnosticSnapshot snapshot;
             try
             {
@@ -344,8 +553,8 @@ namespace LiteMonitor.src.UI.SettingsPage
             }
             catch (Exception ex)
             {
-                MessageBox.Show("Snapshot failed: " + ex.GetType().Name, "Diagnostics",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(string.Format(LanguageManager.T("Menu.DiagSnapshotFailed"), ex.GetType().Name),
+                    title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
@@ -360,9 +569,9 @@ namespace LiteMonitor.src.UI.SettingsPage
 
             using var dialog = new SaveFileDialog
             {
-                Title = "Export diagnostics",
+                Title = LanguageManager.T("Menu.DiagExportTitle"),
                 FileName = preview.FileName,
-                Filter = "ZIP package (*.zip)|*.zip",
+                Filter = LanguageManager.T("Menu.DiagExportFilter"),
                 AddExtension = true,
                 OverwritePrompt = true,
             };
@@ -370,8 +579,10 @@ namespace LiteMonitor.src.UI.SettingsPage
 
             DiagnosticPackageExportResult result = _packageService.Export(dialog.FileName, input);
             MessageBox.Show(
-                result.Success ? $"Saved {result.Bytes} bytes." : $"Export failed: {result.ErrorCode}",
-                "Diagnostics",
+                result.Success
+                    ? string.Format(LanguageManager.T("Menu.DiagExportSaved"), result.Bytes)
+                    : string.Format(LanguageManager.T("Menu.DiagExportFailed"), result.ErrorCode),
+                title,
                 MessageBoxButtons.OK,
                 result.Success ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
         }

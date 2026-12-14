@@ -455,4 +455,54 @@ public sealed class I2PipeEndpointTests
             Assert.Equal(13, host.ExitCode); // 13 = 服务端拒绝
         }
     }
+
+    [Fact]
+    public void 单遍UTF8解码_全消息类型与Payload先于Header均正确还原()
+    {
+        var envelopes = new IpcEnvelope[]
+        {
+            new(new IpcHeader(1, 1, IpcProtocol.TypeHello, "s-all", 0, 1), new IpcHelloMessage(321, 100, "2.0")),
+            new(new IpcHeader(1, 1, IpcProtocol.TypeWelcome, "s-all", 0, 2), new IpcWelcomeMessage(true, null)),
+            new(new IpcHeader(1, 1, IpcProtocol.TypeHeartbeat, "s-all", 0, 3), new IpcHeartbeatMessage(HardwareState.Ready, "poll", 9, null, 200)),
+            new(new IpcHeader(1, 1, IpcProtocol.TypeCommand, "s-all", 44, 4), new IpcCommandMessage(IpcProtocol.OpGetCatalog, "{}")),
+            new(new IpcHeader(1, 1, IpcProtocol.TypeResponse, "s-all", 44, 5), new IpcResponseMessage(true, null, "{\"ok\":1}")),
+            new(new IpcHeader(1, 1, IpcProtocol.TypeGoodbye, "s-all", 0, 6), new IpcGoodbyeMessage("shutdown")),
+        };
+
+        foreach (IpcEnvelope env in envelopes)
+        {
+            IpcEnvelope decoded = IpcCodec.DecodeFrame(IpcCodec.Encode(env));
+            Assert.Equal(env.Header, decoded.Header);
+            switch (env.Header.Type)
+            {
+                case IpcProtocol.TypeHello:
+                    Assert.Equal(321, decoded.PayloadAs<IpcHelloMessage>().HostProcessId);
+                    break;
+                case IpcProtocol.TypeWelcome:
+                    Assert.True(decoded.PayloadAs<IpcWelcomeMessage>().Accepted);
+                    break;
+                case IpcProtocol.TypeHeartbeat:
+                    Assert.Equal(9, decoded.PayloadAs<IpcHeartbeatMessage>().ProgressSeq);
+                    break;
+                case IpcProtocol.TypeCommand:
+                    Assert.Equal(IpcProtocol.OpGetCatalog, decoded.PayloadAs<IpcCommandMessage>().Operation);
+                    break;
+                case IpcProtocol.TypeResponse:
+                    Assert.Equal("{\"ok\":1}", decoded.PayloadAs<IpcResponseMessage>().ResultJson);
+                    break;
+                case IpcProtocol.TypeGoodbye:
+                    Assert.Equal("shutdown", decoded.PayloadAs<IpcGoodbyeMessage>().Reason);
+                    break;
+            }
+        }
+
+        // Payload 先于 Header 出现且主版本不匹配（fallback 路径同样支持读取用于拒绝握手）
+        byte[] reversedJson = Encoding.UTF8.GetBytes(
+            "{\"Payload\":{\"HostProcessId\":654,\"HostStartTickMs\":55,\"HostVersion\":\"9.0\"}," +
+            "\"Header\":{\"Major\":99,\"Minor\":0,\"Type\":\"hello\",\"SessionId\":\"s-rev\",\"RequestId\":0,\"Sequence\":7}}");
+        IpcEnvelope reversed = IpcCodec.DecodeJson(reversedJson);
+        Assert.Equal(99, reversed.Header.Major);
+        Assert.Equal("s-rev", reversed.Header.SessionId);
+        Assert.Equal(654, reversed.PayloadAs<IpcHelloMessage>().HostProcessId);
+    }
 }

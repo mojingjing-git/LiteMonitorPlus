@@ -153,6 +153,7 @@ namespace LiteMonitor
             
             Settings? s;
             LoadFailure primaryFailure;
+            LoadFailure backupFailure = LoadFailure.None;
             lock (_ioLock)
             {
                 // 【C-1】tmp 带进程号后的配套清扫：上一次崩溃残留的他进程 tmp 在这里清掉。
@@ -183,7 +184,6 @@ namespace LiteMonitor
                 // 而真正的危险是把默认值当成用户配置、解锁后再写回去覆盖。
                 if (s == null && primaryFailure != LoadFailure.IoFailure)
                 {
-                    LoadFailure backupFailure;
                     s = TryLoadFile(BackupPath, out backupFailure);
 
                     if (backupFailure == LoadFailure.Corrupt)
@@ -211,6 +211,8 @@ namespace LiteMonitor
                 ReleaseSaveBlockFromIoFailure();
             }
 
+            bool firstRun = s is null && primaryFailure == LoadFailure.NotFound &&
+                backupFailure == LoadFailure.NotFound;
             s ??= new Settings();
 
             if (s.GroupAliases == null) s.GroupAliases = new Dictionary<string, string>();
@@ -225,6 +227,12 @@ namespace LiteMonitor
                 // Ensure TaskbarSortIndex has initial value
                 // ★ 同时对 MonitorItems 本身做可空防守：它来自 JSON 反序列化，理论上真可能为 null。
                 List<MonitorItemConfig> defaultItems = cfg.MonitorItems ?? new List<MonitorItemConfig>();
+                if (firstRun)
+                {
+                    cfg.HideMainForm = true;
+                    foreach (MonitorItemConfig item in defaultItems)
+                        item.VisibleInTaskbar = item.Key is "CPU.Temp" or "GPU.Temp" or "MEM.Load";
+                }
                 foreach (var item in defaultItems)
                 {
                     if (item.TaskbarSortIndex == 0)
@@ -258,16 +266,9 @@ namespace LiteMonitor
                 s.TaskbarPresetStyle = (Math.Abs(s.TaskbarFontSize - Settings.DEFAULT_TB_SIZE_REGULAR) < 0.1f) ? 0 : 1;
             }
 
-            // 【R3 §4.3-3.1/3.2】旧「实时玻璃」开关废弃迁移 —— **每次加载都执行**。
-            // ★ 不能放进 RebuildAndMigrateSettings：那只对 isLegacyConfig（TaskbarSortIndex 全零的
-            //   遗留配置）生效；放那里 ⇒ 普通用户永远不会被迁移——UI 开关已删、配置里仍是 true、
-            //   实时玻璃继续运行且**无任何入口可关闭**。
-            // ★ 字段保留（schema 兼容，不丢用户文件里的键）；UI 入口已随 R3 改动三移除，
-            //   GPU 路线的「实时桌面背景」是替代功能（2026-10-24 步 0 实测其在默认配置下可达）。
-            if (s.LiveGlassEnabled)
-            {
-                s.LiveGlassEnabled = false;
-            }
+            // 老配置经典主题迁移：若 Skin 为空或指向不存在/非 GPU 主题，则自动回落至默认 GPU 主题。
+            // 仅在内存态归一化，避免在只读加载或 IO 故障期间改写磁盘文件。
+            s.Skin = ThemeManager.ResolveValidSkinOrDefault(s.Skin);
 
             s.InternAllStrings();
 
@@ -310,12 +311,20 @@ namespace LiteMonitor
         /// 「凭据保护失败」时序列化中止、主文件与备份都不动（不落明文），
         /// 原因文本见 <see cref="LastCredentialProtectionError"/>（不含凭据值）。
         /// </summary>
+        /// <summary>
+        /// 瞬态运行时覆写过滤器（如全屏游戏自动切换临时情景期间）：
+        /// 后台自动保存调用 <see cref="TrySaveWithOutcome"/> 时返回已还原基线投影的副本，
+        /// 防止临时覆盖污染磁盘上的 <c>settings.json</c>。
+        /// </summary>
+        internal static Func<Settings, Settings>? TransientSaveSanitizer { get; set; }
+
         internal static SettingsSaveOutcome TrySaveWithOutcome(this Settings settings)
         {
             try
             {
                 BeforeSaveGateForTests?.Invoke();
-                lock (_ioLock) return TrySaveOutcomeLocked(settings);
+                Settings toPersist = TransientSaveSanitizer?.Invoke(settings) ?? settings;
+                lock (_ioLock) return TrySaveOutcomeLocked(toPersist);
             }
             catch (Exception ex)
             {
@@ -1130,9 +1139,11 @@ namespace LiteMonitor
         /// <summary>提交内存相关 Key 的公共前缀（"MEM.Commit."）。</summary>
         public const string CommittedMemoryKeyPrefix = "MEM.Commit.";
 
+        private static readonly object _maxRecordLock = new();
+        private static int _maxRecordSaveQueued;
+
         public static void UpdateMaxRecord(this Settings settings, string key, float val)
         {
-            bool changed = false;
             if (val <= 0 || float.IsNaN(val) || float.IsInfinity(val)) return;
             
             if (key.Contains("Clock") && val > 10000) return; 
@@ -1144,31 +1155,56 @@ namespace LiteMonitor
             // ★★★ [多显卡] 带序号的 Key ("GPU.1.Power") 归一化成基础 Key ("GPU.Power") 后再比对 ★★★
             string baseKey = GpuKey.ToBaseKey(key);
 
-            if (baseKey == "CPU.Power" && val > settings.RecordedMaxCpuPower) { settings.RecordedMaxCpuPower = val; changed = true; }
-            else if (baseKey == "SYS.Power" && val > settings.RecordedMaxSysPower) { settings.RecordedMaxSysPower = val; changed = true; }
-            else if (baseKey == "CPU.Clock" && val > settings.RecordedMaxCpuClock) { settings.RecordedMaxCpuClock = val; changed = true; }
-            else if (baseKey == "GPU.Power" && val > settings.RecordedMaxGpuPower) { settings.RecordedMaxGpuPower = val; changed = true; }
-            else if (baseKey == "GPU.Clock" && val > settings.RecordedMaxGpuClock) { settings.RecordedMaxGpuClock = val; changed = true; }
-            
-            else if (baseKey == "CPU.Fan" && val > settings.RecordedMaxCpuFan) { settings.RecordedMaxCpuFan = val; changed = true; }
-            else if (baseKey == "CPU.Pump" && val > settings.RecordedMaxCpuPump) { settings.RecordedMaxCpuPump = val; changed = true; }
-            else if (baseKey == "GPU.Fan" && val > settings.RecordedMaxGpuFan) { settings.RecordedMaxGpuFan = val; changed = true; }
-            else if (baseKey == "CASE.Fan" && val > settings.RecordedMaxChassisFan) { settings.RecordedMaxChassisFan = val; changed = true; }
-
-            // ★★★ [多显卡] 每张卡单独记一份峰值, 让各自的进度条独立自适应 ★★★
-            if (key != baseKey)
+            bool changed = false;
+            bool triggerSave = false;
+            lock (_maxRecordLock)
             {
-                if (!settings.RecordedMaxGpuDynamic.TryGetValue(key, out float cur) || val > cur)
+                if (baseKey == "CPU.Power" && val > settings.RecordedMaxCpuPower) { settings.RecordedMaxCpuPower = val; changed = true; }
+                else if (baseKey == "SYS.Power" && val > settings.RecordedMaxSysPower) { settings.RecordedMaxSysPower = val; changed = true; }
+                else if (baseKey == "CPU.Clock" && val > settings.RecordedMaxCpuClock) { settings.RecordedMaxCpuClock = val; changed = true; }
+                else if (baseKey == "GPU.Power" && val > settings.RecordedMaxGpuPower) { settings.RecordedMaxGpuPower = val; changed = true; }
+                else if (baseKey == "GPU.Clock" && val > settings.RecordedMaxGpuClock) { settings.RecordedMaxGpuClock = val; changed = true; }
+                
+                else if (baseKey == "CPU.Fan" && val > settings.RecordedMaxCpuFan) { settings.RecordedMaxCpuFan = val; changed = true; }
+                else if (baseKey == "CPU.Pump" && val > settings.RecordedMaxCpuPump) { settings.RecordedMaxCpuPump = val; changed = true; }
+                else if (baseKey == "GPU.Fan" && val > settings.RecordedMaxGpuFan) { settings.RecordedMaxGpuFan = val; changed = true; }
+                else if (baseKey == "CASE.Fan" && val > settings.RecordedMaxChassisFan) { settings.RecordedMaxChassisFan = val; changed = true; }
+
+                // ★★★ [多显卡] 每张卡单独记一份峰值, 通过写时复制替换字典避免并发读写修改异常 ★★★
+                if (key != baseKey)
                 {
-                    settings.RecordedMaxGpuDynamic[key] = val;
-                    changed = true;
+                    var currentMap = settings.RecordedMaxGpuDynamic;
+                    if (currentMap == null || !currentMap.TryGetValue(key, out float cur) || val > cur)
+                    {
+                        var nextMap = currentMap != null
+                            ? new Dictionary<string, float>(currentMap, currentMap.Comparer)
+                            : new Dictionary<string, float>();
+                        nextMap[key] = val;
+                        settings.RecordedMaxGpuDynamic = nextMap;
+                        changed = true;
+                    }
+                }
+
+                if (changed && (DateTime.Now - settings.LastAutoSaveTime).TotalSeconds > 30)
+                {
+                    settings.LastAutoSaveTime = DateTime.Now;
+                    triggerSave = true;
                 }
             }
 
-            if (changed && (DateTime.Now - settings.LastAutoSaveTime).TotalSeconds > 30)
+            if (triggerSave && Interlocked.CompareExchange(ref _maxRecordSaveQueued, 1, 0) == 0)
             {
-                settings.Save();
-                settings.LastAutoSaveTime = DateTime.Now;
+                _ = System.Threading.Tasks.Task.Run(() =>
+                {
+                    try
+                    {
+                        settings.TrySave();
+                    }
+                    finally
+                    {
+                        Interlocked.Exchange(ref _maxRecordSaveQueued, 0);
+                    }
+                });
             }
         }
     }

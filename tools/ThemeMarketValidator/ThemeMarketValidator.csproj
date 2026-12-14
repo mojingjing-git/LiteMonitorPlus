@@ -14,6 +14,7 @@
   <ItemGroup>
     <!-- 与客户端共用同一份源码；禁止在仓库脚本里复制校验规则。 -->
     <Compile Include="..\..\src\Plugins\ThemeMarketValidator.cs" Link="Shared\ThemeMarketValidator.cs" />
+    <Compile Include="..\..\src\Rendering\Configuration\ThemeSchemaRegistry.cs" Link="Shared\ThemeSchemaRegistry.cs" />
     <Compile Include="..\..\src\Rendering\Configuration\ThemeRenderingConfig.cs" Link="Shared\ThemeRenderingConfig.cs" />
   </ItemGroup>
 

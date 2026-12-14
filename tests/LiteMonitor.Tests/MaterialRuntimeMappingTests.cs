@@ -253,19 +253,18 @@ public sealed class MaterialRuntimeMappingTests
             }
         };
 
-        ForegroundThemeStyle expected = ForegroundThemeStyle.Default(MaterialKind.CyberPunk);
+        // 无 theme 对象时仍保留材质默认前景；传入 theme 时所有着色器家族统一消费主题字体与调色板。
+        ForegroundThemeStyle expectedDefault = ForegroundThemeStyle.Default(MaterialKind.CyberPunk);
         Assert.Equal(
-            expected,
-            MaterialRuntimeSettings.Create(
-                missing,
-                MaterialKind.CyberPunk,
-                theme).ForegroundTheme);
-        Assert.Equal(
-            expected,
-            MaterialRuntimeSettings.Create(
-                explicitDefault,
-                MaterialKind.CyberPunk,
-                theme).ForegroundTheme);
+            expectedDefault,
+            MaterialRuntimeSettings.Create(missing, MaterialKind.CyberPunk).ForegroundTheme);
+
+        ForegroundThemeStyle fromMissing = MaterialRuntimeSettings.Create(missing, MaterialKind.CyberPunk, theme).ForegroundTheme;
+        ForegroundThemeStyle fromExplicit = MaterialRuntimeSettings.Create(explicitDefault, MaterialKind.CyberPunk, theme).ForegroundTheme;
+        Assert.True(fromMissing.UsesThemeTypography);
+        Assert.Equal("Custom UI", fromMissing.UiFontFamily);
+        Assert.Equal("Custom Mono", fromMissing.ValueFontFamily);
+        Assert.Equal(fromMissing, fromExplicit);
     }
 
     [Fact]
@@ -317,15 +316,10 @@ public sealed class MaterialRuntimeMappingTests
 
         var legacy = new ThemeRenderingConfig
         {
-            Backend = ThemeRenderingConfig.LegacyBackend,
-            Material = ThemeRenderingConfig.LegacyMaterial
+            Backend = "legacy",
+            Material = "legacy"
         };
-        Assert.Empty(legacy.Validate());
-
-        legacy.Parameters["visualPreset"] =
-            JsonSerializer.SerializeToElement("default");
-        // "default" 语义等同缺省，对 legacy 主题合法（仅清掉命名预设），不应整份判无效。
-        Assert.Empty(legacy.Validate());
+        Assert.NotEmpty(legacy.Validate());
     }
 
     [Fact]
@@ -350,6 +344,74 @@ public sealed class MaterialRuntimeMappingTests
         Assert.Equal(
             (nint)448,
             Marshal.OffsetOf<MaterialFrameConstants>(nameof(MaterialFrameConstants.PaletteAccent)));
+    }
+
+    [Fact]
+    public void SceneMaterialLayoutBuilderStablySelectsTopTwelveGroupsByOrder()
+    {
+        var builder = ImmutableArray.CreateBuilder<SceneGroup>(15);
+        int[] orders = [20, 5, 1, 9, 5, 14, 2, 12, 3, 5, 8, 11, 0, 7, 13];
+        for (int i = 0; i < orders.Length; i++)
+        {
+            builder.Add(new SceneGroup(
+                StableId: $"g{i}",
+                Title: $"Group {i}",
+                Metrics: ImmutableArray<SceneMetric>.Empty,
+                Bounds: new LogicalRect(i * 100, 10, 80, 40),
+                Order: orders[i]));
+        }
+
+        var scene = new SceneSnapshot(
+            RenderingContractVersion.Core,
+            new RenderGenerations(1, 1, 1, 1, 1),
+            800,
+            600,
+            96,
+            builder.ToImmutable(),
+            ImmutableArray<SceneNotice>.Empty);
+
+        SceneMaterialLayout layout = SceneMaterialLayoutBuilder.Build(
+            scene,
+            MaterialKind.LiquidGlass,
+            800,
+            600,
+            new Rectangle(0, 0, 800, 600),
+            new Rectangle(0, 0, 800, 600),
+            hasLiveBackground: false,
+            animationSeconds: 0);
+
+        Assert.Equal(12, layout.GroupCount);
+        Assert.Equal(12f, layout.Constants.State.Y);
+
+        // Expected stable indices by Order (ties at Order=5 keep original order: 1, 4, 9):
+        // i=12(0), 2(1), 6(2), 8(3), 1(5), 4(5), 9(5), 13(7), 10(8), 3(9), 11(11), 7(12)
+        float[] expectedPanelX =
+        [
+            12 * 100 + 1,
+            2 * 100 + 1,
+            6 * 100 + 1,
+            8 * 100 + 1,
+            1 * 100 + 1,
+            4 * 100 + 1,
+            9 * 100 + 1,
+            13 * 100 + 1,
+            10 * 100 + 1,
+            3 * 100 + 1,
+            11 * 100 + 1,
+            7 * 100 + 1,
+        ];
+        Assert.Equal(expectedPanelX[0], layout.Constants.Panel0.X);
+        Assert.Equal(expectedPanelX[1], layout.Constants.Panel1.X);
+        Assert.Equal(expectedPanelX[2], layout.Constants.Panel2.X);
+        Assert.Equal(expectedPanelX[3], layout.Constants.Panel3.X);
+        Assert.Equal(expectedPanelX[4], layout.Constants.Panel4.X);
+        Assert.Equal(expectedPanelX[5], layout.Constants.Panel5.X);
+        Assert.Equal(expectedPanelX[6], layout.Constants.Panel6.X);
+        Assert.Equal(expectedPanelX[7], layout.Constants.Panel7.X);
+        Assert.Equal(expectedPanelX[8], layout.Constants.Panel8.X);
+        Assert.Equal(expectedPanelX[9], layout.Constants.Panel9.X);
+        Assert.Equal(expectedPanelX[10], layout.Constants.Panel10.X);
+        Assert.Equal(expectedPanelX[11], layout.Constants.Panel11.X);
     }
 
     private static ThemeRenderingConfig Configuration(string material, string preset) =>

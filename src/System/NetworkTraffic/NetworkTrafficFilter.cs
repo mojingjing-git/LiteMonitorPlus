@@ -187,46 +187,71 @@ public sealed class NetworkTrafficFilter
     {
         lock (_gate)
         {
-            long filteredSend = _sourceSendBytes - _excludedSendBytes;
-            long filteredRecv = _sourceReceiveBytes - _excludedReceiveBytes;
-            bool clamped = false;
-            // 非负钳制**只是边界保护**：它不掩盖窗口/适配器不匹配（那由 IsValid / UnattributedEvents 表达）。
-            if (filteredSend < 0) { filteredSend = 0; clamped = true; }
-            if (filteredRecv < 0) { filteredRecv = 0; clamped = true; }
-
-            double seconds = _realSeconds > 0 ? _realSeconds : 0;
-            double sendRate = seconds > 0 ? filteredSend / seconds : 0;
-            double recvRate = seconds > 0 ? filteredRecv / seconds : 0;
-
-            bool valid = _windowOpen && seconds > 0;
-            string? reason = valid ? null : "Window has no complete real-time interval yet.";
-
-            return new FilteredNetworkSnapshot(
-                IsValid: valid,
-                InvalidReason: reason,
-                WindowStartTicks: _windowStartTicks,
-                WindowEndTicks: _windowEndTicks,
-                RealIntervalSeconds: seconds,
-                SourceSendBytes: _sourceSendBytes,
-                SourceReceiveBytes: _sourceReceiveBytes,
-                ExcludedSendBytes: _excludedSendBytes,
-                ExcludedReceiveBytes: _excludedReceiveBytes,
-                FilteredSendBytes: filteredSend,
-                FilteredReceiveBytes: filteredRecv,
-                FilteredSendBytesPerSecond: sendRate,
-                FilteredReceiveBytesPerSecond: recvRate,
-                RulesVersion: _rulesVersion,
-                SessionGeneration: _sessionGeneration,
-                AdapterIfIndex: _adapterIfIndex >= 0 ? _adapterIfIndex : null,
-                EventsApplied: _eventsApplied,
-                DuplicateEventsSuppressed: _duplicateEventsSuppressed,
-                RetransmitBytesObserved: _retransmitBytesObserved,
-                CopyEventsObserved: _copyEventsObserved,
-                NegativeClamped: clamped,
-                UnattributedEvents: _unattributedEvents,
-                OtherAdapterEvents: _otherAdapterEvents,
-                AdapterAmbiguous: _adapterAmbiguous);
+            return BuildSnapshotUnsafe();
         }
+    }
+
+    /// <summary>在同一把锁内采集当前窗口快照并立即开启下一个测量窗口。</summary>
+    public FilteredNetworkSnapshot SnapshotAndResetWindow(long nowTicks, double realSeconds, int nextGeneration)
+    {
+        lock (_gate)
+        {
+            _windowEndTicks = nowTicks;
+            _realSeconds = realSeconds;
+            FilteredNetworkSnapshot snapshot = BuildSnapshotUnsafe();
+
+            _windowStartTicks = nowTicks;
+            _windowEndTicks = nowTicks;
+            _realSeconds = 0;
+            _sessionGeneration = nextGeneration;
+            _windowOpen = true;
+            _seen.Clear();
+            ResetCounters();
+            return snapshot;
+        }
+    }
+
+    private FilteredNetworkSnapshot BuildSnapshotUnsafe()
+    {
+        long filteredSend = _sourceSendBytes - _excludedSendBytes;
+        long filteredRecv = _sourceReceiveBytes - _excludedReceiveBytes;
+        bool clamped = false;
+        // 非负钳制只做边界保护，不掩盖窗口或适配器不匹配。
+        if (filteredSend < 0) { filteredSend = 0; clamped = true; }
+        if (filteredRecv < 0) { filteredRecv = 0; clamped = true; }
+
+        double seconds = _realSeconds > 0 ? _realSeconds : 0;
+        double sendRate = seconds > 0 ? filteredSend / seconds : 0;
+        double recvRate = seconds > 0 ? filteredRecv / seconds : 0;
+
+        bool valid = _windowOpen && seconds > 0;
+        string? reason = valid ? null : "Window has no complete real-time interval yet.";
+
+        return new FilteredNetworkSnapshot(
+            IsValid: valid,
+            InvalidReason: reason,
+            WindowStartTicks: _windowStartTicks,
+            WindowEndTicks: _windowEndTicks,
+            RealIntervalSeconds: seconds,
+            SourceSendBytes: _sourceSendBytes,
+            SourceReceiveBytes: _sourceReceiveBytes,
+            ExcludedSendBytes: _excludedSendBytes,
+            ExcludedReceiveBytes: _excludedReceiveBytes,
+            FilteredSendBytes: filteredSend,
+            FilteredReceiveBytes: filteredRecv,
+            FilteredSendBytesPerSecond: sendRate,
+            FilteredReceiveBytesPerSecond: recvRate,
+            RulesVersion: _rulesVersion,
+            SessionGeneration: _sessionGeneration,
+            AdapterIfIndex: _adapterIfIndex >= 0 ? _adapterIfIndex : null,
+            EventsApplied: _eventsApplied,
+            DuplicateEventsSuppressed: _duplicateEventsSuppressed,
+            RetransmitBytesObserved: _retransmitBytesObserved,
+            CopyEventsObserved: _copyEventsObserved,
+            NegativeClamped: clamped,
+            UnattributedEvents: _unattributedEvents,
+            OtherAdapterEvents: _otherAdapterEvents,
+            AdapterAmbiguous: _adapterAmbiguous);
     }
 
     private void ResetCounters()

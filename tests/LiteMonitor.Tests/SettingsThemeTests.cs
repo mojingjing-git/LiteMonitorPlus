@@ -10,6 +10,7 @@ using System.Windows.Forms;
 using LiteMonitor.src.Core;
 using LiteMonitor.src.UI.Controls;
 using LiteMonitor.src.UI.SettingsPage;
+using LiteMonitor.UI.Controls;
 using Xunit;
 
 namespace LiteMonitor.Tests
@@ -338,11 +339,11 @@ namespace LiteMonitor.Tests
         public void 明暗模式不改动悬浮窗皮肤字段()
         {
             var settings = new LiteMonitor.Settings();
-            settings.Skin = "DarkFlat_Classic";
+            settings.Skin = "CyberPunk_GPU";
 
             settings.SettingThemeMode = SettingThemeMode.Dark;
 
-            Assert.Equal("DarkFlat_Classic", settings.Skin);
+            Assert.Equal("CyberPunk_GPU", settings.Skin);
         }
 
         [Fact]
@@ -638,6 +639,216 @@ namespace LiteMonitor.Tests
 
                 Assert.NotEqual(light.Signature, dark.Signature);
                 Assert.True(light.LuminanceSum > dark.LuminanceSum);
+            });
+        }
+
+        [Fact]
+        public void 可折叠设置组收起后高度收缩且深浅切换无残留()
+        {
+            RunSta(() =>
+            {
+                SettingsThemeManager.OverrideSystemUsesLightThemeForTest(true);
+                try
+                {
+                    SettingsThemeManager.SetCommittedForTest(SettingThemeMode.Light);
+                    SettingsThemeManager.PushToUIColors(SettingsThemePalette.Light);
+
+                    using var host = new Panel { Width = 600, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
+                    using var wrapper = new Panel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
+                    using var group = new LiteSettingsGroup("测试可折叠", collapsible: true, expanded: true, summary: "摘要");
+                    group.AddItem(new LiteSettingsItem("示例", new LiteCheck(true)));
+                    wrapper.Controls.Add(group);
+                    host.Controls.Add(wrapper);
+                    host.PerformLayout();
+
+                    int expandedHeight = group.Height;
+                    group.SetExpanded(false);
+                    int collapsedHeight = group.Height;
+                    Assert.False(group.IsExpanded);
+                    Assert.True(collapsedHeight < expandedHeight, $"折叠后高度未收缩: collapsed={collapsedHeight}, expanded={expandedHeight}");
+
+                    group.SetExpanded(true);
+                    Assert.True(group.IsExpanded);
+                    Assert.Equal(expandedHeight, group.Height);
+
+                    SettingsThemeManager.SetCommittedForTest(SettingThemeMode.Dark);
+                    SettingsThemeManager.PushToUIColors(SettingsThemePalette.Dark);
+                    SettingsThemeApplier.Apply(host);
+                    Assert.Empty(ListLightArtifacts(host, darkExpected: true));
+
+                    SettingsThemeManager.SetCommittedForTest(SettingThemeMode.Light);
+                    SettingsThemeManager.PushToUIColors(SettingsThemePalette.Light);
+                    SettingsThemeApplier.Apply(host);
+                    Assert.Empty(ListLightArtifacts(host, darkExpected: false));
+                }
+                finally
+                {
+                    SettingsThemeManager.SetCommittedForTest(SettingThemeMode.System);
+                    SettingsThemeManager.PushToUIColors(SettingsThemePalette.Light);
+                }
+            });
+        }
+
+        [Fact]
+        public void 滑块控件静默赋值保留自定义值且步进交互触发事件及深浅切换无残留()
+        {
+            RunSta(() =>
+            {
+                try
+                {
+                    SettingsThemeManager.SetCommittedForTest(SettingThemeMode.Light);
+                    SettingsThemeManager.PushToUIColors(SettingsThemePalette.Light);
+
+                    using var slider = new LiteSliderInput(180, 1200, 10, 240, v => $"{v} px");
+                    using var host = new Panel();
+                    host.Controls.Add(slider);
+
+                    int events = 0;
+                    slider.ValueChanged += (_, _) => events++;
+
+                    slider.SetValueSilent(315);
+                    Assert.Equal(315, slider.Value);
+                    Assert.Equal(0, events);
+
+                    slider.Value = 317;
+                    Assert.Equal(320, slider.Value);
+                    Assert.Equal(1, events);
+
+                    SettingsThemeManager.SetCommittedForTest(SettingThemeMode.Dark);
+                    SettingsThemeManager.PushToUIColors(SettingsThemePalette.Dark);
+                    SettingsThemeApplier.Apply(host);
+                    Assert.Empty(ListLightArtifacts(host, darkExpected: true));
+
+                    SettingsThemeManager.SetCommittedForTest(SettingThemeMode.Light);
+                    SettingsThemeManager.PushToUIColors(SettingsThemePalette.Light);
+                    SettingsThemeApplier.Apply(host);
+                    Assert.Empty(ListLightArtifacts(host, darkExpected: false));
+                }
+                finally
+                {
+                    SettingsThemeManager.SetCommittedForTest(SettingThemeMode.System);
+                    SettingsThemeManager.PushToUIColors(SettingsThemePalette.Light);
+                }
+            });
+        }
+
+        [Fact]
+        public void 导航分组标题折叠切换触发事件且深浅切换无残留()
+        {
+            RunSta(() =>
+            {
+                try
+                {
+                    SettingsThemeManager.SetCommittedForTest(SettingThemeMode.Light);
+                    SettingsThemeManager.PushToUIColors(SettingsThemePalette.Light);
+
+                    using var header = new LiteNavSectionHeader("高级与排障", collapsible: true, expanded: false);
+                    using var host = new Panel();
+                    host.Controls.Add(header);
+
+                    int toggled = 0;
+                    header.ExpandedChanged += (_, _) => toggled++;
+
+                    header.SetExpanded(true, raiseEvent: true);
+                    Assert.True(header.IsExpanded);
+                    Assert.Equal(1, toggled);
+
+                    SettingsThemeManager.SetCommittedForTest(SettingThemeMode.Dark);
+                    SettingsThemeManager.PushToUIColors(SettingsThemePalette.Dark);
+                    SettingsThemeApplier.Apply(host);
+                    Assert.Empty(ListLightArtifacts(host, darkExpected: true));
+
+                    SettingsThemeManager.SetCommittedForTest(SettingThemeMode.Light);
+                    SettingsThemeManager.PushToUIColors(SettingsThemePalette.Light);
+                    SettingsThemeApplier.Apply(host);
+                    Assert.Empty(ListLightArtifacts(host, darkExpected: false));
+                }
+                finally
+                {
+                    SettingsThemeManager.SetCommittedForTest(SettingThemeMode.System);
+                    SettingsThemeManager.PushToUIColors(SettingsThemePalette.Light);
+                }
+            });
+        }
+
+        [Fact]
+        public void 场景页诊断页与硬件页深浅切换无浅色或深色残留()
+        {
+            RunSta(() =>
+            {
+                string oldLang = LanguageManager.CurrentLang;
+                try
+                {
+                    LanguageManager.Load("zh");
+                    SettingsThemeManager.SetCommittedForTest(SettingThemeMode.Light);
+                    SettingsThemeManager.PushToUIColors(SettingsThemePalette.Light);
+
+                    using var scenario = new ScenarioPage();
+                    using var diag = new DiagnosticPage();
+                    using var hw = new SystemHardwarPage();
+                    hw.SetContext(new Settings(), null!, null!);
+
+                    using var host = new Panel { Size = new Size(700, 600) };
+                    host.Controls.Add(scenario);
+                    host.Controls.Add(diag);
+                    host.Controls.Add(hw);
+
+                    SettingsThemeManager.SetCommittedForTest(SettingThemeMode.Dark);
+                    SettingsThemeManager.PushToUIColors(SettingsThemePalette.Dark);
+                    SettingsThemeApplier.Apply(host);
+                    var darkOffenders = ListLightArtifacts(host, darkExpected: true);
+                    Assert.True(darkOffenders.Count == 0,
+                        "深色下仍残留浅底色控件: " + string.Join(" | ", darkOffenders.Take(8)));
+
+                    SettingsThemeManager.SetCommittedForTest(SettingThemeMode.Light);
+                    SettingsThemeManager.PushToUIColors(SettingsThemePalette.Light);
+                    SettingsThemeApplier.Apply(host);
+                    var lightOffenders = ListLightArtifacts(host, darkExpected: false);
+                    Assert.True(lightOffenders.Count == 0,
+                        "切回浅色后仍残留深底色控件: " + string.Join(" | ", lightOffenders.Take(8)));
+                }
+                finally
+                {
+                    LanguageManager.Load(oldLang);
+                    SettingsThemeManager.SetCommittedForTest(SettingThemeMode.System);
+                    SettingsThemeManager.PushToUIColors(SettingsThemePalette.Light);
+                }
+            });
+        }
+
+        [Fact]
+        public void 硬件页IP排除未启用时不显示橙色告警()
+        {
+            RunSta(() =>
+            {
+                string oldLang = LanguageManager.CurrentLang;
+                try
+                {
+                    LanguageManager.Load("zh");
+                    SettingsThemeManager.SetCommittedForTest(SettingThemeMode.Light);
+                    SettingsThemeManager.PushToUIColors(SettingsThemePalette.Light);
+
+                    using var hw = new SystemHardwarPage();
+                    hw.SetContext(new Settings { IpTrafficExclusionEnabled = false }, null!, null!);
+                    hw.OnShow();
+
+                    var warnLabels = new List<string>();
+                    Walk(hw, c =>
+                    {
+                        if (c is Label lbl && !string.IsNullOrWhiteSpace(lbl.Text) &&
+                            lbl.ForeColor.ToArgb() == UIColors.TextWarn.ToArgb())
+                        {
+                            warnLabels.Add(lbl.Text);
+                        }
+                    });
+                    Assert.Empty(warnLabels);
+                }
+                finally
+                {
+                    LanguageManager.Load(oldLang);
+                    SettingsThemeManager.SetCommittedForTest(SettingThemeMode.System);
+                    SettingsThemeManager.PushToUIColors(SettingsThemePalette.Light);
+                }
             });
         }
 

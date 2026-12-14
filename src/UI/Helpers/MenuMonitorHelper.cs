@@ -43,6 +43,24 @@ namespace LiteMonitor.src.UI.Helpers
             monitorRoot.DropDownItems.Add(new ToolStripSeparator());
 
             // --- 内部辅助函数：首次开启时的最大值设定引导 ---
+            bool restoringCheck = false;
+            bool SaveVisibility(ToolStripMenuItem item, bool previousCheck, Action restoreVisibility)
+            {
+                if (cfg.TrySave())
+                {
+                    AppActions.ApplyMonitorLayout(cfg, ui, form, rebuildMenus: false);
+                    return true;
+                }
+
+                restoreVisibility();
+                restoringCheck = true;
+                try { item.Checked = previousCheck; }
+                finally { restoringCheck = false; }
+                MessageBox.Show(form, LanguageManager.T("Menu.MonitorVisibilitySaveFailed"),
+                    "LiteMonitor++", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+
             void CheckAndRemind(string name)
             {
                 if (cfg.MaxLimitTipShown) return;
@@ -77,12 +95,11 @@ namespace LiteMonitor.src.UI.Helpers
             // [Optimization] Shared handler for Taskbar items
             EventHandler onTaskbarItemCheck = (s, e) => 
             {
-                if (s is ToolStripMenuItem item && item.Tag is MonitorItemConfig conf)
+                if (!restoringCheck && s is ToolStripMenuItem item && item.Tag is MonitorItemConfig conf)
                 {
+                    bool previous = conf.VisibleInTaskbar;
                     conf.VisibleInTaskbar = item.Checked;
-                    cfg.Save();
-                    // 在菜单交互中，无需重建菜单 (rebuildMenus: false)
-                    AppActions.ApplyMonitorLayout(cfg, ui, form, rebuildMenus: false);
+                    if (!SaveVisibility(item, previous, () => conf.VisibleInTaskbar = previous)) return;
 
                     if (item.Checked && IsHardwareItem(conf.Key))
                     {
@@ -110,12 +127,11 @@ namespace LiteMonitor.src.UI.Helpers
             // [Optimization] Shared handler for Panel items
             EventHandler onPanelItemCheck = (s, e) => 
             {
-                if (s is ToolStripMenuItem item && item.Tag is MonitorItemConfig conf)
+                if (!restoringCheck && s is ToolStripMenuItem item && item.Tag is MonitorItemConfig conf)
                 {
+                    bool previous = conf.VisibleInPanel;
                     conf.VisibleInPanel = item.Checked;
-                    cfg.Save();
-                    // 在菜单交互中，无需重建菜单 (rebuildMenus: false)
-                    AppActions.ApplyMonitorLayout(cfg, ui, form, rebuildMenus: false);
+                    if (!SaveVisibility(item, previous, () => conf.VisibleInPanel = previous)) return;
 
                     if (item.Checked && IsHardwareItem(conf.Key))
                     {
@@ -260,13 +276,15 @@ namespace LiteMonitor.src.UI.Helpers
                         // 事件: 状态改变时同步到所有子项
                         groupItem.CheckedChanged += (s, e) => 
                         {
-                            bool newState = groupItem.Checked;
+                            if (restoringCheck) return;
+                            var previous = g.Select(x => (Item: x, Visible: x.VisibleInPanel)).ToArray();
                             foreach (var itemConfig in g)
-                                itemConfig.VisibleInPanel = newState;
-                            
-                            cfg.Save();
-                            // 在菜单交互中，无需重建菜单 (rebuildMenus: false)
-                            AppActions.ApplyMonitorLayout(cfg, ui, form, rebuildMenus: false);
+                                itemConfig.VisibleInPanel = groupItem.Checked;
+                            SaveVisibility(groupItem, previous.Any(x => x.Visible), () =>
+                            {
+                                foreach (var entry in previous)
+                                    entry.Item.VisibleInPanel = entry.Visible;
+                            });
                         };
                         
                         monitorRoot.DropDownItems.Add(groupItem);

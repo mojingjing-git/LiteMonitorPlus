@@ -16,7 +16,8 @@ LiteMonitor++ 是面向 Windows 的桌面硬件监控器，技术栈为 .NET 8 /
 | `LiteMonitor.Contracts`（`src/Contracts/`） | `net8.0` / 类库 | 跨进程共享的接口与数据传输对象 | 无任何 NuGet 包依赖 |
 | `LiteMonitor.HardwareHost`（`src/HardwareHost/`） | `net8.0-windows` / WinExe，无 WinForms | 独立的硬件采样子进程 | `LiteMonitor.Contracts`、LibreHardwareMonitorLib |
 | `LiteMonitor++.Updater`（`LiteMonitor.Updater/`） | `net8.0-windows` / WinExe，自包含 + 单文件，`win-x64` | 独立更新器，负责在主程序不运行的窗口内替换程序文件 | 无项目引用 |
-| `LiteMonitor.Cli`（`src/Cli/`） | `net8.0-windows` / 控制台 Exe | 主题市场包的命令行校验工具 | 无项目引用；以 `Compile Include` 共享源文件 |
+| `LiteMonitor.Cli`（`src/Cli/`） | `net8.0-windows` / 控制台 Exe | 开放主题 Schema 导出、模板脚手架、严格校验、诊断剖析与离屏渲染 CLI | 无项目引用；以 `Compile Include` 共享 `ThemeSchemaRegistry` / `ThemeRenderingConfig` / `ThemeMarketValidator`，`theme-render` 调起 `ThemeRenderHost` |
+| `ThemeRenderHost`（`tools/ThemeRenderHost/`） | `net8.0-windows` / 控制台 Exe | 无头离屏 GPU 主题渲染宿主，供 `LiteMonitor.Cli theme-render` 调用 | 引用 `LiteMonitor++`（消费 `OffscreenThemeRenderer`） |
 
 ### 1.2 生效的依赖约束
 
@@ -24,7 +25,7 @@ LiteMonitor++ 是面向 Windows 的桌面硬件监控器，技术栈为 .NET 8 /
 - **`LiteMonitor.HardwareHost` 不得引用主程序。** 采样进程承载 LibreHardwareMonitorLib 的驱动访问，引用主程序会把 WinForms 与界面依赖拖入采样路径。
 - **主程序对 `LiteMonitor.HardwareHost` 的项目引用设置 `ReferenceOutputAssembly=false`。** 主程序不在编译期链接 Host 程序集，两者只经命名管道交换契约消息；构建顺序与产物落位由 `LiteMonitor.csproj` 的 `CopyHardwareHostToOutput` 目标负责。
 - **`LiteMonitor.Cli` 不得引用主程序。** 主程序是 WinExe 且拖入 System.Drawing；CLI 必须在无 WinForms 依赖的环境中运行，因此它启用 `InvariantGlobalization=true`，并用 `THEME_MARKET_CLI` 编译符号排除依赖 System.Drawing 的类型解析分支。
-- **主题校验规则必须保持单一来源。** CLI 通过 `Compile Include` 引用 `src/Plugins/ThemeMarketValidator.cs` 与 `src/Rendering/Configuration/ThemeRenderingConfig.cs`，复制一份校验逻辑属于违规。
+- **主题 Schema 与校验规则保持单一来源。** CLI 通过 `Compile Include` 引用 `src/Rendering/Configuration/ThemeSchemaRegistry.cs`、`src/Rendering/Configuration/ThemeRenderingConfig.cs` 与 `src/Plugins/ThemeMarketValidator.cs`，避免跨项目复制规则。
 
 ### 1.3 进程关系
 
@@ -57,12 +58,11 @@ LiteMonitor++ 是面向 Windows 的桌面硬件监控器，技术栈为 .NET 8 /
               │                                 ▼
               └────────── 主程序的 IHardwareClient 实现 ◀────┘
 
-   ┌───────────────────────────┐
-   │ LiteMonitor.Cli           │  控制台 Exe
-   │ Compile Include:          │──▶ src/Plugins/ThemeMarketValidator.cs
-   │   ThemeMarketValidator.cs │    src/Rendering/Configuration/ThemeRenderingConfig.cs
-   │   ThemeRenderingConfig.cs │
-   └───────────────────────────┘
+   ┌───────────────────────────────┐
+   │ LiteMonitor.Cli               │  控制台 Exe
+   │ Compile Include:              │──▶ ThemeSchemaRegistry / ThemeRenderingConfig / ThemeMarketValidator
+   │   + theme-render 子进程调用    │──▶ tools/ThemeRenderHost (OffscreenThemeRenderer)
+   └───────────────────────────────┘
 ```
 
 ---
@@ -73,13 +73,13 @@ LiteMonitor++ 是面向 Windows 的桌面硬件监控器，技术栈为 .NET 8 /
 
 | 层 | 目录 | 职责 | 代表类型 |
 | --- | --- | --- | --- |
-| 呈现层 | `src/UI` | WinForms 窗口、自绘渲染、菜单与设置页、面板与任务栏的绘制和交互 | `UIController`、`MainForm_Transparent`、`UIRenderer`、`HorizontalRenderer`、`TaskbarRenderer`、`UILayout`、`AppearanceRuntime`、`LiveGlassController`、`MenuManager`、`Decor/*` |
-| 渲染层 | `src/Rendering` | Direct3D 11 / Direct2D 的 GPU 渲染路线：设备与适配器管理、场景与材质构建、呈现调度、背景帧获取、失败降级 | `GpuSceneRenderer`、`GpuPresentationHostController`、`D3D11DeviceService`、`GpuAdapterSelector`、`GpuResourceLedger`、`DesktopDuplicationFrameSource`、`GpuFailureFallbackScheduler`、`CapturePolicyCleanupPolicy` |
-| 领域层 | `src/Core` | 设置模型与持久化、指标 Key 与单位口径、GPU 分组与标题解析、主题解析与生效、历史记录、告警与趋势、动作编排 | `Settings`、`SettingsHelper`、`SettingsProjection`、`MetricItem`、`MetricUtils`、`MetricLabelResolver`、`GpuRegistry`、`ThemeManager`、`ThemeColorParser`、`TrafficLogger`、`HardwareHistoryLogger`、`LanguageManager`、`Actions/*`、`Alerts/*`、`Trends/*`、`Scenarios/*` |
-| 采集层 | `src/System` | 硬件采样与快照发布、采样需求登记、跨进程管道客户端与监督器、网络流量采集、Web 服务、背景捕获、InfoService | `HardwareMonitor`、`HardwareClientAdapter`、`SnapshotPublisher`、`DemandRegistry`、`HardwareSamplingCoordinator`、`PipeHardwareClient`、`HardwareHostSupervisor`、`EtwNetworkTrafficEventSource`、`LiteWebServer` |
-| 插件层 | `src/Plugins` | 声明式 JSON 插件的加载与执行、插件市场与主题市场的安装、发布与校验 | `PluginManager`、`PluginExecutor`、`PluginProcessor`、`PluginMarket`、`ThemeMarket`、`ThemeMarketValidator` |
+| 呈现层 | `src/UI` | WinForms 窗口、GPU 呈现编排、不可用占位、任务栏渲染宿主、全屏能效切换、Win11 DWM 原生框架、菜单与延迟加载可缩放设置窗体 | `UIController`、`MainForm_Transparent`、`TaskbarForm`、`TaskbarRenderer`、`UILayout`、`HorizontalLayout`、`WindowAppearanceController`、`FullscreenPowerController`、`DwmWindowChromeHelper`、`SettingsForm`、`MenuManager` |
+| 渲染层 | `src/Rendering` | Direct3D 11 / Direct2D 1.1 / DirectComposition 的多 Pass GPU 渲染管线：6 大家族着色器调度、HDR 感知桌面捕获、壁纸光学透镜、任务栏 D2D 渲染器、Bento 网格/圆环/内联趋势前景、脏驱动空闲休眠与离屏渲染 | `GpuSceneRenderer`、`GpuRenderGraph`、`TaskbarDirect2DRenderer`、`DirectCompositionBridge`、`OffscreenThemeRenderer`、`DisplayConfigHdrHelper`、`WallpaperBackdropService`、`RenderDemandTracker`、`ThemeSchemaRegistry`、`D3D11DeviceService` |
+| 领域层 | `src/Core` | 设置模型与持久化、指标 Key 与单位口径、插件可视化契约与趋势读取接口、GPU 分组与标题解析、GPU 主题解析与版本校验、历史记录、告警与趋势、动作编排 | `Settings`、`SettingsHelper`、`SettingsProjection`、`MetricItem`、`MetricUtils`、`PluginVisualization`、`ITrendSeriesReader`、`GpuRegistry`、`ThemeManager`、`ThemeColorParser`、`TrafficLogger`、`HardwareHistoryLogger`、`LanguageManager`、`Actions/*`、`Alerts/*`、`Trends/*`、`Scenarios/*` |
+| 采集层 | `src/System` | 硬件采样与快照发布、采样需求登记、跨进程管道客户端与监督器、网络流量采集、模块化 Web 服务、InfoService | `HardwareMonitor`、`HardwareClientAdapter`、`SnapshotPublisher`、`DemandRegistry`、`HardwareSamplingCoordinator`、`PipeHardwareClient`、`HardwareHostSupervisor`、`EtwNetworkTrafficEventSource`、`LiteWebServer` |
+| 插件层 | `src/Plugins` | 声明式 JSON 插件的加载、原生可视化输出缓存（进度条/圆环/趋势曲线）与执行、插件市场与主题市场的安装、发布与校验 | `PluginManager`、`PluginExecutor`、`PluginVisualStateStore`、`PluginProcessor`、`PluginMarket`、`ThemeMarket`、`ThemeMarketValidator` |
 | 诊断层 | `src/Diagnostics` | 进程内有界诊断事件、状态快照、敏感信息脱敏、诊断包导出 | `DiagnosticHub`、`DiagnosticEventStore`、`DiagnosticSnapshot`、`DiagnosticRedaction`、`DiagnosticPackageService` |
-| 主题工作室 | `src/ThemeEditor` | 主题的可视化编辑、属性目录、实时预览、撤销历史、导出与提交市场 | `ThemeStudioForm`、`ThemeStudioLauncher`、`ThemeEditorForm`、`ThemePropertyCatalog`、`ThemeDocumentStore`、`ThemePreviewControl`、`GpuThemePreviewControl`、`ThemeExportService` |
+| 主题工作室 | `src/ThemeEditor` | GPU 主题的可视化编辑、属性目录、GPU 与任务栏预览、撤销历史、导出与提交市场 | `ThemeStudioForm`、`ThemeStudioLauncher`、`ThemePropertyCatalog`、`ThemeDocumentStore`、`ThemePreviewControl`、`GpuThemePreviewControl`、`ThemeExportService` |
 
 ### 2.2 依赖方向图
 
@@ -118,7 +118,7 @@ LiteMonitor++ 是面向 Windows 的桌面硬件监控器，技术栈为 .NET 8 /
 
    ┌───────────────────────────────────────────────────┐
    │  主题工作室  src/ThemeEditor                      │
-   │  依赖 领域层 + 渲染层（预览）+ 背景捕获链（预览）    │
+   │  依赖 领域层 + 渲染层（GPU 预览）+ 呈现层（任务栏预览） │
    └───────────────────────────────────────────────────┘
 ```
 
@@ -353,7 +353,7 @@ Host 的 GPU 标题来自 client 目录：`SessionEpoch` 变化时先清空 `Gpu
 - 命令超时**不等于**底层操作已取消：超时的非幂等操作保留有界操作记录，新请求得到明确的忙碌状态或操作 ID，不重复发起底层非幂等操作。
 - **一个等待方取消不取消共享操作**，取消只作用于各自的等待。
 - 迟到的应答按未知请求 ID 丢弃并计数。
-- 断线后拒绝新操作；快照仍可读，过期的快照标记为 `Stale`。
+- 断线后拒绝新操作并立即清空快照缓存，随后读取返回空快照（`BatchId = 0`、空样本集）；仅在会话存活而采样停滞超时时将现有快照降级标记为 `Stale`。
 - 断线重连后重放最新期望配置与有效需求。
 - 同一操作的并发请求合并为同一个在途任务。
 - 待应答表容量上限 64，需求消费者数量上限 64，需求命令独立期限 2 秒，命令等待兜底宽限 250 毫秒，操作轮询间隔 100 毫秒。
@@ -374,14 +374,14 @@ Host 的 GPU 标题来自 client 目录：`SessionEpoch` 变化时先清空 `Gpu
 `HardwareHostSupervisor`（`src/System/Pipe/`）由主程序拥有，负责启动、握手、监督、重启与回收 Host。
 
 ```
-   Stopped ──▶ Starting ──▶ Ready ──┬──▶ Unresponsive ──┐
-      ▲                            │                      │
-      │                            └──▶ Disconnected ────┤
-      │                                                   ▼
-      └──────────── Starting ◀──── Backoff ◀───────────────┘
+   Stopped ──▶ Starting ──▶ Ready ──▶ Unresponsive ──▶ Degraded（退避等待）
+      ▲                                                      │
+      └──────────── Starting ◀───────────────────────────────┘
+
+
 ```
 
-另有 `Degraded`（服务可用但功能受限）与 `Stopping`（关闭中）两个状态。状态迁移会触发 `Transitioned` 事件，记录原因与 Host PID。
+完整状态枚举 `HardwareState` 仅包含 `Stopped`、`Starting`、`Ready`、`Degraded`、`Unresponsive`、`Stopping` 六态，不含独立的 `Disconnected` 或 `Backoff` 状态；断连表示为 `Unresponsive` 附带 `host-disconnected:*` 原因串，退避等待表示为 `Degraded` 附带 `backoff-{n}s:{reason}` 原因串。状态迁移会触发 `Transitioned` 事件，记录原因与 Host PID。
 
 **期限与阈值**（`HardwareHostSupervisorOptions` 的默认值）
 
@@ -452,27 +452,15 @@ Host 的 GPU 标题来自 client 目录：`SessionEpoch` 变化时先清空 `Gpu
 - **呈现调度**：`GpuSceneRenderer`、`GpuPresentationHostController`、`PresentationSession`、`GpuPresentationSessionOwner`、`FrameScheduling`。
 - **失败降级**：`GpuFailureFallbackScheduler`、`CapturePolicyCleanupPolicy`。
 
-### 6.2 两条背景捕获链互不共享
+### 6.2 实时桌面捕获链
 
-仓库中存在两条彼此独立的背景帧获取链。它们在命名空间、捕获 API、帧载荷类型和消费者上都不重合，**不得共享帧缓冲，也不得互相回退到对方的帧类型**。
+实时桌面背景仅由 `src/Rendering/Capture/`（命名空间 `LiteMonitor.Rendering.Capture`）单链承担：
 
-| 维度 | 链 A：`src/System/Backdrop/` | 链 B：`src/Rendering/Capture/` |
-| --- | --- | --- |
-| 命名空间 | `LiteMonitor.src.SystemServices.Backdrop` | `LiteMonitor.Rendering.Capture` |
-| 捕获 API | GDI+ / Windows 屏幕捕获 | DXGI Desktop Duplication |
-| 抽象 | `IBackdropFrameSource` | `IBackgroundFrameSource` / `IBackgroundFrameLease` |
-| 帧载荷 | `System.Drawing.Image` | `IBackgroundFrameLease`（`GpuDesktopFrameLease` 持有 `ID3D11Texture2D`） |
-| 核心实现 | `ScreenCaptureFrameSource`（只作单次抓屏原语）、`BackdropCaptureService`、`BackdropCaptureAdapters`、`BackdropCaptureNative` | `DesktopDuplicationFrameSource` |
-| 消费者 | `src/UI/LiveGlassController` → `src/UI/AppearanceRuntime` | `src/Rendering/Presentation/GpuSceneRenderer` |
-
-**链 A 的帧所有权契约**（`IBackdropFrameSource`）
-
-- `TryGetFrame` 返回的帧是**借用**引用，调用方与背景渲染器均不得释放它，释放责任始终在生产者（后台捕获服务）一侧。
-- 该接口不启动任何抓屏、计时器或后台任务；何时抓屏由实现方决定。
-- 实现方必须能报告不可用原因（`UnavailableReason`），否则降级无法诊断。
-- `IsPreview` 必须如实声明：真实捕获后端返回 `false`，固定样例图提供者返回 `true`。诊断中底图来源据此区分 `LiveFrame` 与 `PreviewFrame`。
-
-**链 B 的结果枚举**（`DesktopCaptureResult`）：`FrameAvailable`、`LastFrameRetained`、`NoFrameYet`、`AccessLost`、`Failed`、`StaleGeneration`、`Disposed`。
+- **捕获 API**：DXGI Desktop Duplication，HDR 显示器优先通过 `IDXGIOutput5.DuplicateOutput1` 获取 `R16G16B16A16_Float` 纹理并读取 Windows CCD `SDRWhiteLevel` 做色调映射归一化，SDR 显示器获取 `B8G8R8A8_UNorm` 纹理。
+- **核心抽象**：`IBackgroundFrameSource` / `IBackgroundFrameLease`（实现为 `DesktopDuplicationFrameSource` 与持有 `ID3D11Texture2D` 的 `GpuDesktopFrameLease`）。
+- **所有权模型**：单次所有权租约，由 `GpuSceneRenderer` 在绘制结束的 `finally` 中释放。
+- **取帧结果枚举**（`DesktopCaptureResult`）：`FrameAvailable`、`LastFrameRetained`、`NoFrameYet`、`AccessLost`、`Failed`、`StaleGeneration`、`Disposed`。
+- **适用边界**：仅对 `liquid_glass`（默认预设）且开启实时桌面背景并接受 WDA 政策时启用；赛博朋克与命名视觉预设恒为零桌面捕获。
 
 ---
 
@@ -516,16 +504,17 @@ Host 的 GPU 标题来自 client 目录：`SessionEpoch` 变化时先清空 `Gpu
 - **入口**：`ThemeStudioLauncher.Open(MainForm, Settings, UIController?)`，由 `src/UI/MenuManager.cs` 调用。
 - **应用路径复用既有能力**：工作室通过 `ThemeStudioForm.IThemeApplyGateway` 接口把"保存后生效"回注主程序，应用动作复用 `AppActions.ApplyThemeAndLayout`；不反射 `MainForm` 的私有字段，也不另设一套设置写入路径。
 - **持久化前必须预检**：主题文件先经 `ThemeManager.Inspect` 检视，坏 JSON 或缺失文件不得先落盘再静默套用默认主题。
-- **文档模型**：`ThemeDocumentStore`、`ThemeDocumentSession`、`ThemeDocumentHistory`、`ThemeEditHistory` 支撑编辑与撤销。
+- **文档模型**：`ThemeDocumentStore`、`ThemeDocumentSession`、`ThemeDocumentHistory` 支撑 GPU 主题编辑与撤销。
 - **属性目录**：`ThemePropertyCatalog` 与 `ThemePropertyCatalog.Gpu` 描述可编辑属性集合。
-- **预览**：`ThemePreviewControl` 走链 A 的背景帧，`GpuThemePreviewControl` 走链 B 的 GPU 预览。
+- **预览**：`ThemePreviewControl` 托管 `GpuThemePreviewControl`（竖屏与横屏 GPU 预览，不可用时绘制中性占位），任务栏形态由 `TaskbarPreviewControl` 常规绘制。
 - **对外产出**：`ThemeExportService`、`ThemeFileService` 负责导出与文件读写，`ThemeSubmissionDialog` 负责提交到主题市场。
 
 ---
 
 ## 10. Web 服务
 
-- `src/System/WebServer/` 提供 `LiteWebServer`（TCP 监听 + WebSocket 会话）、`WebSessionManager`、`WebServerAccessPolicy`、`WebThemeCss`、`WebPageContent`。
+- `src/System/WebServer/` 提供模块化 Web 服务栈：`LiteWebServer`、`WebSessionManager`、`WebHttpCodec`、`WebAuthSessionStore`、`WebRequestAuthorityResolver`、`WebStaticAssetHandler`、`WebApiRouter`、`WebSocketTransport`、`WebServerAccessPolicy`、`WebThemeCss`、`WebPageContent`（内嵌 `resources/web/{index.html,app.css,app.js}`）。
+- **严格零内联 CSP 与可选远程控制**：静态页面与 `/assets/*` 采用无 `'unsafe-inline'` CSP 策略且不触发硬件采样需求；`/api/control/*` 远程主题与情景切换默认关闭（`WebServerRemoteControlEnabled = false`），开启后受主会话、CSRF 头与白名单校验保护。
 - **数据来源统一走 `HardwareGateway`**：`NetworkIP`、`GetSampleValue`、`RequestSamplingAsync`、`TrySetWebDataDemand`、`RegisteredTarget`。
 - **Web 需求以独立消费者身份登记。** `HardwareClientAdapter` 使用 `WebConsumerId = "web"` 作为需求桶，并且只有该桶驱动采集层的 `SetWebDataDemand`；其它消费者登记需求不会误关 Web 通道。释放某个消费者的需求只影响该消费者。
 - **凭据规则**：口令只存 PBKDF2-SHA256 哈希与盐；凭据指纹 `GetWebPasswordFingerprint` 与 `LiteWebServer.CurrentCredentialFingerprint` 用于识别凭据变更。
@@ -539,7 +528,7 @@ Host 的 GPU 标题来自 client 目录：`SessionEpoch` 变化时先清空 `Gpu
 
 - `EtwNetworkTrafficEventSource` 是事件源，`INetworkTrafficEventSource` 是抽象。
 - `NetworkAdapterResolver` 解析网卡，`NetworkTrafficFilter` 与 `IpExclusionRules` 处理排除规则，`NetworkTrafficExclusionService` 对外暴露排除状态 `NetworkTrafficExclusionStatus`。
-- `TrafficPayloadReader` 负责载荷读取，`NetworkTrafficModel` 定义数据模型。
+- `ITrafficPayloadReader` 与只读值类型实现（`NativePayloadReader` / `ArrayPayloadReader`）负责载荷读取，`NetworkTrafficModel` 定义数据模型。
 
 ---
 
@@ -555,8 +544,8 @@ Host 的 GPU 标题来自 client 目录：`SessionEpoch` 变化时先清空 `Gpu
 ## 13. 已知限制
 
 - **两种采样模式并存。** Host 模式只由命令行 `--hardware-host` 或环境变量 `LITEMONITOR_HARDWARE_HOST=1` 显式开启，默认运行在进程内模式。
-- **两条背景捕获链并存且不共享。** 启用 GPU 渲染路线并不意味着 GDI+ 背景链被替换，两条链各自维护可用性判定与降级路径。
-- **`HardwareGateway` 的便捷方法读取进程内采集器。** `GetSampleValue`、`NetworkIP`、`HasFpsData` 以及清理内存、驱动体检、重配硬件、探测策略等交互动作不经契约客户端；跨进程统一的数据面目前覆盖的是面板、趋势、网络 IP 与全量重扫。
+- **主面板依赖 DirectX 11 硬件适配器。** 显卡不支持 DX11、处于安全模式或设备初始化失败时，主面板显示中性不可用占位，任务栏与 Web 监控保持可用。
+- **`HardwareGateway` 的本地维护/探测接口仅在进程内模式可用。** `GetSampleValue`、`NetworkIP`、`HasFpsData`、`DetectedGpuCount` 等数据读取已统一走 `IHardwareClient`；但清理内存、驱动体检、重配硬件、磁盘/控制器探测策略以及 IP 流量排除状态等交互动作仍依赖本地采集器，在 Host 模式下显式禁用。
 - **Host 产物依赖构建目标落位。** `LiteMonitor.HardwareHost.exe` 由 `CopyHardwareHostToOutput` 复制到主程序输出目录；脱离该布局运行时，Host 的查找会落到仓库开发布局的 `src/HardwareHost/bin/` 路径。
 - **领域层与插件层存在双向引用。** 插件配置随设置持久化，插件实现又复用领域层的指标与主题工具，这一耦合在当前代码中存在。
 - **Web 口令明文在生产形态下为空串。** 凭据变更的判定完全依赖哈希指纹，不能通过比较明文发现变更。

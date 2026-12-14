@@ -118,12 +118,12 @@ namespace LiteMonitor
         /// ★ 换密钥会让所有用旧密钥签过的 <c>version.json</c> 立刻失效，
         ///   所以客户端与发布必须**同一次**更新，不能分开发布。
         /// ★ 公钥指纹（base64 文本的 SHA-256）：
-        ///   <c>25E6659D954A92A9FCCF1E2622F30F68A7FA9C84390B419B33F3EB0F11F97572</c>
+        ///   <c>3EBC75531A216CE3D20F9C5B7E75A8791DB31302A344DE06E9E4C6D2C5FB9862</c>
         /// ★ 这份常量是 <c>internal</c> 而不是 <c>private</c>：单元测试要对着同一个指纹
         ///   断言"内置公钥没有被换掉"，并且要与更新器工程里的那份拷贝逐字节一致。
         /// </remarks>
         internal const string UpdateSigningPublicKeySpkiBase64 =
-            "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAElF/yF1mc8EdJOeUhr/u5vxFJQXVm7oI1cEDuugjRmj5vWM9b14bZ5os1OZD9pDm0Gvj8GXevjHnl10G7kMeOuw==";
+            "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEciv0QkE/IgAZRgjCRqehUFXOh3Hg/EvCGj/6hEGM6sc2XwrZngh4Cdanl5aNbMRv4P4ZFhM6sqbbgb2vkOA/4Q==";
 
         /// <summary>
         /// 构造被签名的规范化载荷：<c>version\nsha256\nreleaseDate</c>（UTF-8，单个 <c>\n</c> 分隔）。

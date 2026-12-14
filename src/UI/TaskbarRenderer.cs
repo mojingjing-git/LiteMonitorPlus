@@ -254,6 +254,14 @@ namespace LiteMonitor
             }
 
             // ★★★ 修复：如果开启了隐藏标签 (如 IP/Dashboard)，则仅绘制 Value (左对齐) ★★★
+            if (item.HardwarePresentation is { HasValue: false })
+            {
+                var unbounded = new Size(int.MaxValue, int.MaxValue);
+                int labelWidth = hideLabel ? 0 : TextRenderer.MeasureText(g, label, font, unbounded, TextFormatFlags.NoPadding).Width;
+                int statusWidth = TextRenderer.MeasureText(g, value, font, unbounded, TextFormatFlags.NoPadding).Width;
+                if (labelWidth + statusWidth > rc.Width) value = "--";
+            }
+
             if (hideLabel)
             {
                 TextRenderer.DrawText(

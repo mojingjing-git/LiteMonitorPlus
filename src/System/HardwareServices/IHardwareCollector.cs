@@ -42,6 +42,12 @@ namespace LiteMonitor.SystemServices
         /// <summary>登记 / 撤销"合法的 Web 数据需求"（沿用既有 SetWebDataDemand 语义）。</summary>
         void SetWebDataDemand(bool hasDemand);
 
+        /// <summary>登记 / 撤销传感器浏览窗口对全量传感器实时目录值的需求。</summary>
+        void SetSensorWindowDemand(bool hasDemand) { }
+
+        /// <summary>按当前采集的硬件状态刷新目录中的传感器实时值。</summary>
+        void RefreshCatalogValues() { }
+
         /// <summary>配置**实际生效**后回写 revision（进快照的 ConfigRevision）。</summary>
         void RecordSamplingConfigRevision(int revision);
 

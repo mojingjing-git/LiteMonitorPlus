@@ -306,7 +306,31 @@ namespace LiteMonitor.src.Plugins
             // [LM-009] 目标展开数上限：在发起任何请求之前判定，超限即明确失败（原因码 LM009_TARGET_LIMIT）。
             scope.EnsureTargetsAllowed(targets.Count);
 
-            var tasks = new List<Task<bool>>();
+            if (targets.Count == 1)
+            {
+                if (token.IsCancellationRequested) return false;
+
+                var mergedInputs = new Dictionary<string, string>(inst.InputValues);
+                foreach (var kv in targets[0]) mergedInputs[kv.Key] = kv.Value;
+
+                if (tmpl.Inputs != null)
+                {
+                    foreach (var input in tmpl.Inputs)
+                    {
+                        if (!mergedInputs.ContainsKey(input.Key)) mergedInputs[input.Key] = input.DefaultValue;
+                    }
+                }
+
+                string keySuffix = (inst.Targets != null && inst.Targets.Count > 0) ? ".0" : "";
+                using var targetScope = scope.BeginTarget();
+                try
+                {
+                    return await ExecuteSingleTargetAsync(inst, tmpl, mergedInputs, keySuffix, token, targetScope, declaredHosts);
+                }
+                catch (OperationCanceledException) { return false; }
+            }
+
+            var tasks = new List<Task<bool>>(targets.Count);
             for (int i = 0; i < targets.Count; i++)
             {
                 if (token.IsCancellationRequested) break;
@@ -789,17 +813,13 @@ namespace LiteMonitor.src.Plugins
                 //   null-state 置为"可能为 null"，紧接着的 CacheItem.RawResponse 赋值就报 CS8601。
                 if (!hit && step.CacheMinutes != 0 && (string.IsNullOrEmpty(resultRaw) || resultRaw.Length <= 500 * 1024))
                 {
+                    if (_stepCache.Count > 100)
+                    {
+                        EvictOldestStepCacheEntries(20);
+                    }
                     var candidate = new CacheItem { RawResponse = resultRaw, Timestamp = DateTime.Now };
                     await PreparePublicationAsync(inst.Id, "cache-write").ConfigureAwait(false);
-                    CommitPublication(() =>
-                    {
-                        if (_stepCache.Count > 100)
-                        {
-                            foreach (var key in _stepCache.OrderBy(kv => kv.Value.Timestamp).Take(20).Select(kv => kv.Key).ToList())
-                                _stepCache.TryRemove(key, out _);
-                        }
-                        _stepCache[cacheKey] = candidate;
-                    });
+                    CommitPublication(() => { _stepCache[cacheKey] = candidate; });
                 }
             }
             catch (OperationCanceledException) when (scope != null && scope.Token.IsCancellationRequested && !token.IsCancellationRequested)
@@ -1210,13 +1230,7 @@ namespace LiteMonitor.src.Plugins
                             // [Optimization] HEAD request optimization
                             if (currentMethod == HttpMethod.Head) return "";
 
-                            byte[] bytes = await ReadBodyWithLimitAsync(response, linked.Token);
-
-                            if (encoding?.ToLower() == "gbk")
-                            {
-                                return Encoding.GetEncoding("GBK").GetString(bytes);
-                            }
-                            return Encoding.UTF8.GetString(bytes);
+                            return await ReadBodyWithLimitAsync(response, encoding, linked.Token);
                         }
 
                         // [LM-045] 重定向：跳数上限 → Location → 目标解析 → scheme/降级复核 → 方法语义。
@@ -1479,14 +1493,40 @@ namespace LiteMonitor.src.Plugins
         /// </list>
         /// <para>[LM-009] 上限取 <see cref="EffectiveMaxResponseBytes"/>（实例级与沙箱取 min）。</para>
         /// </summary>
-        private async Task<byte[]> ReadBodyWithLimitAsync(HttpResponseMessage response, CancellationToken token)
+        private void EvictOldestStepCacheEntries(int maxRemove)
+        {
+            if (_stepCache.Count <= 100 || maxRemove <= 0) return;
+
+            var oldest = new List<(string Key, DateTime Timestamp)>(maxRemove);
+            foreach (var kv in _stepCache)
+            {
+                if (oldest.Count < maxRemove)
+                {
+                    oldest.Add((kv.Key, kv.Value.Timestamp));
+                }
+                else
+                {
+                    int newestIdx = 0;
+                    for (int i = 1; i < oldest.Count; i++)
+                    {
+                        if (oldest[i].Timestamp > oldest[newestIdx].Timestamp) newestIdx = i;
+                    }
+                    if (kv.Value.Timestamp < oldest[newestIdx].Timestamp)
+                    {
+                        oldest[newestIdx] = (kv.Key, kv.Value.Timestamp);
+                    }
+                }
+            }
+
+            for (int i = 0; i < oldest.Count; i++)
+            {
+                _stepCache.TryRemove(oldest[i].Key, out _);
+            }
+        }
+
+        private async Task<string> ReadBodyWithLimitAsync(HttpResponseMessage response, string? encoding, CancellationToken token)
         {
             int limit = EffectiveMaxResponseBytes;
-            // ★ 不再用 `response?.`：HttpResponseMessage.Content 在 .NET 8 引用程序集里是**非可空**的
-            //   （getter 永不返回 null）。原来的 `response?.Content?.Headers?.ContentLength` 里
-            //   Content 之后那个多余的 `?.` 会把 response 的 null-state 污染成"可能为 null"，
-            //   连带让下一行的 response.Content.ReadAsStreamAsync 报 CS8602（解引用可能为 null）—— 纯误报。
-            //   RequestMessage 本身**是可空**的（HttpClient 不保证回填），那里的 `?.` 保留。
             string? url = response.RequestMessage?.RequestUri?.ToString();
 
             long? declared = response.Content.Headers.ContentLength;
@@ -1496,21 +1536,40 @@ namespace LiteMonitor.src.Plugins
             }
 
             using var stream = await response.Content.ReadAsStreamAsync(token);
-            byte[] buffer = new byte[8192];
-            using var ms = new MemoryStream();
+            byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(8192);
+            int initialCapacity = declared is > 0 and <= 65536 ? (int)declared.Value : 0;
+            using var ms = new MemoryStream(initialCapacity);
             long total = 0;
-            while (true)
+            try
             {
-                int read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), token);
-                if (read <= 0) break;
-                total += read;
-                if (total > limit)
+                while (true)
                 {
-                    throw new PluginResponseTooLargeException(url, total, limit);
+                    int read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), token);
+                    if (read <= 0) break;
+                    total += read;
+                    if (total > limit)
+                    {
+                        throw new PluginResponseTooLargeException(url, total, limit);
+                    }
+                    ms.Write(buffer, 0, read);
                 }
-                ms.Write(buffer, 0, read);
             }
-            return ms.ToArray();
+            finally
+            {
+                System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+            }
+
+            return DecodeResponseBody(ms, encoding);
+        }
+
+        private static string DecodeResponseBody(MemoryStream ms, string? encoding)
+        {
+            ReadOnlySpan<byte> span = ms.GetBuffer().AsSpan(0, (int)ms.Length);
+            if (string.Equals(encoding, "gbk", StringComparison.OrdinalIgnoreCase))
+            {
+                return Encoding.GetEncoding("GBK").GetString(span);
+            }
+            return Encoding.UTF8.GetString(span);
         }
 
         private void ParseAndExtract(string resultRaw, Dictionary<string, string> extractRules, Dictionary<string, string> context, string format = "json")
@@ -1557,33 +1616,207 @@ namespace LiteMonitor.src.Plugins
         private Action PrepareOutputs(PluginInstanceConfig inst, PluginTemplate tmpl,
             Dictionary<string, string> inputs, string keySuffix)
         {
-            var values = new List<KeyValuePair<string, string>>();
-            var keys = new List<KeyValuePair<string, PluginOutputKeys>>();
+            var values = new List<KeyValuePair<string, string>>(tmpl.Outputs.Count * 5);
+            List<KeyValuePair<string, LiteMonitor.Core.PluginVisualState>>? visuals = null;
+            List<KeyValuePair<string, PluginOutputKeys>>? newKeys = null;
             foreach (var output in tmpl.Outputs)
             {
-                string raw = inst.Id + keySuffix + "." + output.Key;
-                string item = PluginConstants.DASH_PREFIX + raw;
-                var prepared = new PluginOutputKeys
+                string cacheLookupKey = keySuffix + "." + output.Key;
+                PluginOutputKeys prepared;
+                string item;
+                if (inst.KeyCache.TryGetValue(cacheLookupKey, out PluginOutputKeys? cachedKeys))
                 {
-                    InjectKey = raw, InjectColorKey = raw + ".Color", InjectUnitKey = raw + ".Unit",
-                    PropLabelKey = "PROP.Label." + item, PropShortKey = "PROP.ShortLabel." + item
-                };
-                keys.Add(new KeyValuePair<string, PluginOutputKeys>(keySuffix + "." + output.Key, prepared));
+                    prepared = cachedKeys;
+                    item = PluginConstants.DASH_PREFIX + prepared.InjectKey;
+                }
+                else
+                {
+                    string raw = inst.Id + cacheLookupKey;
+                    item = PluginConstants.DASH_PREFIX + raw;
+                    prepared = new PluginOutputKeys
+                    {
+                        InjectKey = raw, InjectColorKey = raw + ".Color", InjectUnitKey = raw + ".Unit",
+                        PropLabelKey = "PROP.Label." + item, PropShortKey = "PROP.ShortLabel." + item
+                    };
+                    (newKeys ??= new List<KeyValuePair<string, PluginOutputKeys>>()).Add(new KeyValuePair<string, PluginOutputKeys>(cacheLookupKey, prepared));
+                }
+
                 string value = PluginProcessor.ResolveTemplate(output.Format, inputs);
                 values.Add(new(prepared.InjectKey, string.IsNullOrEmpty(value) ? PluginConstants.STATUS_EMPTY : value));
+                string? resolvedColor = null;
                 if (!string.IsNullOrEmpty(output.Color))
-                    values.Add(new(prepared.InjectColorKey, PluginProcessor.ResolveTemplate(output.Color, inputs)));
+                {
+                    resolvedColor = PluginProcessor.ResolveTemplate(output.Color, inputs);
+                    values.Add(new(prepared.InjectColorKey, resolvedColor));
+                }
                 if (!string.IsNullOrEmpty(output.Unit))
                     values.Add(new(prepared.InjectUnitKey, PluginProcessor.ResolveTemplate(output.Unit, inputs)));
+                if (TryBuildPluginVisualState(output, inputs, value, resolvedColor, out var visualState))
+                {
+                    (visuals ??= new List<KeyValuePair<string, LiteMonitor.Core.PluginVisualState>>())
+                        .Add(new KeyValuePair<string, LiteMonitor.Core.PluginVisualState>(prepared.InjectKey, visualState));
+                    if (string.IsNullOrEmpty(resolvedColor) && visualState.ColorStateOverride.HasValue)
+                    {
+                        values.Add(new(prepared.InjectColorKey, visualState.ColorStateOverride.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                    }
+                }
                 PrepareLabels(tmpl, output, inputs, item, values);
             }
             return () =>
             {
-                foreach (var key in keys) inst.KeyCache.TryAdd(key.Key, key.Value);
+                if (newKeys != null)
+                {
+                    foreach (var key in newKeys) inst.KeyCache.TryAdd(key.Key, key.Value);
+                }
                 foreach (var value in values)
                     if (InfoService.Instance.GetValue(value.Key) != value.Value)
                         InfoService.Instance.InjectValue(value.Key, value.Value);
+                if (visuals != null)
+                {
+                    foreach (var visual in visuals)
+                    {
+                        LiteMonitor.Plugins.PluginVisualStateStore.Instance.SetState(visual.Key, visual.Value);
+                    }
+                }
             };
+        }
+
+        private static bool TryBuildPluginVisualState(
+            PluginOutput output,
+            Dictionary<string, string> inputs,
+            string resolvedFormattedValue,
+            string? resolvedColor,
+            out LiteMonitor.Core.PluginVisualState state)
+        {
+            bool hasVizMetadata =
+                !string.IsNullOrWhiteSpace(output.Viz) ||
+                !string.IsNullOrWhiteSpace(output.ValueTemplate) ||
+                !string.IsNullOrWhiteSpace(output.RatioTemplate) ||
+                output.Min.HasValue ||
+                output.Max.HasValue ||
+                output.Sparkline ||
+                output.Thresholds is not null;
+            if (!hasVizMetadata)
+            {
+                state = default;
+                return false;
+            }
+
+            var style = LiteMonitor.Core.PluginVisualState.ParseStyle(output.Viz);
+            double? numericValue = TryParseTemplateNumber(output.ValueTemplate, inputs)
+                ?? TryParseLeadingNumber(resolvedFormattedValue);
+            double? rawRatio = TryParseTemplateNumber(output.RatioTemplate, inputs);
+            double? normalizedRatio = null;
+            if (rawRatio.HasValue && double.IsFinite(rawRatio.Value))
+            {
+                normalizedRatio = rawRatio.Value > 1.0 && rawRatio.Value <= 100.0
+                    ? Math.Clamp(rawRatio.Value / 100.0, 0.0, 1.0)
+                    : Math.Clamp(rawRatio.Value, 0.0, 1.0);
+            }
+            else if (numericValue.HasValue &&
+                     output.Min.HasValue && output.Max.HasValue &&
+                     double.IsFinite(output.Min.Value) && double.IsFinite(output.Max.Value) &&
+                     output.Max.Value > output.Min.Value)
+            {
+                normalizedRatio = Math.Clamp((numericValue.Value - output.Min.Value) / (output.Max.Value - output.Min.Value), 0.0, 1.0);
+            }
+            else if (numericValue.HasValue &&
+                     style is LiteMonitor.Core.MetricVisualStyle.Bar or LiteMonitor.Core.MetricVisualStyle.Ring &&
+                     numericValue.Value is >= 0.0 and <= 100.0)
+            {
+                normalizedRatio = Math.Clamp(numericValue.Value / 100.0, 0.0, 1.0);
+            }
+
+            int? colorOverride = null;
+            if (!string.IsNullOrWhiteSpace(resolvedColor) && int.TryParse(resolvedColor, out int explicitColor))
+            {
+                colorOverride = explicitColor;
+            }
+            else if (output.Thresholds is { } th && numericValue.HasValue)
+            {
+                double v = numericValue.Value;
+                if (th.Invert)
+                {
+                    if (th.Crit.HasValue && v <= th.Crit.Value) colorOverride = 2;
+                    else if (th.Warn.HasValue && v <= th.Warn.Value) colorOverride = 1;
+                    else colorOverride = 0;
+                }
+                else
+                {
+                    if (th.Crit.HasValue && v >= th.Crit.Value) colorOverride = 2;
+                    else if (th.Warn.HasValue && v >= th.Warn.Value) colorOverride = 1;
+                    else colorOverride = 0;
+                }
+            }
+
+            state = new LiteMonitor.Core.PluginVisualState(
+                style,
+                numericValue,
+                normalizedRatio,
+                output.Min,
+                output.Max,
+                output.Sparkline,
+                colorOverride);
+            return true;
+        }
+
+        private static double? TryParseTemplateNumber(string? template, Dictionary<string, string> inputs)
+        {
+            if (string.IsNullOrWhiteSpace(template)) return null;
+            string resolved = PluginProcessor.ResolveTemplate(template, inputs);
+            return TryParseLeadingNumber(resolved);
+        }
+
+        private static double? TryParseLeadingNumber(string? text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            string trimmed = text.Trim();
+            if (double.TryParse(trimmed, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double direct) &&
+                double.IsFinite(direct))
+            {
+                return direct;
+            }
+
+            int start = -1;
+            int end = -1;
+            bool seenDot = false;
+            for (int i = 0; i < trimmed.Length; i++)
+            {
+                char c = trimmed[i];
+                if (start < 0)
+                {
+                    if (char.IsDigit(c) || c == '-' || c == '+')
+                    {
+                        start = i;
+                        end = i + 1;
+                    }
+                }
+                else
+                {
+                    if (char.IsDigit(c))
+                    {
+                        end = i + 1;
+                    }
+                    else if (c == '.' && !seenDot)
+                    {
+                        seenDot = true;
+                        end = i + 1;
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+            }
+
+            if (start >= 0 && end > start &&
+                double.TryParse(trimmed.AsSpan(start, end - start), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double extracted) &&
+                double.IsFinite(extracted))
+            {
+                return extracted;
+            }
+
+            return null;
         }
 
         private static void PrepareLabels(PluginTemplate tmpl, PluginOutput output,

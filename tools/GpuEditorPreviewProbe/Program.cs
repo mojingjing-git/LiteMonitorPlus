@@ -42,10 +42,8 @@ internal static class Program
         {
             Version = 9,
             Skin = themeName,
-            GpuThemeEffectsEnabled = true,
             GpuLiveBackgroundEnabled = false,
             GpuWdaCapturePolicyAccepted = false,
-            LiveGlassEnabled = false,
             MonitorItems = Array.Empty<object>()
         };
         File.WriteAllText(

@@ -46,13 +46,23 @@ try {
     }
 
     $hashes = @(
-        "resources/themes/CyberPunk_Mech.json",
-        "resources/themes/LiquidGlass.json",
         "resources/themes/CyberPunk_GPU.json",
         "resources/themes/LiquidGlass_GPU.json",
-        "resources/shaders/SceneMaterial.hlsl",
-        "resources/shaders/SceneMaterialVS.cso",
-        "resources/shaders/SceneMaterialPS.cso"
+        "resources/themes/FrostedMinimal_Dark.json",
+        "resources/shaders/CommonMath.hlsli",
+        "resources/shaders/CommonScene.hlsli",
+        "resources/shaders/FullscreenVS.hlsl",
+        "resources/shaders/BackgroundPrepPS.hlsl",
+        "resources/shaders/MaterialLiquidGlassPS.hlsl",
+        "resources/shaders/MaterialCyberHudPS.hlsl",
+        "resources/shaders/MaterialVaporSynthPS.hlsl",
+        "resources/shaders/MaterialNixieBrassPS.hlsl",
+        "resources/shaders/MaterialCrtTerminalPS.hlsl",
+        "resources/shaders/MaterialFrostedMinimalPS.hlsl",
+        "resources/shaders/PostCompositePS.hlsl",
+        "resources/shaders/FullscreenVS.cso",
+        "resources/shaders/MaterialLiquidGlassPS.cso",
+        "resources/shaders/PostCompositePS.cso"
     ) | ForEach-Object {
         $fullPath = Join-Path $repoRoot $_
         [ordered]@{

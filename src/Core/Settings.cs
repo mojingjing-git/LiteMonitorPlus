@@ -19,7 +19,7 @@ namespace LiteMonitor
     public class Settings
     {
         // ====== 基础设置 ======
-        public string Skin { get; set; } = "RefinedDark";
+        public string Skin { get; set; } = ThemeManager.DefaultSkin;
         public bool TopMost { get; set; } = true;
         public bool AutoStart { get; set; } = false;
         public int RefreshMs { get; set; } = 1000;
@@ -61,21 +61,28 @@ namespace LiteMonitor
             set => _settingThemeMode = LiteMonitor.src.Core.SettingThemeModes.Coerce(value);
         }
 
-        // ====== 实时玻璃（M2 / A16）======
-        // ★ 实时玻璃**默认关闭**（M2 合同 §8.1）：开启需要用户显式操作，
-        //   并且首次开启时必须提示"捕获瞬间面板可能从录屏/截图中短暂消失或闪动"。
-        //   旧版 settings.json 没有这个字段时反序列化为 false（System.Text.Json 的缺省行为）⇒ 保持关闭。
-        public bool LiveGlassEnabled { get; set; } = false;
-        // ★ 是否已经就"实时玻璃的副作用"提示过用户（首次开启时弹一次，之后不再打扰）。
-        public bool LiveGlassHintShown { get; set; } = false;
-
-        // ====== GPU 材质主题（独立于旧 LiveGlassEnabled）======
-        // ★ 出厂默认开启：用户选择 GPU 材质主题即渲染意图，无需先到设置页手动 opt-in。
-        //   GPU 初始化失败由 RenderingRoutePolicy/RenderingTransitionCoordinator 自动回退 GDI+（原因码入状态行）；
-        //   SafeMode 仍优先禁用 GPU。旧版 settings.json 已显式写出的 false 反序列化时覆盖此默认（存量行为不变）。
-        public bool GpuThemeEffectsEnabled { get; set; } = true;
+        // ====== GPU 材质渲染（实时桌面背景与 WDA 政策）======
+        // 主面板统一采用 GPU 材质渲染路线；以下两项控制实时桌面背景捕获及 WDA 捕获排除授权。
         public bool GpuLiveBackgroundEnabled { get; set; } = false;
         public bool GpuWdaCapturePolicyAccepted { get; set; } = false;
+
+        // ====== V3 功耗与全屏游戏自动切档 ======
+        private string _powerMode = "Auto";
+        public string PowerMode
+        {
+            get => _powerMode;
+            set => _powerMode = NormalizePowerMode(value);
+        }
+
+        public bool AutoEcoOnFullscreen { get; set; } = true;
+        public string FullscreenAutoScenarioId { get; set; } = "";
+
+        private static string NormalizePowerMode(string? value)
+        {
+            if (string.Equals(value, "Off", StringComparison.OrdinalIgnoreCase)) return "Off";
+            if (string.Equals(value, "Eco", StringComparison.OrdinalIgnoreCase)) return "Eco";
+            return "Auto";
+        }
 
         // ====== 硬件相关 ======
         public string PreferredNetwork { get; set; } = "";
@@ -172,6 +179,8 @@ namespace LiteMonitor
         public int HorizontalItemSpacing { get; set; } = 12;  // 组间距 (默认 12)
         public int HorizontalInnerSpacing { get; set; } = 8;  // 标签与值间距 (默认 8)
         public bool HorizontalSingleLine { get; set; } = false; // [新增] 横条模式单行显示
+        public string PanelLayoutMode { get; set; } = "SingleColumn"; // 主面板布局: "SingleColumn" | "BentoGrid"
+        public string MetricCardStyle { get; set; } = "Auto"; // 指标呈现风格: "Auto" | "Bar" | "RingGauge" | "SparklineCard"
 
         // ★★★ 常量定义：用于 GetStyle 中的默认策略 ★★★
         public const string DEFAULT_TB_FONT = "Microsoft YaHei UI"; // 任务栏默认字体（兼容多语言环境，系统自带）
@@ -191,6 +200,7 @@ namespace LiteMonitor
         public bool TaskbarSingleLine { get; set; } = false;// 单行显示
         public bool TaskbarHoverShowAll { get; set; } = true; // [新增] 悬浮显示所有监控项
         public int TaskbarManualOffset { get; set; } = 0;// 手动偏移量 (像素)
+        public string TaskbarVisualStyle { get; set; } = "Clean"; // 任务栏视觉风格: "Clean" | "GlassPill" | "MiniSparkline"
 
         // ====== 任务栏：高级自定义外观 ======
         public bool TaskbarCustomStyle { get; set; } = false; // 总开关
@@ -367,6 +377,11 @@ namespace LiteMonitor
         ///   ⇒ 转发头**仍然不被采信**（不会因为升级就突然开始信任伪造头）。
         /// </remarks>
         public bool WebServerTrustProxyHeaders { get; set; } = false;
+
+        /// <summary>
+        /// 是否允许网页端远程切换桌面主题与情景配置（默认关闭，须显式开启并经主会话与 CSRF 校验）。
+        /// </summary>
+        public bool WebServerRemoteControlEnabled { get; set; } = false;
 
         /// <summary>
         /// 运行时标记：监听范围是"为兼容存量配置而保留的 Lan"，设置界面据此提示用户收敛到仅本机。
@@ -673,6 +688,9 @@ namespace LiteMonitor
                 Encoding.UTF8.GetBytes(expected));
         }
 
+        private sealed record WebPasswordFingerprintCache(string EffectiveHash, string Fingerprint);
+        private volatile WebPasswordFingerprintCache? _webPasswordFingerprintCache;
+
         /// <summary>
         /// 口令指纹：口令一变它就变（会话表用它发现"改密 ⇒ 全部会话与票据撤销"）。
         /// </summary>
@@ -684,8 +702,15 @@ namespace LiteMonitor
         {
             string hash = GetEffectiveWebPasswordHash();
             if (string.IsNullOrEmpty(hash)) return "";
+            WebPasswordFingerprintCache? cached = _webPasswordFingerprintCache;
+            if (cached != null && string.Equals(cached.EffectiveHash, hash, StringComparison.Ordinal))
+            {
+                return cached.Fingerprint;
+            }
             byte[] digest = SHA256.HashData(Encoding.UTF8.GetBytes("liteMonitor-pwd-fp-v1|" + hash));
-            return Convert.ToBase64String(digest);
+            string fingerprint = Convert.ToBase64String(digest);
+            _webPasswordFingerprintCache = new WebPasswordFingerprintCache(hash, fingerprint);
+            return fingerprint;
         }
 
         /// <summary>
@@ -929,6 +954,7 @@ namespace LiteMonitor
         [JsonIgnore] public string CachedGroupsKey { get; private set; } = ""; // Groups.UIGroup
         [JsonIgnore] public string CachedDashColorKey { get; private set; } = "";
         [JsonIgnore] public string CachedDashUnitKey { get; private set; } = "";
+        [JsonIgnore] public string CachedDashSubKey { get; private set; } = "";
 
         public string Key 
         { 
@@ -949,6 +975,7 @@ namespace LiteMonitor
                     CachedGroupsKey = p.CachedGroupsKey;
                     CachedDashColorKey = p.CachedDashColorKey;
                     CachedDashUnitKey = p.CachedDashUnitKey;
+                    CachedDashSubKey = p.CachedDashSubKey;
                     return;
                 }
 
@@ -965,6 +992,7 @@ namespace LiteMonitor
                 {
                     CachedUIGroup = "DASH";
                     string sub = _key.Substring(5);
+                    CachedDashSubKey = UIUtils.Intern(sub);
                     CachedDashColorKey = UIUtils.Intern(sub + ".Color");
                     CachedDashUnitKey = UIUtils.Intern(sub + ".Unit");
                 }

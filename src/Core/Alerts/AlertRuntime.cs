@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using LiteMonitor.Contracts;
+using LiteMonitor.Core;
 
 namespace LiteMonitor.src.Core.Alerts
 {
@@ -14,7 +15,9 @@ namespace LiteMonitor.src.Core.Alerts
         private AlertEvaluator _evaluator = new();
         private long _batchId;
         private IReadOnlyList<AlertRule>? _rulesSnapshot;
-        private readonly Dictionary<string, string> _ruleSignatures = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, AlertRule> _previousRules = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _presentRuleIds = new(StringComparer.Ordinal);
+        private readonly List<string> _removedRuleIds = new();
         private readonly Dictionary<string, HashSet<string>> _devicesByMetric = new(StringComparer.Ordinal);
 
         // 快照时间戳与 UI 消费时刻不是同一时间轴：首个批次建立映射，
@@ -22,116 +25,113 @@ namespace LiteMonitor.src.Core.Alerts
         private double? _sourceOriginMonoMs;
         private DateTimeOffset _sourceOriginWall;
         private int? _lastSnapshotEpoch;
+        private int? _lastEvaluatedEpoch;
+        private long _lastEvaluatedBatchId;
 
         public string SessionId { get; } = Guid.NewGuid().ToString("N");
 
         public long CurrentBatchId => _batchId;
 
-        // ★ 样本字典按 (SessionEpoch, BatchId) 缓存：快照不可变，同一批次的重复 UI Tick
-        //   内容完全相同，重建字典是纯重复分配（进程内快照含全部目录传感器样本）。
-        //   ★ 只缓存字典、不短路评估：规则集的变更检测与评估仍按原路径每 tick 执行，
-        //   否则设置页就地修改规则（引用不变）时会漏评新阈值。
-        private readonly Dictionary<string, MetricSample> _samplesCache = new(StringComparer.Ordinal);
-        private (int Epoch, long Batch)? _samplesCacheKey;
-
-        private Dictionary<string, MetricSample> ResolveSamples(HardwareSnapshot snapshot)
-        {
-            if (_samplesCacheKey is { } key &&
-                key.Epoch == snapshot.SessionEpoch &&
-                key.Batch == snapshot.BatchId)
-            {
-                return _samplesCache;
-            }
-
-            _samplesCache.Clear();
-            foreach (MetricSample sample in snapshot.Samples)
-            {
-                // 同一 Key 可能因设备/来源重复；保留第一条稳定身份样本。
-                if (!_samplesCache.ContainsKey(sample.Key)) _samplesCache[sample.Key] = sample;
-            }
-            _samplesCacheKey = (snapshot.SessionEpoch, snapshot.BatchId);
-            return _samplesCache;
-        }
-
         /// <summary>
-        /// R07：生产入口必须消费已发布的 HardwareSnapshot，不能再用 UI 缓存读数
-        /// 伪造批次/采样时刻。同一 snapshot.BatchId 的重复 UI Tick 会被评估器丢弃。
+        /// 按快照批次和稳定设备标识评估告警。规则改变时重新评估当前批次。
         /// </summary>
         public IReadOnlyList<AlertTransition> Evaluate(
             IReadOnlyList<AlertRule> rules,
             HardwareSnapshot snapshot,
             DateTimeOffset now)
         {
-            if (rules == null || rules.Count == 0 || snapshot == null)
+            if (rules == null || snapshot == null)
                 return Array.Empty<AlertTransition>();
+
+            if (_lastEvaluatedEpoch == snapshot.SessionEpoch && snapshot.BatchId < _lastEvaluatedBatchId)
+                return Array.Empty<AlertTransition>();
+
+            bool rulesChanged = ApplyRuleSetChange(rules);
+            if (!rulesChanged
+                && _lastEvaluatedEpoch == snapshot.SessionEpoch
+                && _lastEvaluatedBatchId == snapshot.BatchId)
+            {
+                return Array.Empty<AlertTransition>();
+            }
 
             if (_lastSnapshotEpoch != snapshot.SessionEpoch)
             {
                 _lastSnapshotEpoch = snapshot.SessionEpoch;
                 _sourceOriginMonoMs = null;
+                _devicesByMetric.Clear();
             }
 
-            Dictionary<string, MetricSample> samples = ResolveSamples(snapshot);
+            var samples = HardwareSnapshotValueIndex.ForSnapshot(snapshot);
 
-            ApplyRuleSetChange(rules);
             long batchId = snapshot.BatchId;
             string sessionId = "snapshot:" + snapshot.SessionEpoch;
-            var transitions = new List<AlertTransition>();
+            List<AlertTransition>? transitions = null;
+            var present = new HashSet<string>(StringComparer.Ordinal);
 
             foreach (AlertRule rule in rules)
             {
                 if (rule == null || !rule.Enabled) continue;
 
-                samples.TryGetValue(rule.MetricKey, out MetricSample? sample);
-                double? value = sample?.Value;
-                bool sampleGood = sample != null
-                    && sample.Value.HasValue
-                    && sample.Quality == SampleQuality.Good
-                    && sample.SampleAgeMs <= rule.MaxSampleInterval.TotalMilliseconds;
-                double sourceMonoMs = snapshot.TimestampMonoMs - Math.Max(0, sample?.SampleAgeMs ?? 0);
-                DateTimeOffset observedAt = MapObservedAt(sourceMonoMs, now);
+                if (!_devicesByMetric.TryGetValue(rule.MetricKey, out HashSet<string>? known))
+                    _devicesByMetric[rule.MetricKey] = known = new(StringComparer.Ordinal);
 
-                if (!string.IsNullOrWhiteSpace(sample?.StableDeviceId))
+                present.Clear();
+                foreach (MetricSample sample in samples.GetSamples(rule.MetricKey))
                 {
-                    if (!_devicesByMetric.TryGetValue(rule.MetricKey, out HashSet<string>? devices))
-                    {
-                        devices = new HashSet<string>(StringComparer.Ordinal);
-                        _devicesByMetric[rule.MetricKey] = devices;
-                    }
-                    devices.Add(sample!.StableDeviceId!);
+                    if (string.IsNullOrWhiteSpace(sample.StableDeviceId) ||
+                        !present.Add(sample.StableDeviceId))
+                        continue;
+
+                    known.Add(sample.StableDeviceId);
+                    bool good = sample.Quality == SampleQuality.Good && sample.Value.HasValue &&
+                        float.IsFinite(sample.Value.Value) &&
+                        sample.SampleAgeMs <= rule.MaxSampleInterval.TotalMilliseconds;
+                    DateTimeOffset at = MapObservedAt(
+                        snapshot.TimestampMonoMs - Math.Max(0, sample.SampleAgeMs), now);
+                    EvaluateDevice(rule, sample.StableDeviceId, sample.Value, good,
+                        at, sessionId, batchId, ref transitions);
                 }
 
-                // 采集失败批次中的 Missing 样本没有稳定身份。此时不能新建
-                // "default" 状态保活原设备，必须把该指标已知的设备全部标记为
-                // 不可用，否则原 Pending/Active 会把失败区间算进持续时间。
-                bool identityMissing = string.IsNullOrWhiteSpace(sample?.StableDeviceId);
-                IEnumerable<string> deviceIds;
-                if (identityMissing && _devicesByMetric.TryGetValue(rule.MetricKey, out HashSet<string>? known))
+                DateTimeOffset observedAt = MapObservedAt(snapshot.TimestampMonoMs, now);
+                foreach (string missing in known)
                 {
-                    deviceIds = known.Count > 0 ? known.ToArray() : new[] { "default" };
+                    if (!present.Contains(missing))
+                        EvaluateDevice(rule, missing, null, false, observedAt, sessionId, batchId, ref transitions);
                 }
-                else
-                {
-                    deviceIds = new[] { sample?.StableDeviceId ?? "default" };
-                }
-
-                foreach (string deviceId in deviceIds)
-                {
-                    bool valid = sampleGood && !identityMissing;
-                    var alertSample = new AlertSample(
-                        rule.MetricKey,
-                        deviceId,
-                        identityMissing ? null : value,
-                        observedAt,
-                        sessionId,
-                        batchId,
-                        IsValid: valid);
-
-                    transitions.AddRange(_evaluator.Evaluate(rule, alertSample));
-                }
+                if (known.Count == 0)
+                    EvaluateDevice(rule, "default", null, false, observedAt, sessionId, batchId, ref transitions);
             }
 
-            return transitions;
+            _lastEvaluatedEpoch = snapshot.SessionEpoch;
+            _lastEvaluatedBatchId = snapshot.BatchId;
+            return (IReadOnlyList<AlertTransition>?)transitions ?? Array.Empty<AlertTransition>();
+        }
+
+        private void EvaluateDevice(
+            AlertRule rule,
+            string deviceId,
+            double? value,
+            bool valid,
+            DateTimeOffset observedAt,
+            string sessionId,
+            long batchId,
+            ref List<AlertTransition>? transitions)
+        {
+            var alertSample = new AlertSample(
+                rule.MetricKey,
+                deviceId,
+                value,
+                observedAt,
+                sessionId,
+                batchId,
+                IsValid: valid);
+
+            IReadOnlyList<AlertTransition> result = _evaluator.Evaluate(rule, alertSample);
+            if (result.Count > 0)
+            {
+                transitions ??= new List<AlertTransition>();
+                transitions.AddRange(result);
+            }
         }
 
         private DateTimeOffset MapObservedAt(double sourceMonoMs, DateTimeOffset now)
@@ -151,47 +151,72 @@ namespace LiteMonitor.src.Core.Alerts
                 sourceMonoMs - _sourceOriginMonoMs.Value);
         }
 
-        private void ApplyRuleSetChange(IReadOnlyList<AlertRule> rules)
+        private bool ApplyRuleSetChange(IReadOnlyList<AlertRule> rules)
         {
-            var present = new HashSet<string>(StringComparer.Ordinal);
+            bool changed = false;
+            _presentRuleIds.Clear();
             foreach (AlertRule rule in rules)
             {
                 if (rule == null || string.IsNullOrWhiteSpace(rule.RuleId)) continue;
-                present.Add(rule.RuleId);
-                string signature = RuleSignature(rule);
-                if (_ruleSignatures.TryGetValue(rule.RuleId, out string? previous)
-                    && !string.Equals(previous, signature, StringComparison.Ordinal))
+                _presentRuleIds.Add(rule.RuleId);
+                if (_previousRules.TryGetValue(rule.RuleId, out AlertRule? previous))
                 {
-                    // 同一 RuleId 的阈值/方向/持续/采样窗变化，旧 Pending 不能沿用。
-                    _evaluator.ResetRule(rule.RuleId);
+                    if (!ReferenceEquals(previous, rule) && !RuleBehaviorEquals(previous, rule))
+                    {
+                        // 同一 RuleId 的阈值/方向/持续/采样窗变化，旧 Pending 不能沿用。
+                        _evaluator.ResetRule(rule.RuleId);
+                        _previousRules[rule.RuleId] = rule;
+                        changed = true;
+                    }
+                    else if (!ReferenceEquals(previous, rule))
+                    {
+                        _previousRules[rule.RuleId] = rule;
+                    }
                 }
-                _ruleSignatures[rule.RuleId] = signature;
+                else
+                {
+                    _previousRules[rule.RuleId] = rule;
+                    changed = true;
+                }
             }
 
-            foreach (string removed in _ruleSignatures.Keys.Where(id => !present.Contains(id)).ToArray())
+            if (_previousRules.Count > _presentRuleIds.Count)
             {
-                _evaluator.ResetRule(removed);
-                _ruleSignatures.Remove(removed);
+                _removedRuleIds.Clear();
+                foreach (string existingId in _previousRules.Keys)
+                {
+                    if (!_presentRuleIds.Contains(existingId))
+                    {
+                        _removedRuleIds.Add(existingId);
+                    }
+                }
+
+                for (int i = 0; i < _removedRuleIds.Count; i++)
+                {
+                    string removed = _removedRuleIds[i];
+                    _evaluator.ResetRule(removed);
+                    _previousRules.Remove(removed);
+                    changed = true;
+                }
             }
 
             _rulesSnapshot = rules;
+            return changed;
         }
 
-        private static string RuleSignature(AlertRule rule)
+        private static bool RuleBehaviorEquals(AlertRule a, AlertRule b)
         {
-            static string F(double value) => value.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
-            return string.Join('\u001f',
-                rule.MetricKey,
-                rule.Direction,
-                F(rule.TriggerThreshold),
-                F(rule.RecoveryThreshold),
-                rule.TriggerDuration.Ticks,
-                rule.RecoveryDuration.Ticks,
-                rule.MaxSampleInterval.Ticks,
-                rule.NotificationCooldown.Ticks,
-                rule.ReminderInterval?.Ticks ?? -1,
-                rule.Enabled,
-                rule.Muted);
+            return string.Equals(a.MetricKey, b.MetricKey, StringComparison.Ordinal)
+                && a.Direction == b.Direction
+                && BitConverter.DoubleToInt64Bits(a.TriggerThreshold) == BitConverter.DoubleToInt64Bits(b.TriggerThreshold)
+                && BitConverter.DoubleToInt64Bits(a.RecoveryThreshold) == BitConverter.DoubleToInt64Bits(b.RecoveryThreshold)
+                && a.TriggerDuration == b.TriggerDuration
+                && a.RecoveryDuration == b.RecoveryDuration
+                && a.MaxSampleInterval == b.MaxSampleInterval
+                && a.NotificationCooldown == b.NotificationCooldown
+                && a.ReminderInterval == b.ReminderInterval
+                && a.Enabled == b.Enabled
+                && a.Muted == b.Muted;
         }
 
         public IReadOnlyList<AlertTransition> Evaluate(
@@ -236,10 +261,12 @@ namespace LiteMonitor.src.Core.Alerts
         {
             _evaluator = new AlertEvaluator();
             _batchId = 0;
-            _ruleSignatures.Clear();
+            _previousRules.Clear();
             _devicesByMetric.Clear();
             _sourceOriginMonoMs = null;
             _lastSnapshotEpoch = null;
+            _lastEvaluatedEpoch = null;
+            _lastEvaluatedBatchId = 0;
         }
 
         public AlertState GetState(string ruleId, string deviceId = "default")

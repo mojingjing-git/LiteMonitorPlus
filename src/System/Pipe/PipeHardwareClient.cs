@@ -120,6 +120,7 @@ public sealed class PipeHardwareClient : IHardwareClient
     private readonly HashSet<string> _pendingDemandReleases = new(StringComparer.Ordinal);
     private SamplingDemand? _pendingLegacyDemand;
     private bool _demandPumpRunning;
+    private Task? _demandPumpTask;
     private readonly SemaphoreSlim _demandSignal = new(0, 1);
     private readonly CancellationTokenSource _disposeCts = new();
 
@@ -877,15 +878,18 @@ public sealed class PipeHardwareClient : IHardwareClient
     {
         lock (_stateLock)
         {
-            if (_demandPumpRunning) return;
+            if (_disposed || _demandPumpRunning) return;
             _demandPumpRunning = true;
+            _demandPumpTask = Task.Run(DemandPumpAsync);
         }
-        _ = Task.Run(DemandPumpAsync);
     }
 
     private void SignalDemandPump()
     {
-        try { _demandSignal.Release(); } catch (SemaphoreFullException) { }
+        if (_disposed) return;
+        try { _demandSignal.Release(); }
+        catch (SemaphoreFullException) { }
+        catch (ObjectDisposedException) { }
     }
 
     private async Task DemandPumpAsync()
@@ -1118,12 +1122,13 @@ public sealed class PipeHardwareClient : IHardwareClient
 
         if (isNew)
         {
+            CancellationToken sendToken = mergeKey is not null ? _disposeCts.Token : cancellationToken;
             try
             {
                 await _supervisor.SendAsync(new IpcEnvelope(
                     new IpcHeader(IpcProtocol.MajorVersion, IpcProtocol.MinorVersion, IpcProtocol.TypeCommand,
                         pending!.SessionToken, requestId, 0),
-                    new IpcCommandMessage(operation, argumentJson)), cancellationToken).ConfigureAwait(false);
+                    new IpcCommandMessage(operation, argumentJson)), sendToken).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -1147,7 +1152,8 @@ public sealed class PipeHardwareClient : IHardwareClient
         }
         finally
         {
-            if (isNew) RemovePending(requestId, mergeKey, shared);
+            if (isNew && (mergeKey is null || shared.IsCompleted))
+                RemovePending(requestId, mergeKey, shared);
         }
     }
 
@@ -1240,8 +1246,26 @@ public sealed class PipeHardwareClient : IHardwareClient
     {
         if (_disposed) return;
         _disposed = true;
+        _supervisor.MessageReceived -= OnMessage;
+        _supervisor.SessionClosed -= OnSessionClosed;
+        _supervisor.SessionOpened -= OnSessionOpened;
         try { _disposeCts.Cancel(); } catch { }
         try { _supervisor.Dispose(); } catch { }
+        Task? demandPumpTask;
+        lock (_stateLock)
+        {
+            demandPumpTask = _demandPumpTask;
+            _demandPumpTask = null;
+        }
+        if (demandPumpTask is not null)
+        {
+            try { demandPumpTask.Wait(TimeSpan.FromSeconds(1)); } catch { }
+        }
+        if (demandPumpTask is null || demandPumpTask.IsCompleted)
+        {
+            try { _demandSignal.Dispose(); } catch { }
+            try { _disposeCts.Dispose(); } catch { }
+        }
         if (_metricsPath is not null)
         {
             try

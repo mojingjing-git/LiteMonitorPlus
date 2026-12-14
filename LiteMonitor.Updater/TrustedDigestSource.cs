@@ -68,7 +68,7 @@ namespace LiteMonitor.Updater
         ///   与 LiteMonitor.Tests 各自对着同一个指纹常量断言，漂移会立刻让测试变红。
         /// </remarks>
         internal const string UpdateSigningPublicKeySpkiBase64 =
-            "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAElF/yF1mc8EdJOeUhr/u5vxFJQXVm7oI1cEDuugjRmj5vWM9b14bZ5os1OZD9pDm0Gvj8GXevjHnl10G7kMeOuw==";
+            "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEciv0QkE/IgAZRgjCRqehUFXOh3Hg/EvCGj/6hEGM6sc2XwrZngh4Cdanl5aNbMRv4P4ZFhM6sqbbgb2vkOA/4Q==";
 
         /// <summary>
         /// 被签名的规范化载荷：<c>version\nsha256\nreleaseDate</c>（UTF-8，单个 <c>\n</c> 分隔）。

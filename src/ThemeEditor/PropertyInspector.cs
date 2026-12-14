@@ -117,8 +117,29 @@ namespace LiteMonitor.ThemeEditor
             }
         }
 
-        /// <summary>当前编辑目标（视图状态，不写主题、不制造脏状态）。</summary>
-        public ThemeEditTarget Target { get; private set; } = ThemeEditTarget.Classic;
+        /// <summary>当前编辑目标（锁定为 GPU 主效果）。</summary>
+        public ThemeEditTarget Target { get; private set; } = ThemeEditTarget.GpuMain;
+
+        /// <summary>是否显示高级光学与细节调优参数（false = 仅基础常用项）。</summary>
+        public bool ShowAdvanced { get; private set; } = true;
+
+        public void SetShowAdvanced(bool showAdvanced)
+        {
+            if (ShowAdvanced == showAdvanced) return;
+            ShowAdvanced = showAdvanced;
+            if (_session is not null)
+            {
+                _properties = FilterVisibleProperties(ThemePropertyCatalog.GetProperties(_session.Draft, Target));
+                Rebuild();
+            }
+        }
+
+        private IReadOnlyList<ThemePropertyDescriptor> FilterVisibleProperties(
+            IReadOnlyList<ThemePropertyDescriptor> all)
+        {
+            if (ShowAdvanced) return all;
+            return all.Where(p => p.Tier == LiteMonitor.Rendering.Configuration.ThemeParameterTier.Basic).ToArray();
+        }
 
         /// <summary>绑定会话并重建检查器（目标默认按文档类型选择）。</summary>
         public void Bind(ThemeDocumentSession session) =>
@@ -129,7 +150,7 @@ namespace LiteMonitor.ThemeEditor
         {
             _session = session;
             Target = target;
-            _properties = ThemePropertyCatalog.GetProperties(session.Draft, target);
+            _properties = FilterVisibleProperties(ThemePropertyCatalog.GetProperties(session.Draft, target));
             Rebuild();
         }
 
@@ -320,7 +341,7 @@ namespace LiteMonitor.ThemeEditor
             if (_session is null) return;
 
             IReadOnlyList<ThemePropertyDescriptor> next =
-                ThemePropertyCatalog.GetProperties(_session.Draft, Target);
+                FilterVisibleProperties(ThemePropertyCatalog.GetProperties(_session.Draft, Target));
             if (SamePropertySequence(_properties, next))
             {
                 _properties = next;
@@ -424,8 +445,8 @@ namespace LiteMonitor.ThemeEditor
                     _rowsByPath[p.JsonPath] = rows;
                     y += resetLink.Height + Scale(6);
 
-                    // GPU 目标下的共享设置显式标注（不假装独立）——TE00 §2.5
-                    if (Target != ThemeEditTarget.Classic && p.Scope.HasFlag(ThemePropertyScope.Shared))
+                    // 共享基础设置显式标注（布局/字体/调色板与 GPU 材质协同生效）
+                    if (p.Scope.HasFlag(ThemePropertyScope.Shared))
                     {
                         var sharedLabel = new Label
                         {
@@ -603,6 +624,10 @@ namespace LiteMonitor.ThemeEditor
         }
 
         private static bool ChangesPropertyStructure(ThemePropertyDescriptor p) =>
+            string.Equals(
+                p.JsonPath,
+                "rendering.family",
+                StringComparison.Ordinal) ||
             string.Equals(
                 p.JsonPath,
                 "rendering.parameters.visualPreset",

@@ -39,7 +39,7 @@ public sealed class FlagshipGpuRenderingTests : IDisposable
         "CosmicAurora_Nebula_GPU",
         "CyberPunk_GPU",
         "LiquidGlass_GPU",
-        "LiquidGlass_Toolbar_GPU",
+        "VaporSynth_GPU",
         "NixieTube_Brass_GPU",
         "RetroCRT_Phosphor_GPU"
     };
@@ -80,9 +80,8 @@ public sealed class FlagshipGpuRenderingTests : IDisposable
             Report("form-shown");
             form.OpenThemeForTesting(themeName);
             Report("opened");
-            form.SelectTargetForTesting(ThemeEditTarget.GpuMain);
             Application.DoEvents();
-            Report("target-selected");
+            Report("ready");
 
             for (int i = 0; i < 100 &&
                 form.PreviewControlForTesting?.IsGpuPreviewActive != true; i++)

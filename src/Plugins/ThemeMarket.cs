@@ -28,11 +28,14 @@ namespace LiteMonitor.src.Plugins
         [JsonPropertyName("sha256")] public string Sha256 { get; set; } = "";
         [JsonPropertyName("size")] public int Size { get; set; }
 
-        /// <summary>渲染路线声明：gpu | legacy（与主题 JSON rendering.backend 互验，F16）</summary>
-        [JsonPropertyName("route")] public string Route { get; set; } = "legacy";
+        /// <summary>渲染路线声明：gpu（与主题 JSON rendering.backend 互验）</summary>
+        [JsonPropertyName("route")] public string Route { get; set; } = "";
 
-        /// <summary>材质声明：liquid_glass | cyber_punk | legacy（与 rendering.material 互验，F16）</summary>
-        [JsonPropertyName("material")] public string Material { get; set; } = "legacy";
+        /// <summary>材质声明：liquid_glass | cyber_punk（与 rendering.material 互验）</summary>
+        [JsonPropertyName("material")] public string Material { get; set; } = "";
+
+        /// <summary>着色器家族声明（加法可选字段，缺省时按 material 兼容显示）</summary>
+        [JsonPropertyName("family")] public string Family { get; set; } = "";
 
         [JsonPropertyName("status")] public string Status { get; set; } = "ok";
 

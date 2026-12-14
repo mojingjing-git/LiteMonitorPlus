@@ -4,10 +4,12 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Windows.Forms;
+using LiteMonitor.Rendering.Capture;
 using LiteMonitor.Rendering.Configuration;
 using LiteMonitor.Rendering.Contracts;
 using LiteMonitor.Rendering.Gpu.Device;
 using LiteMonitor.Rendering.Gpu.Effects;
+using LiteMonitor.Rendering.Gpu.Pipeline;
 using LiteMonitor.Rendering.Materials;
 using LiteMonitor.Rendering.Presentation;
 using LiteMonitor.Rendering.Scene;
@@ -88,6 +90,34 @@ public sealed class GpuThemePreviewControl : Control
     internal bool PreserveGroupLayout { get; set; }
     private bool _wasRenderEligible;
     private string? _error;
+    private string _studioBackdropPreset = "vibrant";
+
+    public string StudioBackdropPreset => _studioBackdropPreset;
+
+    public void SetStudioBackdropPreset(string preset)
+    {
+        string normalized = string.IsNullOrWhiteSpace(preset) ? "vibrant" : preset.Trim().ToLowerInvariant();
+        if (string.Equals(_studioBackdropPreset, normalized, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _studioBackdropPreset = normalized;
+        SetPreviewBackground();
+    }
+
+    public string? GpuTelemetrySummary
+    {
+        get
+        {
+            if (_renderer is null) return null;
+            GpuSceneRendererDiagnostics d = _renderer.Diagnostics();
+            string ms = d.LastGpuPassMilliseconds is double gpuMs
+                ? $"{gpuMs:F2}ms"
+                : "—";
+            return $"{d.ActiveFamily} · {d.ActivePasses} · GPU {ms}";
+        }
+    }
 
     public int DeviceCreationCount { get; private set; } = 1;
     public int SessionUpdateCount { get; private set; } = 0;
@@ -211,17 +241,13 @@ public sealed class GpuThemePreviewControl : Control
 
         MaterialKind newMaterial = ResolveMaterial(theme);
         IReadOnlyList<string> validationErrors = theme.Rendering.Validate();
-        if (newMaterial == MaterialKind.Legacy || validationErrors.Count > 0)
+        if (newMaterial == MaterialKind.None || validationErrors.Count > 0)
         {
-            // ★ R6 整改：把校验明细写进 _error，UI 与测试都能看到「为什么没生效」。
             _error = validationErrors.Count > 0
                 ? "theme_rendering_invalid: " + string.Join("; ", validationErrors)
-                : "theme_material_legacy";
+                : "theme_material_unsupported";
             return false;
         }
-
-        MaterialKind oldMaterial = ResolveMaterial(_theme);
-        bool materialChanged = newMaterial != oldMaterial;
 
         _theme = theme;
         if (groups != null)
@@ -236,21 +262,16 @@ public sealed class GpuThemePreviewControl : Control
 
         _runtimeSettings = MaterialRuntimeSettings.Create(theme.Rendering, newMaterial, theme);
 
-        // ★ D-2 整改（计划 §5.4 D-2）：目标帧率必须同步到调度器 ——
-        //   旧实现只在构造函数里把 FPS 定死，UpdateTheme 重建 _runtimeSettings 之后
-        //   调度器仍按旧值出帧（验收实测 requested=2 / actual=30）。
-        //   与生产链（GpuPresentationHostController.UpdateConfiguration）同一写法。
+        // 目标帧率同步到调度器，与生产链（GpuPresentationHostController.UpdateConfiguration）保持一致。
         _scheduler.UpdateTargetFramesPerSecond(_runtimeSettings.TargetFramesPerSecond);
 
-        if (materialChanged || _renderer is null)
+        if (_renderer is null)
         {
             if (_hasStartedOnce)
             {
                 DeviceCreationCount++;
             }
             _hasStartedOnce = true;
-            _renderer?.Dispose();
-            _renderer = null;
             _startupAttempt?.Dispose();
             _startupAttempt = null;
             _error = null;
@@ -258,7 +279,7 @@ public sealed class GpuThemePreviewControl : Control
             return _renderer != null && _error == null;
         }
 
-        // 坚决复用既有 D3D 设备与 SwapChain 会话
+        // 复用既有 D3D11 设备与 SwapChain（包含 LiquidGlass ↔ CyberPunk 材质就地切换）
         try
         {
             float dpiScale = Math.Max(1, DeviceDpi) / 96f;
@@ -278,9 +299,6 @@ public sealed class GpuThemePreviewControl : Control
             UpdateScene(shape, horizontalCols);
             SessionUpdateCount++;
 
-            // ★ R6 整改配套：本次更新成功 ⇒ 清除上一轮遗留的失败原因。
-            //   A-3 让失败路径写入 _error 之后，若成功路径不清除，
-            //   一次「非法主题」失败就会让预览永久停留在错误态（后续合法主题也不再生效）。
             _error = null;
             return true;
         }
@@ -345,7 +363,7 @@ public sealed class GpuThemePreviewControl : Control
         MaterialKind material = ResolveMaterial(_theme);
         if (!_theme.Rendering!.IsGpuRequested ||
             _theme.Rendering.Validate().Count > 0 ||
-            material == MaterialKind.Legacy)
+            material == MaterialKind.None)
         {
             _error = "theme_rendering_not_gpu";
             return;
@@ -498,33 +516,72 @@ public sealed class GpuThemePreviewControl : Control
 
             LastBuiltContentHeight = Math.Max(1, builtHeight);
 
-            _scene = UiSceneSnapshotAdapter.Build(
-                _groups,
-                _generations,
-                ClientRectangle,
-                DeviceDpi,
-                groupTitleOffset: _theme.Layout?.GroupTitleOffset ?? 6,
-                notices:
-                [
-                    new SceneNotice(
-                        "gpu-preview",
-                        "GPU PREVIEW / FIXED INPUT / CAPTURE 0",
-                        MetricStatus.Normal)
-                ]);
+            _scene = OffscreenThemeRenderer.InjectMockSparklines(
+                UiSceneSnapshotAdapter.Build(
+                    _groups,
+                    _generations,
+                    ClientRectangle,
+                    DeviceDpi,
+                    groupTitleOffset: _theme.Layout?.GroupTitleOffset ?? 6,
+                    notices:
+                    [
+                        new SceneNotice(
+                            "gpu-preview",
+                            "GPU PREVIEW / FIXED INPUT / CAPTURE 0",
+                            MetricStatus.Normal)
+                    ]));
         }
     }
 
     private void SetPreviewBackground()
     {
-        if (_renderer is null || _runtimeSettings.GlassStyle != GlassSurfaceStyle.FloatingToolbar) return;
-        if (!_renderer.TrySetFixedBackground(ToolbarPreviewSurface.CreateInput(Width, Height),
-                out string? code, out string? message))
-            throw new InvalidOperationException(code + ": " + message);
+        if (_renderer is null) return;
+        if (_runtimeSettings.GlassStyle == GlassSurfaceStyle.FloatingToolbar)
+        {
+            if (!_renderer.TrySetFixedBackground(ToolbarPreviewSurface.CreateInput(Width, Height),
+                    out string? code, out string? message))
+                throw new InvalidOperationException(code + ": " + message);
+            _renderer.SetStudioCanvas(StudioCanvasMode.BackdropSurface);
+            return;
+        }
+
+        if (_studioBackdropPreset is "vibrant" or "light" or "dark")
+        {
+            if (_runtimeSettings.BackdropMode != BackdropSourceMode.Procedural)
+            {
+                FixedBackgroundInput synthetic = WallpaperBackdropService.CreateSyntheticStudioWallpaper(
+                    Math.Max(64, Width) + 64,
+                    Math.Max(64, Height) + 64,
+                    _studioBackdropPreset);
+                synthetic.AbsoluteScreenBounds = new Rectangle(-32, -32, synthetic.Width, synthetic.Height);
+                _renderer.TrySetFixedBackground(synthetic, out _, out _);
+                _renderer.SetStudioCanvas(StudioCanvasMode.BackdropSurface);
+            }
+            else
+            {
+                _renderer.ClearFixedBackground();
+                RgbaColor canvas = _studioBackdropPreset == "light"
+                    ? new RgbaColor(0.92f, 0.94f, 0.97f, 1f)
+                    : new RgbaColor(0.07f, 0.08f, 0.11f, 1f);
+                _renderer.SetStudioCanvas(StudioCanvasMode.SolidCanvas, canvas);
+            }
+            return;
+        }
+
+        _renderer.ClearFixedBackground();
+        if (_studioBackdropPreset == "checker")
+        {
+            _renderer.SetStudioCanvas(StudioCanvasMode.Checkerboard, new RgbaColor(0.18f, 0.20f, 0.24f, 1f));
+        }
+        else
+        {
+            _renderer.SetStudioCanvas(StudioCanvasMode.SolidCanvas, new RgbaColor(0.10f, 0.11f, 0.14f, 1f));
+        }
     }
 
     private static MaterialKind ResolveMaterial(Theme? theme) =>
         RenderingRoutePolicy.Decide(new(theme?.Rendering,
-            GpuEffectsEnabled: true, LiveBackgroundEnabled: false,
+            LiveBackgroundEnabled: false,
             WdaCapturePolicyAccepted: false, SafeMode: false)).EffectiveMaterial;
 
     private void OnTick(object? sender, EventArgs e)
@@ -558,7 +615,8 @@ public sealed class GpuThemePreviewControl : Control
                 _generations,
                 RectangleToScreen(ClientRectangle),
                 _runtimeSettings.MotionEnabled ? tick.AnimationTime : TimeSpan.Zero,
-                captureRequested: false);
+                captureRequested: false,
+                horizontalLayout: CurrentShape == PreviewShape.Horizontal);
             _startupAttempt?.MarkFirstSuccessfulFrame();
         }
         catch (Exception exception)
@@ -584,9 +642,9 @@ public sealed class GpuThemePreviewControl : Control
     }
 
     /// <summary>
-    /// 快照通道（主题市场卡片快照，M4/D5）：同步渲染一帧并从 GPU 帧缓冲回读 PNG。
-    /// 与实时预览共用同一渲染器与固定输入（仍不构造抓屏源），运动时间取零 ⇒ 静态帧。
-    /// 失败返回 false（调用方走 legacy 示意帧回退）。
+    /// 快照通道（主题市场卡片快照）：同步渲染一帧并从 GPU 帧缓冲回读 PNG。
+    /// 与实时预览共用同一渲染器与固定输入（不构造抓屏源），运动时间取零生成静态帧。
+    /// 失败返回 false（调用方显示占位且不写入缓存）。
     /// </summary>
     public bool TryCaptureOnce(string pngPath)
     {
@@ -607,7 +665,8 @@ public sealed class GpuThemePreviewControl : Control
                 _generations,
                 RectangleToScreen(ClientRectangle),
                 TimeSpan.Zero,
-                captureRequested: false);
+                captureRequested: false,
+                horizontalLayout: CurrentShape == PreviewShape.Horizontal);
             _renderer.CaptureScenePng(pngPath);
             return File.Exists(pngPath);
         }

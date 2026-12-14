@@ -278,7 +278,6 @@ namespace LiteMonitor.src.UI.Helpers
             bool sysCentered = TaskbarWinHelper.IsCenterAligned();
             bool alignLeft = EffectiveAlignLeft(_cfg.TaskbarAlignLeft, sysCentered);
 
-            int rawWidgetWidth = TaskbarWinHelper.GetWidgetsWidth();
             int manualOffset = _cfg.TaskbarManualOffset;
 
             // ★ 定位上下文统一维护 ⇒ 几何解析与最终定位用同一份缓存键
@@ -293,6 +292,7 @@ namespace LiteMonitor.src.UI.Helpers
                 alignLeft,
                 manualOffset);
             ApplyGeometry(geometry);
+            int rawWidgetWidth = geometry.WidgetsWidth;
 
             // ★★★ 垂直停靠（左 / 右）★★★
             if (_direction == TaskbarDockDirection.Left || _direction == TaskbarDockDirection.Right)

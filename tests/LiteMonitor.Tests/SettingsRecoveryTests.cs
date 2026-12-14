@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using LiteMonitor;
 using Xunit;
@@ -27,6 +28,26 @@ namespace LiteMonitor.Tests
             Path.GetDirectoryName(SettingsHelper.FilePath) ?? ".", "settings.json.bak");
         private static readonly string TempPath = Path.Combine(
             Path.GetDirectoryName(SettingsHelper.FilePath) ?? ".", "settings.json.tmp");
+
+        [Fact]
+        public void CompactDefaultsRequireBothSettingsFilesToBeAbsent()
+        {
+            DeleteIfExists(MainPath);
+            DeleteIfExists(BackupPath);
+
+            Settings fresh = SettingsHelper.Load(forceReload: true);
+            Assert.True(fresh.HideMainForm);
+            Assert.True(fresh.ShowTaskbar);
+            Assert.False(fresh.HideTrayIcon);
+            Assert.Equal(new[] { "CPU.Temp", "GPU.0.Temp", "MEM.Load" }, fresh.MonitorItems!
+                .Where(item => item.VisibleInTaskbar).Select(item => item.Key).OrderBy(key => key, StringComparer.Ordinal));
+
+            var existing = new Settings { PreferredDisk = NewMarker(), HideMainForm = false };
+            File.WriteAllText(BackupPath, JsonSerializer.Serialize(existing));
+            Settings fromBackup = SettingsHelper.Load(forceReload: true);
+            Assert.Equal(existing.PreferredDisk, fromBackup.PreferredDisk);
+            Assert.False(fromBackup.HideMainForm);
+        }
 
         private readonly string _sandbox;
 

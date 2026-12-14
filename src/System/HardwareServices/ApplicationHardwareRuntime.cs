@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Threading;
 using System.Threading.Tasks;
 using LiteMonitor.Contracts;
 using LiteMonitor.src.SystemServices;
@@ -114,11 +115,48 @@ internal sealed class ApplicationHardwareRuntime : IDisposable
         LocalMonitor?.Dispose();
     }
 
-    private static string? ResolveNetworkIp()
+    private static readonly object s_ipCacheGate = new();
+    private static string? s_cachedIp;
+    private static long s_ipCacheTickMs = long.MinValue;
+    private static bool s_ipChangeHooked;
+    private const long IpCacheTtlMs = 15_000;
+
+    private static void EnsureIpChangeHook()
     {
+        if (s_ipChangeHooked) return;
+        s_ipChangeHooked = true;
         try
         {
-            return NetworkInterface.GetAllNetworkInterfaces()
+            NetworkChange.NetworkAddressChanged += (_, _) =>
+            {
+                lock (s_ipCacheGate)
+                {
+                    s_ipCacheTickMs = long.MinValue;
+                }
+            };
+        }
+        catch
+        {
+            // 忽略特定环境事件挂接失败，退化为 15 秒 TTL 过期。
+        }
+    }
+
+    private static string? ResolveNetworkIp()
+    {
+        long now = Environment.TickCount64;
+        lock (s_ipCacheGate)
+        {
+            EnsureIpChangeHook();
+            if (s_ipCacheTickMs != long.MinValue && unchecked(now - s_ipCacheTickMs) < IpCacheTtlMs)
+            {
+                return s_cachedIp;
+            }
+        }
+
+        string? resolved;
+        try
+        {
+            resolved = NetworkInterface.GetAllNetworkInterfaces()
                 .Where(adapter =>
                     adapter.OperationalStatus == OperationalStatus.Up &&
                     adapter.NetworkInterfaceType is not NetworkInterfaceType.Loopback and not NetworkInterfaceType.Tunnel)
@@ -131,7 +169,14 @@ internal sealed class ApplicationHardwareRuntime : IDisposable
         }
         catch
         {
-            return null;
+            resolved = null;
+        }
+
+        lock (s_ipCacheGate)
+        {
+            s_cachedIp = resolved;
+            s_ipCacheTickMs = Environment.TickCount64;
+            return s_cachedIp;
         }
     }
 }

@@ -77,6 +77,8 @@ namespace LiteMonitor.src.WebServer
         public Color ValueWarn { get; }
         /// <summary>危险值色（对应主题的 ValueCrit）。</summary>
         public Color ValueCrit { get; }
+        /// <summary>严格白名单化的着色彩族皮肤标识（供网页副屏 6 家族皮肤映射）。</summary>
+        public string ShaderFamilyToken { get; }
 
         private WebThemeColorSnapshot(
             Color background,
@@ -86,7 +88,8 @@ namespace LiteMonitor.src.WebServer
             Color textSecondary,
             Color valueSafe,
             Color valueWarn,
-            Color valueCrit)
+            Color valueCrit,
+            string shaderFamilyToken = "frosted-minimal")
         {
             Background = background;
             GroupBackground = groupBackground;
@@ -96,6 +99,7 @@ namespace LiteMonitor.src.WebServer
             ValueSafe = valueSafe;
             ValueWarn = valueWarn;
             ValueCrit = valueCrit;
+            ShaderFamilyToken = NormalizeShaderFamilyToken(shaderFamilyToken);
         }
 
         /// <summary>
@@ -126,6 +130,7 @@ namespace LiteMonitor.src.WebServer
         public static WebThemeColorSnapshot FromTheme(Theme? theme)
         {
             ColorConfig? cfg = theme?.Color;
+            string familyToken = NormalizeShaderFamilyToken(theme?.Rendering?.Family);
             return new WebThemeColorSnapshot(
                 ParseOrFallback(cfg?.Background, FallbackBackground),
                 ParseOrFallback(cfg?.GroupBackground, FallbackGroupBackground),
@@ -134,7 +139,22 @@ namespace LiteMonitor.src.WebServer
                 ParseOrFallback(cfg?.TextSecondary, FallbackTextSecondary),
                 ParseOrFallback(cfg?.ValueSafe, FallbackValueSafe),
                 ParseOrFallback(cfg?.ValueWarn, FallbackValueWarn),
-                ParseOrFallback(cfg?.ValueCrit, FallbackValueCrit));
+                ParseOrFallback(cfg?.ValueCrit, FallbackValueCrit),
+                familyToken);
+        }
+
+        public static string NormalizeShaderFamilyToken(string? rawFamily)
+        {
+            if (string.IsNullOrWhiteSpace(rawFamily)) return "frosted-minimal";
+            return rawFamily.Trim().ToLowerInvariant() switch
+            {
+                "liquid_glass" or "liquidglass" or "liquid-glass" => "liquid-glass",
+                "cyber_hud" or "cyberhud" or "cyber-hud" or "cyberpunk" => "cyber-hud",
+                "neon_vaporwave" or "neonvaporwave" or "neon-vaporwave" => "neon-vaporwave",
+                "nixie_brass" or "nixiebrass" or "nixie-brass" => "nixie-brass",
+                "crt_terminal" or "crtterminal" or "crt-terminal" => "crt-terminal",
+                _ => "frosted-minimal"
+            };
         }
 
         /// <summary>

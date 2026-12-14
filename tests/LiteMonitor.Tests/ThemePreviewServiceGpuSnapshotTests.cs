@@ -116,8 +116,9 @@ namespace LiteMonitor.Tests
         {
             string path = ThemePreviewService.CachePath("some-theme", "ABCDEF1234567890");
 
-            // v2 前缀：升级前生成的兼容外观图（无版本前缀）不可能再被命中。
-            Assert.StartsWith("v2-", Path.GetFileName(path), StringComparison.Ordinal);
+            // v3 前缀：升级前生成的缓存（无版本或旧版本前缀）不会再被命中。
+            Assert.Equal("v3", ThemePreviewService.CacheFormatVersion);
+            Assert.StartsWith("v3-", Path.GetFileName(path), StringComparison.Ordinal);
             Assert.Contains("abcdef123456", Path.GetFileName(path), StringComparison.Ordinal);
         }
 
@@ -220,8 +221,8 @@ namespace LiteMonitor.Tests
 
             // 消毒后必须仍是缓存目录下的单个文件：不含目录段，也不含 ".."。
             Assert.False(path.Contains("..", StringComparison.Ordinal));
-            Assert.StartsWith("v2-", Path.GetFileName(path), StringComparison.Ordinal);
-            Assert.Equal(3, Path.GetFileName(path).Split('-').Length); // v2 / evil / sha12
+            Assert.StartsWith($"{ThemePreviewService.CacheFormatVersion}-", Path.GetFileName(path), StringComparison.Ordinal);
+            Assert.Equal(3, Path.GetFileName(path).Split('-').Length); // v3 / evil / sha12
             Assert.Equal("evil", Path.GetFileName(path).Split('-')[1]);
         }
     }

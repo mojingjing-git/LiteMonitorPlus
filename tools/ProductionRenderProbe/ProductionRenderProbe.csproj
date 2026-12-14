@@ -15,12 +15,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Content Include="..\..\resources\shaders\SceneMaterialVS.cso"
-             Link="resources\shaders\SceneMaterialVS.cso">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </Content>
-    <Content Include="..\..\resources\shaders\SceneMaterialPS.cso"
-             Link="resources\shaders\SceneMaterialPS.cso">
+    <Content Include="..\..\resources\shaders\*.cso"
+             Link="resources\shaders\%(Filename)%(Extension)">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <Content Include="..\..\resources\themes\*.json"

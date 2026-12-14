@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using LiteMonitor.Contracts;
+using LiteMonitor.Core;
 using LiteMonitor.src.Core.Alerts;
 using Xunit;
 
@@ -94,6 +96,32 @@ namespace LiteMonitor.Tests
 
             Assert.Equal(AlertState.Normal, runtime.GetState("cpu"));
             Assert.DoesNotContain(transitions, x => x.Kind == AlertEventKind.Triggered);
+        }
+
+        [Fact]
+        public void SnapshotAlertsStayWithTheDeviceAndCurrentReading()
+        {
+            var runtime = new AlertRuntime();
+            var rules = new[] { Rule("gpu", "GPU.Temp") };
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            var cool = new MetricSample("GPU.Temp", "adapter-a", 60, "°C", SampleQuality.Good, null, 0);
+            var hot = cool with { StableDeviceId = "adapter-b", Value = 90 };
+            var first = new HardwareSnapshot(10, 1, 1, new[] { cool, hot }, TimeSpan.Zero, 1000, 1);
+
+            Assert.Equal("adapter-b", Assert.Single(runtime.Evaluate(rules, first, now)).DeviceId);
+            Assert.Equal(AlertState.Normal, runtime.GetState("gpu", "adapter-a"));
+            Assert.Equal(AlertState.Active, runtime.GetState("gpu", "adapter-b"));
+            Assert.Empty(runtime.Evaluate(rules, first with { BatchId = 9 }, now));
+
+            var stale = hot with { Quality = SampleQuality.Stale };
+            var stalePresentation = HardwareMetricPresentation.From(stale, true, HardwareState.Ready);
+            Assert.True(stalePresentation.HasValue);
+            Assert.Equal("~", stalePresentation.Prefix);
+            Assert.False(stalePresentation.HasAlert);
+
+            var nextSession = first with { BatchId = 1, SessionEpoch = 2, Samples = new[] { cool } };
+            Assert.Empty(runtime.Evaluate(rules, nextSession, now.AddSeconds(1)));
+            Assert.Equal(AlertState.Normal, runtime.GetState("gpu", "adapter-a"));
         }
 
         [Fact]

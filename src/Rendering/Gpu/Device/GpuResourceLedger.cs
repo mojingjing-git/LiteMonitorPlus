@@ -27,6 +27,17 @@ public sealed record GpuResourceSnapshot(
     long RejectedReservations,
     IReadOnlyDictionary<GpuResourceKind, long> BytesByKind);
 
+public sealed class GpuResourceBudgetExceededException : InvalidOperationException
+{
+    public GpuResourceBudgetExceededException(string rejectionCode)
+        : base(rejectionCode)
+    {
+        RejectionCode = rejectionCode;
+    }
+
+    public string RejectionCode { get; }
+}
+
 public sealed class GpuResourceLease : IDisposable
 {
     private readonly GpuResourceLedger _owner;
@@ -52,7 +63,7 @@ public sealed class GpuResourceLease : IDisposable
 
     public GpuResourceKind Kind { get; }
 
-    public long Bytes { get; }
+    public long Bytes { get; internal set; }
 
     public string Label { get; }
 
@@ -153,10 +164,38 @@ public sealed class GpuResourceLedger
     {
         if (!TryReserve(kind, bytes, label, generations, out GpuResourceLease? lease, out string? rejection))
         {
-            throw new InvalidOperationException(rejection);
+            throw new GpuResourceBudgetExceededException(rejection ?? "gpu_resource_byte_budget_exceeded");
         }
 
         return lease!;
+    }
+
+    internal void ResizeLease(GpuResourceLease lease, long newBytes)
+    {
+        ArgumentNullException.ThrowIfNull(lease);
+        if (newBytes < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(newBytes));
+        }
+
+        lock (_gate)
+        {
+            if (!_active.ContainsKey(lease.Id))
+            {
+                return;
+            }
+
+            long delta = newBytes - lease.Bytes;
+            if (delta > 0 && delta > _byteBudget - _activeBytes)
+            {
+                _rejectedReservations++;
+                throw new GpuResourceBudgetExceededException("gpu_resource_byte_budget_exceeded");
+            }
+
+            _activeBytes += delta;
+            lease.Bytes = newBytes;
+            _peakBytes = Math.Max(_peakBytes, _activeBytes);
+        }
     }
 
     public GpuResourceSnapshot Snapshot()

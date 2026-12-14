@@ -23,17 +23,22 @@ namespace LiteMonitor
         // ── B4-1：组合根接线点（应用层持有全局查询，MetricItem 自身不再引用 InfoService/Settings）──
         /// <summary>插件色解析（组合根设置，如 k =&gt; InfoService.Instance.GetValue(k)）；ThemeEditor 等场景自动继承。</summary>
         public static Func<string, string?>? DefaultPluginColorResolver { get; set; }
+        /// <summary>插件可视化状态解析（组合根设置，查询 PluginVisualStateStore）。</summary>
+        public static Func<string, PluginVisualState?>? DefaultPluginVisualResolver { get; set; }
         /// <summary>BoundConfig 缺失时的配置兜底查找（组合根设置）；保持 ThemeEditor 预览项沿用用户单位格式的历史行为。</summary>
         public static Func<string, MonitorItemConfig?>? DefaultConfigLookup { get; set; }
 
         /// <summary>实例级覆盖；未设置时回落到 <see cref="DefaultPluginColorResolver"/>。</summary>
         public Func<string, string?>? PluginColorResolver { get; set; }
+        /// <summary>实例级插件可视化状态覆盖；未设置时回落到 <see cref="DefaultPluginVisualResolver"/>。</summary>
+        public Func<string, PluginVisualState?>? PluginVisualResolver { get; set; }
         /// <summary>实例级覆盖；未设置时回落到 <see cref="DefaultConfigLookup"/>。</summary>
         public Func<string, MonitorItemConfig?>? ConfigLookup { get; set; }
 
         private string _key = "";
         
-        // [Optimization] 缓存 InfoService 查找键
+        // [Optimization] 缓存插件查找键
+        private string? _dashBaseKey;
         private string? _dashColorKey;
         private const string PluginPrefix = "DASH.";
 
@@ -49,10 +54,12 @@ namespace LiteMonitor
                 {
                     // 移除 "DASH." 前缀 (长度=5) 并追加 ".Color"
                     // 使用 Span 避免中间子字符串分配 (CA1845)
+                    _dashBaseKey = UIUtils.Intern(_key.Substring(PluginPrefix.Length));
                     _dashColorKey = UIUtils.Intern(string.Concat(_key.AsSpan(PluginPrefix.Length), ".Color".AsSpan()));
                 }
                 else
                 {
+                    _dashBaseKey = null;
                     _dashColorKey = null;
                 }
             } 
@@ -98,19 +105,32 @@ namespace LiteMonitor
         // =============================
         private MetricFormatterState _fmt = new();
 
-        public string CachedValueText => _fmt.CachedValueText;
-        public string CachedUnitText => _fmt.CachedUnitText;
+        internal HardwareMetricPresentation? HardwarePresentation { get; set; }
+        public string CachedValueText => HardwarePresentation is { } presentation
+            ? presentation.HasValue ? presentation.Prefix + _fmt.CachedValueText : presentation.StatusText
+            : _fmt.CachedValueText;
+        public string CachedUnitText => HardwarePresentation is { HasValue: false } ? "" : _fmt.CachedUnitText;
         public bool HasCustomUnit => _fmt.HasCustomUnit;
-        public int CachedColorState => _fmt.CachedColorState;
-        public double CachedPercent => _fmt.CachedPercent;
+        public int CachedColorState => HardwarePresentation?.GetColorState(Key, _fmt.CachedColorState) ?? _fmt.CachedColorState;
+        public double CachedPercent => HardwarePresentation is { HasValue: false } ? 0 : _fmt.CachedPercent;
 
         public Color GetTextColor(Theme t)
         {
             return UIUtils.GetStateColor(CachedColorState, t, true);
         }
 
+        /// <summary>解析插件可视化状态（非插件项返回 null）。</summary>
+        public PluginVisualState? ResolvePluginVisualState()
+        {
+            if (_dashBaseKey == null) return null;
+            var resolver = PluginVisualResolver ?? DefaultPluginVisualResolver;
+            return resolver?.Invoke(_dashBaseKey);
+        }
+
+        public MetricVisualStyle VisualStyle => ResolvePluginVisualState()?.Style ?? MetricVisualStyle.Auto;
+
         /// <summary>解析插件色 override：插件项返回状态值（无覆盖=0），非插件项返回 null。</summary>
-        private int? ResolvePluginColorOverride()
+        private int? ResolvePluginColorOverride(PluginVisualState? visualState)
         {
             if (_dashColorKey == null) return null;
             var resolver = PluginColorResolver ?? DefaultPluginColorResolver;
@@ -119,13 +139,20 @@ namespace LiteMonitor
             {
                 return state;
             }
+            if (visualState?.ColorStateOverride is int visualColor)
+            {
+                return visualColor;
+            }
             return 0; // 插件项但无有效覆盖 → 安全默认
         }
 
         public string GetFormattedText(bool isHorizontal)
         {
             // B4-1：配置解析与全局读取在此收口为显式输入；决策逻辑全部在 MetricItemFormatter（纯）。
+            if (HardwarePresentation is { HasValue: false } missing) return missing.StatusText;
+
             var cfg = BoundConfig ?? (ConfigLookup ?? DefaultConfigLookup)?.Invoke(Key);
+            PluginVisualState? visual = ResolvePluginVisualState();
 
             var result = MetricItemFormatter.Format(
                 key: Key,
@@ -134,13 +161,14 @@ namespace LiteMonitor
                 isHorizontal: isHorizontal,
                 userFormatPanel: cfg?.UnitPanel,
                 userFormatTaskbar: cfg?.UnitTaskbar,
-                pluginColorOverride: ResolvePluginColorOverride(),
+                pluginColorOverride: ResolvePluginColorOverride(visual),
                 currentPower: MetricUtils.GetPowerStatus(),
                 prev: _fmt,
-                r: _resolvers);
+                r: _resolvers,
+                pluginPercentOverride: visual?.EffectiveRatio);
 
             _fmt = result.State;
-            return result.Text;
+            return (HardwarePresentation?.Prefix ?? "") + result.Text;
         }
 
         /// <summary>解析委托（适配层固定指向 MetricUtils 方法组）。</summary>
@@ -158,6 +186,7 @@ namespace LiteMonitor
         public Rectangle ValueRect;   
         public Rectangle BarRect;     
         public Rectangle BackRect;    
+        public Rectangle ExpandedTrendRect;
 
         public void TickSmooth(double speed)
         {

@@ -1,8 +1,9 @@
 using System;
 using LibreHardwareMonitor.Hardware;
 using LiteMonitor.src.Core;
+using LiteMonitor.src.SystemServices;
 
-namespace LiteMonitor.src.SystemServices
+namespace LiteMonitor.SystemServices
 {
     /// <summary>
     /// 磁盘探测模式（P-F08a 止血层）。

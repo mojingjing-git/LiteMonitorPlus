@@ -572,10 +572,6 @@ public sealed class NetworkTrafficExclusionService : IDisposable
             return;
         }
 
-        // 关闭当前窗口 → 生成快照。
-        _filter.UpdateWindowEnd(now, elapsed);
-        FilteredNetworkSnapshot snap = _filter.Snapshot();
-
         bool discard;
         bool warm;
         lock (_gate)
@@ -590,7 +586,7 @@ public sealed class NetworkTrafficExclusionService : IDisposable
 
         if (discard || warm)
         {
-            // ★ 预热期 / 首窗口：丢弃，不产出速率（避免假的 0 速率）。
+            // 预热期或首窗口丢弃，重置基线而不产出速率。
             _filter.BeginWindow(now, now, 0, CurrentGeneration());
             lock (_gate)
             {
@@ -600,7 +596,12 @@ public sealed class NetworkTrafficExclusionService : IDisposable
             return;
         }
 
-        _published = snap;
+        FilteredNetworkSnapshot snap = _filter.SnapshotAndResetWindow(now, elapsed, CurrentGeneration());
+        lock (_gate)
+        {
+            _windowStartTicks = now;
+            _published = snap;
+        }
     }
 
     private int CurrentGeneration() => Volatile.Read(ref _activeGeneration);

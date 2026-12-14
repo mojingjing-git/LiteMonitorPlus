@@ -1,4 +1,5 @@
 using System;
+using LiteMonitor.SystemServices;
 using System.Threading;
 using System.Threading.Tasks;
 using LiteMonitor.Contracts;
@@ -27,6 +28,23 @@ namespace LiteMonitor.SystemServices
         private static volatile HardwareMonitor? _monitor;
         private static volatile IHardwareClient? _client;
         private static volatile bool _hostRequested;
+        private static volatile HardwareAlertPresentation? _alertPresentation;
+
+        internal static void PublishAlertPresentation(HardwareAlertPresentation? presentation) =>
+            _alertPresentation = presentation;
+
+        internal static HardwareAlertPresentation? ReadAlertPresentation(IHardwareClient client, HardwareSnapshot snapshot)
+        {
+            HardwareAlertPresentation? result = _alertPresentation;
+            return result is not null && ReferenceEquals(result.Client, client) &&
+                ReferenceEquals(result.Snapshot, snapshot) ? result : null;
+        }
+
+        internal static HardwareState ReadHealthState(IHardwareClient client)
+        {
+            try { return client.GetHealth().State; }
+            catch { return HardwareState.Stopped; }
+        }
 
         public static bool IsRegistered => _client != null;
 
@@ -73,6 +91,7 @@ namespace LiteMonitor.SystemServices
             if (expectedClient is not null && !ReferenceEquals(_client, expectedClient)) return;
 
             _client = null;
+            _alertPresentation = null;
             _monitor = null;
             _hostRequested = false;
         }
@@ -86,7 +105,7 @@ namespace LiteMonitor.SystemServices
 
             try
             {
-                var index = new HardwareSnapshotValueIndex(client.GetLatestSnapshot());
+                HardwareSnapshotValueIndex index = HardwareSnapshotValueIndex.ForSnapshot(client.GetLatestSnapshot());
                 return index.TryGetValue(key, out float value) ? value : null;
             }
             catch
@@ -104,7 +123,7 @@ namespace LiteMonitor.SystemServices
 
                 try
                 {
-                    return new HardwareSnapshotValueIndex(client.GetLatestSnapshot()).TryGetValue("FPS", out _);
+                    return HardwareSnapshotValueIndex.ForSnapshot(client.GetLatestSnapshot()).TryGetValue("FPS", out _);
                 }
                 catch
                 {
@@ -193,7 +212,7 @@ namespace LiteMonitor.SystemServices
                 {
                     try
                     {
-                        int count = new HardwareSnapshotValueIndex(client.GetLatestSnapshot()).GpuCount;
+                        int count = HardwareSnapshotValueIndex.ForSnapshot(client.GetLatestSnapshot()).GpuCount;
                         if (count > 0) return count;
                     }
                     catch

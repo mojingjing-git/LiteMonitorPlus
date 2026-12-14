@@ -38,6 +38,7 @@
   <ItemGroup>
     <!-- 与客户端共用同一份源码；禁止在 CLI 里复制校验规则。 -->
     <Compile Include="..\Plugins\ThemeMarketValidator.cs" Link="Shared\ThemeMarketValidator.cs" />
+    <Compile Include="..\Rendering\Configuration\ThemeSchemaRegistry.cs" Link="Shared\ThemeSchemaRegistry.cs" />
     <Compile Include="..\Rendering\Configuration\ThemeRenderingConfig.cs" Link="Shared\ThemeRenderingConfig.cs" />
   </ItemGroup>
 

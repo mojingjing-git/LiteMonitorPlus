@@ -14,16 +14,14 @@ namespace LiteMonitor.Tests
     public class ThemePropertyCatalogTests
     {
         [Fact]
-        public void 经典目录_字段齐全_分组与路径规范()
+        public void 共享基础目录_字段齐全_分组与路径规范()
         {
-            var props = ThemePropertyCatalog.ClassicProperties;
+            var props = ThemePropertyCatalog.SharedBaseProperties;
 
             Assert.Equal(15, props.Count(p => p.JsonPath.StartsWith("color.", StringComparison.Ordinal)));
             Assert.Equal(7, props.Count(p => p.JsonPath.StartsWith("font.", StringComparison.Ordinal)));
-            Assert.Equal(15, props.Count(p => p.JsonPath.StartsWith("layout.", StringComparison.Ordinal)));
-            // [S05] 阈值不再是可编辑主题属性：状态阈值来自当前生效设置，主题只负责颜色。
+            Assert.Equal(9, props.Count(p => p.JsonPath.StartsWith("layout.", StringComparison.Ordinal)));
             Assert.DoesNotContain(props, p => p.JsonPath.StartsWith("thresholds.", StringComparison.Ordinal));
-            // JSON 键大小写不变式：目录路径必须与模型属性名一致（camelCase），无前后空白
             Assert.All(props, p => Assert.Equal(p.JsonPath.Trim(), p.JsonPath));
             Assert.All(props, p => Assert.False(string.IsNullOrWhiteSpace(p.DisplayName)));
         }
@@ -31,7 +29,7 @@ namespace LiteMonitor.Tests
         [Fact]
         public void 逐字段_Getter读Setter写_与生产模型一致()
         {
-            var props = ThemePropertyCatalog.ClassicProperties;
+            var props = ThemePropertyCatalog.SharedBaseProperties;
             var theme = new Theme();
             var seeded = new Theme();
             seeded.Color.Background = "#112233";
@@ -54,7 +52,7 @@ namespace LiteMonitor.Tests
         public void 缺省值_来自干净模型实例_而非目录硬编码()
         {
             var theme = new Theme();
-            foreach (ThemePropertyDescriptor p in ThemePropertyCatalog.ClassicProperties)
+            foreach (ThemePropertyDescriptor p in ThemePropertyCatalog.SharedBaseProperties)
             {
                 object? current = p.Getter(theme);
                 object? declaredDefault = p.DefaultGetter();
@@ -65,7 +63,7 @@ namespace LiteMonitor.Tests
         [Fact]
         public void ToJson_字符串数字布尔类型保真()
         {
-            foreach (ThemePropertyDescriptor p in ThemePropertyCatalog.ClassicProperties)
+            foreach (ThemePropertyDescriptor p in ThemePropertyCatalog.SharedBaseProperties)
             {
                 object? value = p.DefaultGetter();
                 JsonNode? node = p.ToJson(value);
@@ -84,25 +82,23 @@ namespace LiteMonitor.Tests
         }
 
         [Fact]
-        public void 共享字段_字体布局阈值_作用域标注正确()
+        public void 共享字段_配色字体布局_作用域标注正确()
         {
-            var shared = ThemePropertyCatalog.ClassicProperties
+            var shared = ThemePropertyCatalog.SharedBaseProperties
                 .Where(p => p.Scope.HasFlag(ThemePropertyScope.Shared))
                 .Select(p => p.JsonPath)
                 .ToArray();
 
-            // TE00 §2.1/§4.2：GPU 主效果与兼容外观共享字体、布局；
-            // 字体仅在 floatingToolbar 下被前景消费，目录层仍标 Shared（由视图过滤）。
-            // [S05] 阈值已从目录移除（状态阈值来自生效设置），不再出现在共享字段里。
             string[] fontPaths =
             [
                 "font.family", "font.valueFamily", "font.title",
                 "font.group", "font.item", "font.value", "font.bold"
             ];
-            Assert.Equal(fontPaths, shared.Take(7).ToArray());
-            Assert.Equal(15, shared.Count(p => p.StartsWith("layout.", StringComparison.Ordinal)));
+            Assert.Equal(15, shared.Count(p => p.StartsWith("color.", StringComparison.Ordinal)));
+            Assert.Equal(fontPaths, shared.Where(p => p.StartsWith("font.", StringComparison.Ordinal)).ToArray());
+            Assert.Equal(9, shared.Count(p => p.StartsWith("layout.", StringComparison.Ordinal)));
             Assert.DoesNotContain(shared, p => p.StartsWith("thresholds.", StringComparison.Ordinal));
-            Assert.Equal(22, shared.Length);
+            Assert.Equal(31, shared.Length);
         }
 
         [Fact]
@@ -112,7 +108,7 @@ namespace LiteMonitor.Tests
             Directory.CreateDirectory(dir);
             try
             {
-                const string source = @"{ ""name"": ""T"", ""layout"": { ""rowHeight"": 40 } }";
+                const string source = @"{ ""name"": ""T"", ""layout"": { ""rowHeight"": 40 }, ""rendering"": { ""version"": 1, ""backend"": ""gpu"", ""material"": ""liquid_glass"", ""parameters"": { ""liveBackground"": false } } }";
                 File.WriteAllText(Path.Combine(dir, "T.json"), source);
                 ThemeDocumentStore.SetThemeDirForTests(dir);
                 try
@@ -120,7 +116,7 @@ namespace LiteMonitor.Tests
                     ThemeDocumentSession session = ThemeDocumentSession.FromSourceBytes(
                         "T", Path.Combine(dir, "T.json"), System.Text.Encoding.UTF8.GetBytes(source));
 
-                    ThemePropertyDescriptor rowHeight = ThemePropertyCatalog.ClassicProperties
+                    ThemePropertyDescriptor rowHeight = ThemePropertyCatalog.SharedBaseProperties
                         .Single(p => p.JsonPath == "layout.rowHeight");
                     double value = Convert.ToDouble(rowHeight.Getter(session.Draft));
                     session.ApplyEdit(new ThemeFieldEdit(
@@ -147,14 +143,11 @@ namespace LiteMonitor.Tests
         [Fact]
         public void Choice字符串提交_保存为数字节点_不丢键()
         {
-            // 回归：Choice 编辑器以 SelectedItem 字符串提交（CommitChoice），经典 Choice 的
-            // ToJson 是 JsonNumber——字符串必须还原成数字节点；否则保存链把 null
-            // 当作"删除该键"，layout.frameStyle / layout.barStyle 会被静默丢配置。
             string dir = Path.Combine(Path.GetTempPath(), "litemonitor-te03-choice-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
             try
             {
-                const string source = @"{ ""name"": ""T"", ""layout"": { ""frameStyle"": 1 } }";
+                const string source = @"{ ""name"": ""T"", ""layout"": { ""barStyle"": 1 }, ""rendering"": { ""version"": 1, ""backend"": ""gpu"", ""material"": ""liquid_glass"", ""parameters"": { ""liveBackground"": false } } }";
                 File.WriteAllText(Path.Combine(dir, "T.json"), source);
                 ThemeDocumentStore.SetThemeDirForTests(dir);
                 try
@@ -162,14 +155,14 @@ namespace LiteMonitor.Tests
                     ThemeDocumentSession session = ThemeDocumentSession.FromSourceBytes(
                         "T", Path.Combine(dir, "T.json"), System.Text.Encoding.UTF8.GetBytes(source));
 
-                    ThemePropertyDescriptor frameStyle = ThemePropertyCatalog.ClassicProperties
-                        .Single(p => p.JsonPath == "layout.frameStyle");
-                    session.ApplyPropertyEdit(frameStyle, "2");
+                    ThemePropertyDescriptor barStyle = ThemePropertyCatalog.SharedBaseProperties
+                        .Single(p => p.JsonPath == "layout.barStyle");
+                    session.ApplyPropertyEdit(barStyle, "2");
 
                     Assert.True(session.Save().Success);
                     JsonNode saved = JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "T.json")))!;
-                    Assert.Equal(2, saved["layout"]!["frameStyle"]!.GetValue<int>());
-                    Assert.Equal(2, Convert.ToInt32(frameStyle.Getter(session.Draft)));
+                    Assert.Equal(2, saved["layout"]!["barStyle"]!.GetValue<int>());
+                    Assert.Equal(2, Convert.ToInt32(barStyle.Getter(session.Draft)));
                 }
                 finally
                 {

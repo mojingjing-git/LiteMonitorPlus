@@ -185,13 +185,16 @@ namespace LiteMonitor.src.Core.Actions
         /// <summary>Web 相关字段：单独重启监听。</summary>
         private static readonly HashSet<string> WebFields = new()
         {
-            "WebServerEnabled", "WebServerPort", "WebServerPassword", "WebServerPasswordSalt", "WebServerTrustProxyHeaders",
+            "WebServerEnabled", "WebServerPort", "WebServerPassword", "WebServerPasswordSalt",
+            "WebServerTrustProxyHeaders", "WebServerRemoteControlEnabled",
         };
 
         /// <summary>外观相关字段：主题/语言/布局重绘，不触碰硬件。</summary>
         private static readonly HashSet<string> AppearanceFields = new()
         {
             "Skin", "Language", "SettingThemeMode",
+            "PanelLayoutMode", "MetricCardStyle",
+            "PowerMode", "AutoEcoOnFullscreen", "FullscreenAutoScenarioId",
         };
 
         /// <summary>插件相关字段。</summary>

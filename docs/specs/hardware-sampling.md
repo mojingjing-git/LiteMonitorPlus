@@ -17,7 +17,7 @@ LiteMonitor++ 的硬件数据来自三条通道：LibreHardwareMonitorLib 的传
 ### 1.2 采样代次
 
 - 每次采集开始时采样代次（generation）前进，`HardwareValueProvider` 的值缓存随之换代 ⇒ 上一代的中间值不得进入新一代的缓存。
-- 采集落定（`HardwareMonitor.OnCollectionSettled`）必须先于完成信号发布 ⇒ 采集一结束就取值的消费方不会把上一代的过期值写进新一代的缓存。
+- 采集落定（`HardwareMonitor.OnCollectionSettled`）与采集完成回调（含快照发布）均先于完成信号（`TrySetResult`）执行 ⇒ `await RequestCollectionAsync()` 返回时新快照已发布可见，消费方不会读到上一代的过期值。
 
 ### 1.3 硬件树开关
 
@@ -125,8 +125,8 @@ HardwareSnapshot(long BatchId, long CatalogVersion, int ConfigRevision,
 - 缺失样本**不带单位** ⇒ 不得出现「-- V」这类自相矛盾的读数。
 - 单位由 `MetricUtils.GetUnitStr(key, value, UnitContext.Panel)` 求出；单位求解抛异常时退化为无单位，但样本照常发布。
 - `HardwareMonitor.BuildMetricSamples()` 额外做一次「伪造零」判定：数值为 0 且背后传感器本身没有读数 ⇒ 判为伪造零，转成 `Missing` + `"no-value"`；**真实的 0 保持 `Good` + 0**。
-- 快照的 Key 集合由 `EnsureSnapshotKeys()` 决定，等于传感器映射表的 Key 与用户配置的监控项 Key 的并集 ⇒ 用户配了但采不到的项也会以缺失出现，而不是从快照里消失。
-- 显示层由 `MetricUtils` 的 `MissingValueText`（`"--"`）渲染缺失。
+- 快照的 Key 集合由 `EnsureSnapshotKeys()` 按需构建：包含在面板或任务栏可见的监控项、已启用的告警规则目标、固定网络键（`NET.Up` / `NET.Down`）、已发现 GPU 的 `GPU.{i}.Load`、存在 Web 需求时的非 `DASH.*` 监控项（`FPS` 仅在 Web 存在 FPS 需求时加入），以及被监控 GPU（`gpuIndex < MonitoredGpuCount`）的映射键；不再把全量原始传感器目录写入快照。
+- 显示层通过 `HardwareMetricPresentation`（`src/Core/HardwareMetricPresentation.cs`）按 `MetricReadingState`（`Current` / `Stale` / `Starting` / `NoReading` / `NoSensor` / `Failed`）呈现状态：缺失或异常态显示对应本地化状态文案（无值态清空单位并将进度归零），`Stale` 数值加前缀 `"~"`，活动告警数值加前缀 `"! "`。
 
 ⇒ **缺失绝不显示为 0，真实的 0 绝不显示为缺失。** 面板上的 `0` 与 `--` 是两种截然不同的语义：`0` 表示「设备报告了这个值」，`--` 表示「该次采样没有拿到值，或拿到的值不可信」。
 

@@ -10,6 +10,7 @@ using LiteMonitor.Rendering;
 using LiteMonitor.Core.Actions.Services;
 using LiteMonitor.src.Core;
 using LiteMonitor.src.UI.SettingsPage;
+using LiteMonitor.UI.Helpers;
 
 namespace LiteMonitor.ThemeEditor
 {
@@ -85,13 +86,11 @@ namespace LiteMonitor.ThemeEditor
         private Label _previewPlaceholder = null!;
         private ThemePreviewControl? _preview;
         private System.Windows.Forms.Timer? _previewDebounce;
-        private ToolStripComboBox _targetCombo = null!;
-        private ToolStripLabel _targetLabel = null!;
         private ToolStripComboBox _shapeCombo = null!;
+        private ToolStripComboBox _backdropCombo = null!;
+        private ToolStripButton _advancedToggle = null!;
         private ToolStripLabel _shapeNotice = null!;
-        private bool _suppressTargetChange;
         private PropertyInspector _inspector = null!;
-        private HorizontalPreviewControl? _horizontalPreview;
         private Label? _horizontalPlaceholder;
         private TaskbarPreviewControl? _taskbarPreview;
         private PreviewShape _previewShape = PreviewShape.Vertical;
@@ -246,23 +245,15 @@ namespace LiteMonitor.ThemeEditor
             {
                 Text = "新建",
                 Dock = DockStyle.Left,
-                Width = Dip(56),
+                Width = Dip(64),
                 FlatStyle = FlatStyle.Flat,
             };
-            newButton.Click += (_, _) => CreateTheme();
-            var newGpuButton = new Button
-            {
-                Text = "新建GPU",
-                Dock = DockStyle.Left,
-                Width = Dip(76),
-                FlatStyle = FlatStyle.Flat,
-            };
-            newGpuButton.Click += (_, _) => CreateGpuTheme();
+            newButton.Click += (_, _) => CreateGpuTheme();
             var duplicateButton = new Button
             {
                 Text = "复制",
                 Dock = DockStyle.Left,
-                Width = Dip(56),
+                Width = Dip(64),
                 FlatStyle = FlatStyle.Flat,
             };
             duplicateButton.Click += (_, _) => DuplicateSelected();
@@ -270,11 +261,11 @@ namespace LiteMonitor.ThemeEditor
             {
                 Text = "删除",
                 Dock = DockStyle.Left,
-                Width = Dip(56),
+                Width = Dip(64),
                 FlatStyle = FlatStyle.Flat,
             };
             deleteButton.Click += (_, _) => DeleteSelected();
-            libraryButtons.Controls.AddRange([newButton, newGpuButton, duplicateButton, deleteButton]);
+            libraryButtons.Controls.AddRange([newButton, duplicateButton, deleteButton]);
 
             _libraryList = new ListBox
             {
@@ -333,26 +324,13 @@ namespace LiteMonitor.ThemeEditor
             };
             _previewHost.Controls.Add(_previewPlaceholder);
 
-            // 画布工具栏：编辑目标（类型/目标/实际路线三者同时可辨认，计划 §3.2）
+            // 画布工具栏：预览形态切换（竖向 / 横向 / 任务栏）
             var canvasToolbar = new ToolStrip
             {
                 Dock = DockStyle.Top,
                 GripStyle = ToolStripGripStyle.Hidden,
                 BackColor = CanvasBack,
                 RenderMode = ToolStripRenderMode.System,
-            };
-            _targetLabel = new ToolStripLabel("编辑目标：") { ForeColor = TextMuted };
-            _targetCombo = new ToolStripComboBox
-            {
-                DropDownStyle = ComboBoxStyle.DropDownList,
-                Width = Dip(180),
-                Enabled = false,
-            };
-            _targetCombo.SelectedIndexChanged += (_, _) => OnTargetChanged();
-            var routeHint = new ToolStripLabel("切换目标不修改 rendering.backend")
-            {
-                ForeColor = TextMuted,
-                Font = new Font("Segoe UI", 7.5F),
             };
             _shapeCombo = new ToolStripComboBox
             {
@@ -362,15 +340,51 @@ namespace LiteMonitor.ThemeEditor
             _shapeCombo.Items.AddRange(["竖向", "横向", "任务栏"]);
             _shapeCombo.SelectedIndex = 0;
             _shapeCombo.SelectedIndexChanged += (_, _) => OnPreviewShapeChanged();
+
+            _backdropCombo = new ToolStripComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Width = Dip(110),
+                ToolTipText = "切换预览画布底图以验证玻璃折射与对比度"
+            };
+            _backdropCombo.Items.AddRange(["高彩壁纸", "浅色壁纸", "暗色壁纸", "深灰画布", "透明格纹"]);
+            _backdropCombo.SelectedIndex = 0;
+            _backdropCombo.SelectedIndexChanged += (_, _) =>
+            {
+                string preset = _backdropCombo.SelectedIndex switch
+                {
+                    1 => "light",
+                    2 => "dark",
+                    3 => "solid",
+                    4 => "checker",
+                    _ => "vibrant"
+                };
+                _preview?.SetStudioBackdropPreset(preset);
+            };
+
+            _advancedToggle = new ToolStripButton("高级光学")
+            {
+                CheckOnClick = true,
+                Checked = true,
+                ToolTipText = "切换显示全部高级光学/后处理参数或仅显示基础常用项"
+            };
+            _advancedToggle.CheckedChanged += (_, _) =>
+                _inspector.SetShowAdvanced(_advancedToggle.Checked);
+
             _shapeNotice = new ToolStripLabel(string.Empty)
             {
                 ForeColor = TextMuted,
                 Font = new Font("Segoe UI", 7.5F),
             };
             canvasToolbar.Items.AddRange(
-                [_targetLabel, _targetCombo, new ToolStripSeparator(), routeHint,
-                 new ToolStripSeparator(), new ToolStripLabel("预览形态：") { ForeColor = TextMuted },
-                 _shapeCombo, _shapeNotice]);
+                [new ToolStripLabel("预览形态：") { ForeColor = TextMuted },
+                 _shapeCombo,
+                 new ToolStripSeparator(),
+                 new ToolStripLabel("底图：") { ForeColor = TextMuted },
+                 _backdropCombo,
+                 new ToolStripSeparator(),
+                 _advancedToggle,
+                 _shapeNotice]);
             _canvasToolbar = canvasToolbar;
             canvas.Controls.Add(canvasToolbar);
 
@@ -457,14 +471,13 @@ namespace LiteMonitor.ThemeEditor
             _dpiResetters.Add(dpi => libraryButtons.Height = ScaleDip(34, dpi));
             _dpiResetters.Add(dpi =>
             {
-                newButton.Width = ScaleDip(56, dpi);
-                duplicateButton.Width = ScaleDip(56, dpi);
-                deleteButton.Width = ScaleDip(56, dpi);
+                newButton.Width = ScaleDip(64, dpi);
+                duplicateButton.Width = ScaleDip(64, dpi);
+                deleteButton.Width = ScaleDip(64, dpi);
             });
             _dpiResetters.Add(dpi => _libraryList.ItemHeight = ScaleDip(40, dpi));
             _dpiResetters.Add(dpi => _inspector.Width = ScaleDip(300, dpi));
             _dpiResetters.Add(dpi => canvas.Padding = new Padding(ScaleDip(16, dpi)));
-            _dpiResetters.Add(dpi => _targetCombo.Width = ScaleDip(180, dpi));
             _dpiResetters.Add(dpi => _shapeCombo.Width = ScaleDip(150, dpi));
             _dpiResetters.Add(dpi => _docToolbar.Padding = new Padding(ScaleDip(6, dpi), ScaleDip(3, dpi), ScaleDip(6, dpi), ScaleDip(3, dpi)));
         }
@@ -498,6 +511,12 @@ namespace LiteMonitor.ThemeEditor
         {
             base.OnDpiChangedAfterParent(e);
             ApplyDpiScale(DeviceDpi);
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            DwmWindowChromeHelper.ApplyToForm(this, _palette.IsDark, _palette.SidebarBg, _palette.Border, _palette.TextMain);
         }
 
         protected override void WndProc(ref Message m)
@@ -569,7 +588,6 @@ namespace LiteMonitor.ThemeEditor
             _docToolbar.BackColor = palette.CardBg;
             _previewPlaceholder.BackColor = palette.SurfaceBg;
             _previewPlaceholder.ForeColor = palette.TextSub;
-            _targetLabel.ForeColor = palette.TextSub;
             _shapeNotice.ForeColor = palette.TextSub;
 
             // 工具栏里的说明文字统一走次要文字色；强调点（未保存标记）单独用强调色。
@@ -589,6 +607,7 @@ namespace LiteMonitor.ThemeEditor
 
             _libraryList.Invalidate();
             _previewHost.Invalidate();
+            DwmWindowChromeHelper.ApplyToForm(this, palette.IsDark, palette.SidebarBg, palette.Border, palette.TextMain);
             Invalidate();
         }
 
@@ -666,7 +685,7 @@ namespace LiteMonitor.ThemeEditor
                     return "GPU · " + material;
                 }
 
-                return "经典";
+                return "不支持（需 GPU）";
             }
             catch
             {
@@ -756,7 +775,6 @@ namespace LiteMonitor.ThemeEditor
             _session = session;
             _selectedTheme = name;
             _inspector.Bind(_session);
-            ConfigureTargetSelector();
             // 代码路径（新建/复制/打开）同步列表选中项，不触发打开流程
             _suppressSelection = true;
             try
@@ -797,27 +815,9 @@ namespace LiteMonitor.ThemeEditor
             };
         }
 
-        private void CreateTheme()
-        {
-            string? name = PromptName("新建主题", SuggestNewName());
-            if (name is null) return;
-
-            try
-            {
-                ThemeFileService.CreateTheme(name);
-                ReloadThemeList();
-                OpenTheme(name);
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show(this, "新建失败：" + ex.Message, "主题工作室",
-                    MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
-        }
-
         private void CreateGpuTheme()
         {
-            string? name = PromptName("新建 GPU 主题", SuggestNewName("新GPU主题"));
+            string? name = PromptName("新建主题", SuggestNewName("新主题"));
             if (name is null) return;
 
             try
@@ -902,8 +902,6 @@ namespace LiteMonitor.ThemeEditor
                     _selectedTheme = string.Empty;
                     RefreshPreviewNow();
                     deletedSession.Dispose();
-
-                    ConfigureTargetSelector();
                 }
 
                 ThemeFileService.DeleteTheme(name);
@@ -1229,25 +1227,15 @@ namespace LiteMonitor.ThemeEditor
                 switch (_previewShape)
                 {
                     case PreviewShape.Horizontal:
-                        // GPU 横向预览接入：若主题请求 GPU 且当前为主效果目标，使用 _preview 的横向 GPU 能力
-                        if (_session.Draft.Rendering?.IsGpuRequested == true && _inspector.Target == ThemeEditTarget.GpuMain)
+                        EnsurePreviewControl();
+                        _preview!.SetTheme(_session.Draft, PreviewShape.Horizontal);
+                        if (_preview.IsGpuPreviewActive)
                         {
-                            EnsurePreviewControl();
-                            _preview!.SetTheme(_session.Draft, ThemeEditTarget.GpuMain, PreviewShape.Horizontal);
-                            if (_preview.IsGpuPreviewActive)
-                            {
-                                ShowPreviewControl(_preview);
-                            }
-                            else
-                            {
-                                // F05：GPU 不可用或运行期失败时，保持横向形态走 GDI 回退，
-                                // 不能退成 ThemePreviewControl 的竖向 UILayout。
-                                ShowHorizontalPreview();
-                            }
+                            ShowPreviewControl(_preview);
                         }
                         else
                         {
-                            ShowHorizontalPreview();
+                            ShowHorizontalPlaceholder();
                         }
                         break;
 
@@ -1262,8 +1250,7 @@ namespace LiteMonitor.ThemeEditor
                             _previewHost.Controls.Add(_taskbarPreview);
                         }
 
-                        // F06：任务栏预览必须使用工作室传入的当前设置快照，
-                        // 不能只 SetTheme 而沿用控件构造时的空 Settings。
+                        // 任务栏预览使用工作室传入的当前设置快照。
                         _taskbarPreview.ApplySettings(_appSettings?.DeepClone() ?? new Settings());
                         _taskbarPreview.LightMode = ResolveLightMode(_appSettings);
                         _taskbarPreview.SetTheme(_session.Draft);
@@ -1272,7 +1259,7 @@ namespace LiteMonitor.ThemeEditor
 
                     default:
                         EnsurePreviewControl();
-                        _preview!.SetTheme(_session.Draft, _inspector.Target, PreviewShape.Vertical);
+                        _preview!.SetTheme(_session.Draft, PreviewShape.Vertical);
                         ShowPreviewControl(_preview);
                         break;
                 }
@@ -1325,7 +1312,7 @@ namespace LiteMonitor.ThemeEditor
                     // 后者会在每次失败时重新从 raw theme 开始，形成无输入刷新循环。
                     if (_previewShape == PreviewShape.Horizontal)
                     {
-                        ShowHorizontalPreview();
+                        ShowHorizontalPlaceholder();
                     }
                     else if (_preview is not null)
                     {
@@ -1341,41 +1328,23 @@ namespace LiteMonitor.ThemeEditor
             }
         }
 
-        private void ShowHorizontalPreview()
+        private void ShowHorizontalPlaceholder()
         {
-            if (_horizontalPreview is null)
+            _horizontalPlaceholder ??= new Label
             {
-                _horizontalPreview = new HorizontalPreviewControl
-                {
-                    Dock = DockStyle.Fill,
-                    BackColor = PreviewBack,
-                };
-                _previewHost.Controls.Add(_horizontalPreview);
+                Dock = DockStyle.Fill,
+                BackColor = Color.FromArgb(30, 34, 40),
+                ForeColor = Color.FromArgb(180, 187, 196),
+                TextAlign = ContentAlignment.MiddleCenter,
+                Text = "GPU 横向预览在本机不可用\n（编辑与 JSON 导出仍可继续）"
+            };
+            if (!_previewHost.Controls.Contains(_horizontalPlaceholder))
+            {
+                _previewHost.Controls.Add(_horizontalPlaceholder);
             }
 
-            if (_inspector.Target == ThemeEditTarget.GpuMain && _preview?.IsGpuPreviewActive != true)
-            {
-                // GPU 主题横向预览不可用 ⇒ 占位（不派生经典外观）。
-                _horizontalPlaceholder ??= new Label
-                {
-                    Dock = DockStyle.Fill,
-                    BackColor = Color.FromArgb(30, 34, 40),
-                    ForeColor = Color.FromArgb(180, 187, 196),
-                    TextAlign = ContentAlignment.MiddleCenter,
-                    Text = "GPU 主题横向预览在本机不可用\n（编辑与 JSON 导出仍可继续）"
-                };
-                if (!_previewHost.Controls.Contains(_horizontalPlaceholder))
-                {
-                    _previewHost.Controls.Add(_horizontalPlaceholder);
-                }
-
-                ShowPreviewControl(_horizontalPlaceholder);
-                UpdateRouteStatus();
-                return;
-            }
-
-            _horizontalPreview.SetTheme(_session!.Draft);
-            ShowPreviewControl(_horizontalPreview);
+            ShowPreviewControl(_horizontalPlaceholder);
+            UpdateRouteStatus();
         }
 
         private static bool ResolveLightMode(Settings? settings)
@@ -1401,7 +1370,6 @@ namespace LiteMonitor.ThemeEditor
         private void ShowPreviewControl(Control active)
         {
             if (_preview is not null) _preview.Visible = ReferenceEquals(_preview, active);
-            if (_horizontalPreview is not null) _horizontalPreview.Visible = ReferenceEquals(_horizontalPreview, active);
             if (_taskbarPreview is not null) _taskbarPreview.Visible = ReferenceEquals(_taskbarPreview, active);
             if (_horizontalPlaceholder is not null) _horizontalPlaceholder.Visible = ReferenceEquals(_horizontalPlaceholder, active);
             active.Visible = true;
@@ -1443,49 +1411,26 @@ namespace LiteMonitor.ThemeEditor
                 return;
             }
 
-            bool gpuRequested = _session.Draft.Rendering?.IsGpuRequested == true;
-
             if (_previewShape == PreviewShape.Horizontal)
             {
-                if (gpuRequested && _preview?.GpuPlaceholderReason is not null)
-                {
-                    _statusRoute.Text = "预览形态：横向 · GPU 不可用（占位）";
-                    return;
-                }
-
-                if (gpuRequested && _preview?.IsGpuPreviewActive == true)
+                if (_preview?.IsGpuPreviewActive == true)
                 {
                     _statusRoute.Text = "预览形态：横向 · GPU 场景（生产同源）";
                 }
                 else
                 {
-                    _statusRoute.Text = "预览形态：横向 · 常规绘制（生产同源）";
+                    _statusRoute.Text = "预览形态：横向 · GPU 不可用（占位）";
                 }
                 return;
             }
 
             // 竖向 Vertical
-            if (gpuRequested && _preview?.GpuPlaceholderReason is not null)
-            {
-                _statusRoute.Text = "预览路线：GPU 不可用（占位）· 编辑与 JSON 导出不受影响";
-                return;
-            }
-
-            if (!gpuRequested)
-            {
-                _statusRoute.Text = "预览路线：经典渲染（同源）";
-                return;
-            }
-
             if (_preview?.IsGpuPreviewActive == true)
             {
-                // 预览始终显示 GPU 真实效果（所见即所得）；生产主面板受全局
-                // opt-in 控制——关闭时要明示差异，避免用户误以为预览欺骗。
-                bool productionGpu = Settings.Load().GpuThemeEffectsEnabled;
-                _statusRoute.Text = "预览路线：GPU 场景（同源） ｜ 目标：主效果" +
-                    (productionGpu
-                        ? ""
-                        : " ｜ ⚠ 主面板已关闭 GPU 效果，实际显示不可用占位");
+                string? telemetry = _preview.GpuTelemetrySummary;
+                _statusRoute.Text = string.IsNullOrWhiteSpace(telemetry)
+                    ? "预览路线：GPU 场景（同源）"
+                    : $"预览路线：GPU（{telemetry}）";
             }
             else
             {
@@ -1498,14 +1443,11 @@ namespace LiteMonitor.ThemeEditor
         /// <summary>按语义角色点选定位到检查器对应的属性字段（N05）。</summary>
         public bool SelectPropertyByRole(ThemePropertyCatalog.SemanticElementRole role)
         {
-            // ★ C-1a：按**当前草稿**解析 —— GPU 主效果的可编辑字段随材质不同，
-            //   只有草稿感知的解析才会给出该目标下真实存在的描述符路径。
             Theme? draft = _session?.Draft;
             string path = ThemePropertyCatalog.ResolvePropertyPath(draft, role, _inspector.Target);
             if (path.Length == 0)
             {
-                // 诚实告知"没有可编辑字段"，而不是指一个不存在的路径。
-                _statusSaved.Text = "该编辑目标下没有与该语义元素对应的可编辑字段。";
+                _statusSaved.Text = "当前主题没有与该语义元素对应的可编辑字段。";
                 return false;
             }
 
@@ -1515,80 +1457,6 @@ namespace LiteMonitor.ThemeEditor
                 _statusSaved.Text = $"已定位到属性：{path}";
             }
             return focused;
-        }
-
-        /// <summary>按文档类型配置编辑目标选择器（视图状态，不写主题、不制造脏状态）。</summary>
-        private void ConfigureTargetSelector()
-        {
-            _suppressTargetChange = true;
-            try
-            {
-                _targetCombo.Items.Clear();
-                if (_session is null)
-                {
-                    _targetCombo.Items.Add("—");
-                    _targetCombo.SelectedIndex = 0;
-                    _targetCombo.Enabled = false;
-                    return;
-                }
-
-                bool gpu = _session.Draft.Rendering?.IsGpuRequested == true;
-                if (!gpu)
-                {
-                    _targetCombo.Items.Add("经典外观");
-                    _targetCombo.SelectedIndex = 0;
-                    _targetCombo.Enabled = false;
-                }
-                else
-                {
-                    // GPU 主题锁定主效果入口（唯一目标）。
-                    _targetCombo.Items.Add("主效果（GPU）");
-                    _targetCombo.SelectedIndex = 0;
-                    _targetCombo.Enabled = false;
-                }
-            }
-            finally
-            {
-                _suppressTargetChange = false;
-            }
-        }
-
-        private void OnTargetChanged()
-        {
-            if (_suppressTargetChange || _session is null) return;
-            if (_targetCombo.SelectedIndex < 0) return;
-
-            ThemeEditTarget target = _session.Draft.Rendering?.IsGpuRequested == true
-                ? ThemeEditTarget.GpuMain
-                : ThemeEditTarget.Classic;
-
-            ApplyEditTarget(target, syncSelector: false);
-        }
-
-        /// <summary>
-        /// 切换编辑目标的**唯一入口**（真实下拉与测试钩子共用）。
-        /// <para>
-        /// ★ R1 整改（计划 §5.1 A-2）：画布渲染目标由 <c>_inspector.Target</c> 决定
-        /// （见 <see cref="RefreshPreviewNow"/> 的 default 分支），因此目标切换后
-        /// **必须刷新画布** —— 旧实现只重绑检查器与状态栏，画布仍显示上一个目标的主题，
-        /// 用户看到的是「改了没反应」。目标切换是低频离散操作，直接同步刷新（不做防抖）。
-        /// </para>
-        /// </summary>
-        private void ApplyEditTarget(ThemeEditTarget target, bool syncSelector)
-        {
-            if (_session is null) return;
-
-            // 切换文档视图前提交待处理的文本输入：否则输入会丢在即将被重建的旧行上。
-            _inspector.FlushPendingEdits();
-
-            // 只切换文档视图：不修改 rendering.backend，不触发换肤。
-            _inspector.Bind(_session, target);
-            if (syncSelector)
-            {
-                ConfigureTargetSelector();
-            }
-            UpdateRouteStatus();
-            RefreshPreviewNow();
         }
 
         private void UpdateDocumentUi()
@@ -1666,40 +1534,15 @@ namespace LiteMonitor.ThemeEditor
         /// <summary>★ E-1（G1）：资料库列表行高（测试可观测）。</summary>
         internal int LibraryItemHeightForTesting => _libraryList.ItemHeight;
 
-        /// <summary>★ E-2（G2）：真实编辑目标下拉（测试用它触发**真实**目标事件，而非测试钩子）。</summary>
-        internal ToolStripComboBox TargetComboForTesting => _targetCombo;
-
         internal void RefreshPreviewForTesting() => RefreshPreviewNow();
 
         internal PropertyInspector InspectorForTesting => _inspector;
 
-        /// <summary>
-        /// 测试/诊断钩子：画布当前**实际渲染**的编辑目标（R1 整改新增可观测量）。
-        /// 与检查器当前绑定的 Target 不同 —— R1 修复前两者会长期不一致
-        /// （检查器切了，画布没切）。
-        /// </summary>
-        internal ThemeEditTarget? RenderedTargetForTesting => _preview?.RenderedTarget;
-
-        /// <summary>
-        /// 测试/诊断钩子：画布当前渲染主题的背景色。
-        /// GPU 主题显示不可用占位时没有 GDI 绘制主题 ⇒ 此处为 null，
-        /// 可直接作为「画布是否真的按当前目标绘制」的证据。
-        /// </summary>
-        internal string? RenderedBackgroundForTesting => _preview?.RenderedTheme?.Color.Background;
-
-        /// <summary>测试/诊断钩子：GPU 预览会话代次（R6 整改新增可观测量）。</summary>
+        /// <summary>测试/诊断钩子：GPU 预览会话代次。</summary>
         internal long PreviewGenerationForTesting => _preview?.CurrentGeneration ?? 0;
 
-        /// <summary>测试/诊断钩子：GPU 预览错误信息（R6 整改：UpdateTheme 失败必须可诊断）。</summary>
+        /// <summary>测试/诊断钩子：GPU 预览错误信息。</summary>
         internal string? PreviewErrorForTesting => _preview?.GpuPreviewError;
-
-        /// <summary>测试钩子：按编辑目标重绑检查器（等价于画布工具栏切换）。</summary>
-        internal void SelectTargetForTesting(ThemeEditTarget target)
-        {
-            // ★ R1 整改：测试钩子必须与真实下拉走同一条路径（含画布刷新），
-            //   否则测试永远测不到「目标切换不刷新画布」这个缺陷。
-            ApplyEditTarget(target, syncSelector: true);
-        }
 
         /// <summary>测试钩子：切换预览形态（0=竖向, 1=横向, 2=任务栏）。</summary>
         internal void SelectPreviewShapeForTesting(int index)
@@ -1707,7 +1550,7 @@ namespace LiteMonitor.ThemeEditor
             _shapeCombo.SelectedIndex = index;
         }
 
-        internal HorizontalPreviewControl? HorizontalPreviewForTesting => _horizontalPreview;
+        internal Label? HorizontalPlaceholderForTesting => _horizontalPlaceholder;
 
         internal TaskbarPreviewControl? TaskbarPreviewForTesting => _taskbarPreview;
 

@@ -344,7 +344,7 @@ function countTag(el, tag) {
 }
 
 // ---------------------------------------------------------------- 运行时
-function makeRuntime(script) {
+function makeRuntime(script, authRequired) {
     const registry = Object.create(null);
     const fetchCalls = [];
     const wsInstances = [];
@@ -390,6 +390,11 @@ function makeRuntime(script) {
     }
     FakeWebSocket.prototype.close = function () { this.closed = true; };
 
+    const bodyEl = new Element('body');
+    bodyEl.setAttribute('data-auth', authRequired ? 'true' : 'false');
+    bodyEl.setAttribute('data-skin', 'frosted-minimal');
+    bodyEl.setAttribute('data-remote', 'false');
+
     const ctx = {
         console: console,
         setTimeout: function () { return 0; },
@@ -398,17 +403,18 @@ function makeRuntime(script) {
         clearInterval: function () { },
         fetch: fakeFetch,
         WebSocket: FakeWebSocket,
-        location: { protocol: 'http:', host: '127.0.0.1:5000' }
+        location: { protocol: 'http:', host: '127.0.0.1:5000', hash: '' }
     };
     vm.createContext(ctx);
     ctx.document = {
+        body: bodyEl,
         createElement: function (tag) { return new Element(tag); },
         createElementNS: function (ns, tag) { return new Element(tag, ns); },
         getElementById: function (id) { return registry[id] || null; }
     };
-    ensure('board', 'div'); ensure('btn-auth', 'div'); ensure('auth-modal', 'div');
-    ensure('pwd-input', 'input'); ensure('status-dot', 'div'); ensure('status-text', 'span');
-    ensure('sys-ip', 'span'); ensure('sys-uptime', 'span');
+    ensure('board', 'div'); ensure('btn-logout', 'button'); ensure('auth-modal', 'div');
+    ensure('pwd-input', 'input'); ensure('st-dot', 'span'); ensure('st-txt', 'span');
+    ensure('sys-ip', 'b'); ensure('sys-up', 'b');
 
     vm.runInContext(script, ctx, { filename: 'page.js' });
 
@@ -509,7 +515,7 @@ async function main() {
     result.wsDump = dump(r5.board);
     result.wsUrls = r5.wsInstances.map(function (w) { return w.url; });
 
-    const r6 = makeRuntime(scriptAuth);
+    const r6 = makeRuntime(scriptAuth, true);
     await flush(20);
     r6.registry['pwd-input'].value = 'secret-pass';
     await r6.ctx.savePwd();
@@ -587,18 +593,13 @@ main().then(function () { process.exit(0); }, function (e) {
         // 辅助
         // ================================================================
 
-        /// <summary>取出页面里的脚本（并把占位符替换成 false）。</summary>
+        /// <summary>取出内嵌外链前端脚本（严格零内联 CSP 架构下位于 resources/web/app.js）。</summary>
         private static string ExtractScript(bool authRequired)
         {
             string html = WebPageContent.IndexHtml;
-            const string open = "<script>";
-            const string close = "</script>";
-            int start = html.IndexOf(open, StringComparison.Ordinal);
-            int end = html.IndexOf(close, StringComparison.Ordinal);
-            Assert.True(start >= 0 && end > start, "页面里应当恰好有一段 <script>");
-            Assert.True(start == html.LastIndexOf(open, StringComparison.Ordinal), "页面里应当只有一段 <script>");
-            string js = html.Substring(start + open.Length, end - start - open.Length);
-            return js.Replace("{{AUTH_REQUIRED}}", authRequired ? "true" : "false");
+            Assert.Contains("<script src=\"/assets/app.js\"", html, StringComparison.Ordinal);
+            Assert.DoesNotContain("<script>", html, StringComparison.OrdinalIgnoreCase);
+            return WebPageContent.AppJs;
         }
 
         /// <summary>
@@ -700,11 +701,14 @@ main().then(function () { process.exit(0); }, function (e) {
             // ★ 外部值必须逐个被 text(...) 包装（分组名 / 监控名 / 取值 / 单位 / 系统信息）。
             AssertAlwaysTextified(code, "grp.name");
             AssertAlwaysTextified(code, "grp.core.n");
-            AssertAlwaysTextified(code, "grp.core.v");
-            AssertAlwaysTextified(code, "grp.core.u");
             AssertAlwaysTextified(code, "item.n");
             AssertAlwaysTextified(code, "item.v");
             AssertAlwaysTextified(code, "item.u");
+            AssertAlwaysTextified(code, "item.readingPrefix");
+            AssertAlwaysTextified(code, "item.readingStatus");
+            AssertAlwaysTextified(code, "grp.core.readingStatus");
+            Assert.Contains("cObj.core.v.textContent = readingText(grp.core)", code, StringComparison.Ordinal);
+            Assert.Contains("cObj.core.u.textContent = readingUnit(grp.core)", code, StringComparison.Ordinal);
             AssertAlwaysTextified(code, "payload.sys.ip");
             AssertAlwaysTextified(code, "payload.sys.port");
             AssertAlwaysTextified(code, "payload.sys.uptime");

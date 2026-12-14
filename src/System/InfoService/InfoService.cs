@@ -325,16 +325,8 @@ namespace LiteMonitor.src.SystemServices.InfoService
         {
             lock (_lock)
             {
-                // [Optimization] Intern values to reduce duplicates (e.g. "KB/s", "luffy-pc")
-                // [Fix] Do NOT intern dynamic time strings (Time, Uptime) as they change constantly and pollute the pool
-                if (key == KEY_TIME || key == KEY_UPTIME)
-                {
-                    _data[key] = value;
-                }
-                else
-                {
-                    _data[key] = UIUtils.Intern(value);
-                }
+                // 动态注入值直接写入，避免动态数据污染字符串驻留池
+                _data[key] = value;
             }
         }
     }

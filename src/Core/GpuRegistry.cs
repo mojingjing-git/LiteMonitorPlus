@@ -25,6 +25,7 @@ namespace LiteMonitor.src.Core
                 for (int i = 0; i < n; i++) copy[i] = entries[i] ?? new GpuInfo();
             }
             _entries = copy;
+            MetricLabelResolver.InvalidateCache();
         }
 
         /// <summary>登记某序号对应的显卡 (单项写入, 仅供调试/单点更新)</summary>
@@ -34,6 +35,7 @@ namespace LiteMonitor.src.Core
             var copy = (GpuInfo[])_entries.Clone();
             copy[index] = new GpuInfo { ShortName = shortName ?? "", FullName = fullName ?? "" };
             _entries = copy;
+            MetricLabelResolver.InvalidateCache();
         }
 
         /// <summary>取显卡简称 (如 "3080 Ti")，越界返回空串</summary>

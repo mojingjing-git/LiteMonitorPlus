@@ -315,7 +315,7 @@ public static class ThemeStudioLauncher
             string route;
             if (!themeRequestsGpu)
             {
-                route = "经典渲染生效";
+                route = "主题配置无效（需要 GPU 主题）";
             }
             else if (_ui.IsGpuPresentationActive)
             {

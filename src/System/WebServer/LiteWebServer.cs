@@ -15,6 +15,16 @@ namespace LiteMonitor.src.WebServer
 {
     public class LiteWebServer : IDisposable
     {
+        private static readonly DateTime s_processStartTime = Process.GetCurrentProcess().StartTime;
+
+        private sealed record MonitorItemsOrderCache(
+            MonitorItemConfig[] SourceOrder,
+            int[] SortIndices,
+            List<MonitorItemConfig> SortedItems,
+            Dictionary<string, int> GroupIndices);
+
+        private MonitorItemsOrderCache? _monitorItemsOrderCache;
+
         private TcpListener? _listener;
         private volatile bool _isRunning = false;
         private int _currentRunningPort = -1;
@@ -88,6 +98,11 @@ namespace LiteMonitor.src.WebServer
         /// ★ 这是**背压**而不是准入控制：正常情况下不会触顶，触顶时拒绝比耗尽资源更可接受。
         /// </remarks>
         internal int MaxConcurrentConnections { get; set; } = 64;
+        internal LiteMonitor.WebServer.IWebRemoteControlHost? RemoteControlHost
+        {
+            get => _sessionManager.RemoteControlHost;
+            set => _sessionManager.RemoteControlHost = value;
+        }
 
         public bool IsRunning => _isRunning;
         public int CurrentRunningPort => _isRunning ? _currentRunningPort : -1;
@@ -500,29 +515,74 @@ namespace LiteMonitor.src.WebServer
                     SamplingDuration: TimeSpan.Zero,
                     TimestampMonoMs: 0);
             }
-            var snapshotValues = new HardwareSnapshotValueIndex(snapshot);
+            var snapshotValues = HardwareSnapshotValueIndex.ForSnapshot(snapshot);
+            HardwareAlertPresentation? alerts = HardwareGateway.ReadAlertPresentation(hardwareClient, snapshot);
+            var health = snapshot.Samples.Count == 0 ? HardwareGateway.ReadHealthState(hardwareClient) : LiteMonitor.Contracts.HardwareState.Ready;
 
-            // ★★★ 修复：创建列表副本并加锁，防止遍历时 UI 线程修改集合导致崩溃 ★★★
+            HardwareMetricPresentation? Present(string key)
+            {
+                if (!snapshotValues.TryGetSample(key, out var sample) &&
+                    GpuKey.ToBaseKey(key) is not ("CPU.Temp" or "CPU.Load" or "GPU.Temp" or "GPU.Load" or "MEM.Load"))
+                    return null;
+                return HardwareMetricPresentation.From(sample, alerts?.HasAlert(sample) == true, health);
+            }
+
+            // ★★★ 修复：创建列表副本并加锁，按来源序与 SortIndex 缓存，稳态零 LINQ/Dictionary 分配 ★★★
             List<MonitorItemConfig> itemsCopy;
-            Dictionary<string, int> groupIndices = new Dictionary<string, int>();
-            
+            Dictionary<string, int> groupIndices;
+
             lock (_cfg.MonitorItems)
             {
-                // ★★★ 修复：复用主界面 (Panel模式) 的排序逻辑 ★★★
-                itemsCopy = _cfg.MonitorItems
-                    .GroupBy(x => x.UIGroup)
-                    .OrderBy(g => g.Min(x => x.SortIndex))
-                    .SelectMany(g => g.OrderBy(x => x.SortIndex))
-                    .ToList();
-
-                // 预计算组顺序索引 (基于排序后的列表)
-                int gIdx = 0;
-                foreach(var item in itemsCopy)
+                var rawItems = _cfg.MonitorItems;
+                int count = rawItems.Count;
+                MonitorItemsOrderCache? cached = _monitorItemsOrderCache;
+                bool hit = cached != null && cached.SourceOrder.Length == count;
+                if (hit)
                 {
-                    if (!groupIndices.ContainsKey(item.UIGroup))
+                    for (int i = 0; i < count; i++)
                     {
-                        groupIndices[item.UIGroup] = gIdx++;
+                        MonitorItemConfig item = rawItems[i];
+                        if (!ReferenceEquals(cached!.SourceOrder[i], item) || cached.SortIndices[i] != item.SortIndex)
+                        {
+                            hit = false;
+                            break;
+                        }
                     }
+                }
+
+                if (hit)
+                {
+                    itemsCopy = cached!.SortedItems;
+                    groupIndices = cached.GroupIndices;
+                }
+                else
+                {
+                    var sourceOrder = new MonitorItemConfig[count];
+                    var sortIndices = new int[count];
+                    for (int i = 0; i < count; i++)
+                    {
+                        sourceOrder[i] = rawItems[i];
+                        sortIndices[i] = rawItems[i].SortIndex;
+                    }
+
+                    // ★★★ 修复：复用主界面 (Panel模式) 的排序逻辑 ★★★
+                    itemsCopy = rawItems
+                        .GroupBy(x => x.UIGroup)
+                        .OrderBy(g => g.Min(x => x.SortIndex))
+                        .SelectMany(g => g.OrderBy(x => x.SortIndex))
+                        .ToList();
+
+                    groupIndices = new Dictionary<string, int>();
+                    int gIdx = 0;
+                    foreach (var item in itemsCopy)
+                    {
+                        if (!groupIndices.ContainsKey(item.UIGroup))
+                        {
+                            groupIndices[item.UIGroup] = gIdx++;
+                        }
+                    }
+
+                    _monitorItemsOrderCache = new MonitorItemsOrderCache(sourceOrder, sortIndices, itemsCopy, groupIndices);
                 }
             }
 
@@ -544,7 +604,7 @@ namespace LiteMonitor.src.WebServer
             writer.WriteStartObject("sys");
             writer.WriteString("ip", localIp);
             writer.WriteNumber("port", _currentRunningPort);
-            writer.WriteString("uptime", (DateTime.Now - Process.GetCurrentProcess().StartTime).ToString(@"hh\:mm\:ss"));
+            writer.WriteString("uptime", (DateTime.Now - s_processStartTime).ToString(@"hh\:mm\:ss"));
             writer.WriteEndObject();
 
             // "items" array
@@ -580,7 +640,8 @@ namespace LiteMonitor.src.WebServer
                     groupIndices.TryGetValue(item.UIGroup, out int idx) ? idx : 999,
                     fpsDemand, hasFpsData,
                     k => snapshotValues.TryGetValue(k, out float value) ? value : null,
-                    k => InfoService.Instance.GetValue(k));
+                    k => InfoService.Instance.GetValue(k), Present,
+                    k => LiteMonitor.Plugins.PluginVisualStateStore.Instance.GetState(k));
             }
 
             writer.WriteEndArray();
@@ -601,13 +662,17 @@ namespace LiteMonitor.src.WebServer
             bool fpsDemand,
             bool hasFpsData,
             Func<string, float?> readValue,
-            Func<string, string> readInfo)
+            Func<string, string> readInfo,
+            Func<string, HardwareMetricPresentation?>? present = null,
+            Func<string, LiteMonitor.Core.PluginVisualState?>? readPluginVisual = null)
         {
             string valStr = "";
             string unit = "";
             double pct = 0;
             int status = 0;
             bool isPrimary = false;
+            HardwareMetricPresentation? presentation = null;
+            string? vizToken = null;
 
             if (item.Key.StartsWith("DASH."))
             {
@@ -625,6 +690,23 @@ namespace LiteMonitor.src.WebServer
                 string unitKey = !string.IsNullOrEmpty(item.CachedDashUnitKey) ? item.CachedDashUnitKey : dashKey + ".Unit";
                 string unitStr = readInfo(unitKey);
                 if (!string.IsNullOrEmpty(unitStr)) unit = unitStr;
+
+                var visual = readPluginVisual?.Invoke(dashKey);
+                if (visual.HasValue)
+                {
+                    if (visual.Value.EffectiveRatio.HasValue)
+                    {
+                        pct = visual.Value.EffectiveRatio.Value * 100.0;
+                    }
+                    if (status == 0 && visual.Value.ColorStateOverride.HasValue)
+                    {
+                        status = visual.Value.ColorStateOverride.Value;
+                    }
+                    if (visual.Value.Style != LiteMonitor.Core.MetricVisualStyle.Auto)
+                    {
+                        vizToken = LiteMonitor.Core.PluginVisualState.FormatStyleToken(visual.Value.Style);
+                    }
+                }
             }
             else
             {
@@ -637,9 +719,10 @@ namespace LiteMonitor.src.WebServer
                 //   有需求但首帧未到（hasFpsData == false）时同样输出 "--"，不是 0。
                 var valueState = WebSnapshotValues.ResolveValue(item.Key, fpsDemand, hasFpsData, readValue, out string valueStr, out float? rawValue, item.UnitPanel);
 
-                // [Fix] 恢复过滤逻辑：跳过没有数据的监控项（如台式机的电池），以符合业务屏蔽需求
-                // 布局顺序问题已由 CSS order (gidx) 机制解决，即使数据晚到也会插入正确位置
-                if (valueState == WebSnapshotValueState.NoData) return;
+                if (!string.Equals(item.Key, "FPS", StringComparison.OrdinalIgnoreCase) ||
+                    valueState == WebSnapshotValueState.HasData)
+                    presentation = present?.Invoke(item.Key);
+                if (valueState == WebSnapshotValueState.NoData && presentation is null) return;
 
                 valStr = valueStr;
                 if (valueState == WebSnapshotValueState.HasData && rawValue.HasValue)
@@ -653,6 +736,7 @@ namespace LiteMonitor.src.WebServer
 
                     // 状态判断 (0=Safe, 1=Warn, 2=Crit)
                     status = MetricUtils.GetState(item.Key, rawValue.Value);
+                    if (presentation is { } view) status = view.GetColorState(item.Key, status);
                 }
                 else
                 {
@@ -684,6 +768,16 @@ namespace LiteMonitor.src.WebServer
             writer.WriteString("u", unit);
             writer.WriteNumber("pct", pct);
             writer.WriteNumber("sts", status);
+            if (!string.IsNullOrEmpty(vizToken))
+            {
+                writer.WriteString("viz", vizToken);
+            }
+            if (presentation is { } statusView && statusView.StatusText.Length > 0)
+            {
+                writer.WriteString("readingStatus", statusView.StatusText);
+                writer.WriteString("readingPrefix", statusView.Prefix);
+                writer.WriteBoolean("readingMissing", !statusView.HasValue);
+            }
             writer.WriteBoolean("primary", isPrimary);
             writer.WriteEndObject();
         }

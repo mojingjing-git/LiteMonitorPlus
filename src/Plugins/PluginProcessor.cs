@@ -305,15 +305,27 @@ namespace LiteMonitor.src.Plugins
         {
             if (double.TryParse(val, out double numVal))
             {
-                if (t.ValueMap != null && t.ValueMap.Count > 0)
+                var valueMap = t.ValueMap;
+                if (valueMap != null && valueMap.Count > 0)
                 {
-                    var sorted = new List<(double Th, string Val)>();
-                    foreach (var kv in t.ValueMap)
+                    var cached = t.CachedThresholds;
+                    List<(double Th, string Val)> sorted;
+                    if (cached != null && ReferenceEquals(cached.Value.Source, valueMap) && cached.Value.Count == valueMap.Count)
                     {
-                        if (double.TryParse(kv.Key, out double k)) sorted.Add((k, kv.Value));
+                        sorted = cached.Value.Sorted;
                     }
-                    sorted.Sort((a, b) => a.Th.CompareTo(b.Th));
+                    else
+                    {
+                        sorted = new List<(double Th, string Val)>(valueMap.Count);
+                        foreach (var kv in valueMap)
+                        {
+                            if (double.TryParse(kv.Key, out double k)) sorted.Add((k, kv.Value));
+                        }
+                        sorted.Sort((a, b) => a.Th.CompareTo(b.Th));
+                        t.CachedThresholds = (valueMap, valueMap.Count, sorted);
+                    }
 
+                    if (sorted.Count == 0) return "0";
                     string result = sorted[0].Val;
 
                     for (int i = 0; i < sorted.Count; i++)

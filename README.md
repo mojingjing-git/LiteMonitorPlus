@@ -59,9 +59,9 @@ A lightweight and customizable desktop hardware monitoring tool — real-time mo
 
 | 功能 | 说明 |
 |---|---|
-| 自定义主题 | 通过 JSON 定义颜色、字体、间距、圆角等，主题可扩展与复用。主题系统 v2 更易维护。 |
-| **主题工作室** | 可视化编辑主题的全部属性：配色、材质参数、布局、圆角、折射与模糊强度，改动实时预览，导出主题包。 |
-| **主题市场** | 浏览远程主题索引，一键安装与卸载主题；安装前校验主题包完整性。 |
+| 自定义主题与开放 CLI | 6 大独立 GPU 着色器家族（60 项开放参数）与 10 套内置旗舰主题；提供 `LiteMonitor.Cli` 支持 AI 与脚本导出 Schema、生成模板、校验与无头 GPU 离屏出图。 |
+| **主题工作室** | 由 `ThemeSchemaRegistry` 动态驱动：6 大家族一键切换、全套字体/配色开放编辑、基础/高级光学分层、5 种画布背景切换与实时 GPU Pass/耗时遥测。 |
+| **主题市场** | 浏览社区纯 GPU 主题索引，按着色器家族标识一键预览、安装与卸载；安装前执行 SHA-256 与主题契约校验。 |
 | **三色报警** | 监控项根据阈值自动切换进度条/数值颜色，支持自定义颜色与网络/磁盘独立阈值。 |
 | **规则化报警** | 除三色阈值外，可用「条件 + 持续时间 + 动作」组合出告警规则，动作包括弹窗、声音与写入告警日志。 |
 | **情景模式** | 把一组设置保存为配置档案，可预检后整体应用；适合「游戏」「办公」「省电」等场景一键切换。 |
@@ -70,7 +70,7 @@ A lightweight and customizable desktop hardware monitoring tool — real-time mo
 | 多语言界面 | 内置多语言，所有菜单/短标签/监控项即时国际化。 |
 | 监控项显示管理 | 按需显示或隐藏 CPU、GPU、VRAM、内存、磁盘、网络等模块。 |
 | **多显卡监控** | 同时监控多张独立显卡，温度、占用、功耗、显存等指标分卡显示与分卡分组标题。 |
-| **横屏模式** | 全新横条布局，支持每列独立宽度、单位智能格式化、两行显示、自动计算面板宽度。 |
+| **横屏模式** | 全新 GPU 横条布局，支持每列独立宽度、卡片安全内边距、实测标签/数值分配、双行/单行显示与超宽自动折行防截断。 |
 | 面板宽度调整 | 即时调整面板宽度，布局自动重排。 |
 | **UI 缩放** | 自适应 DPI + 用户自定义缩放，界面与字体完美比例缩放。 |
 | **动画平滑** | 数值更新支持平滑动画，降低突变带来的跳动感，可自行调节速度。 |
@@ -85,19 +85,26 @@ A lightweight and customizable desktop hardware monitoring tool — real-time mo
 | 配置文件存储 | 所有设置实时写入 `settings.json`，支持迁移与备份。 |
 
 
-## GPU 材质主题与实时桌面背景
+## GPU 材质渲染、6 大着色器家族与双极致架构
 
-部分主题在 JSON 中声明 `rendering.backend = "gpu"`，用 DirectX 11 (DXGI / D3D11) 直接渲染面板材质，而不是传统 GDI+ 绘制。**主题声明与用户开关两者都满足**才会进入 GPU 路线，缺一都保持 GDI+ 外观。
+LiteMonitor++ 主面板（竖屏与横屏模式）全面运行于 Direct3D 11 + Direct2D 1.1 + DirectComposition 多 Pass 模块化 GPU 渲染管线；任务栏模式保持独立轻量绘制，网页监控服务保持独立运行。当设备不支持 DirectX 11、处于安全模式、主题渲染配置非法或设备初始化失败时，主面板显示固定中性不可用占位（含原因码与操作指引），任务栏与网页监控不受影响。
 
-### 三条渲染路线
+- **6 大独立着色器家族（内置 10 套旗舰主题）**：`liquid_glass`（统一实时穿透 + 明暗自适应 3D 凸面弯月面斯涅尔折射、RGB 色散、Dual Kawase 线性模糊与动态字色反转）、`cyber_hud`（拉丝金属装甲与电路脉冲）、`vapor_synth`（落日地平线与动态透视激光网格）、`nixie_brass`（拉丝黄铜铆钉、六角阴极网与暖钨丝泛光）、`crt_terminal`（曲屏凹框与全帧 3px 扫描线/光栅）、`frosted_minimal`（瑞士极简平面，零模糊零泛光仅双 Pass `Mat+Post` 极限省电）。
+- **HDR 感知桌面捕获与全屏智能能效**：HDR 显示器通过 `IDXGIOutput5.DuplicateOutput1`（FP16 scRGB）配合 Windows CCD `SDRWhiteLevel` 自动色调映射归一化，避免过曝发灰；`Auto` 能效模式检测全屏游戏/视频或电池供电时自动暂停桌面捕获并支持临时切换全屏情景，退出全屏后恢复原状且不污染磁盘配置。
+- **Bento 双列网格、圆环仪表与 90 秒内联趋势**：面板宽度 `>= 340 DIP` 自动切换双列自由 Bento 网格，支持线性进度条、`RingGauge` 300° 圆环仪表与 `SparklineCard` 卡片形态；鼠标悬停无跳变呈现 `↓MIN · ~AVG · ↑PEAK` 摘要徽章，单击任意指标在卡片内展开 90 秒趋势波形；声明式插件输出原生支持 `bar` / `ring` / `sparkline` 可视化。
+- **Win11 任务栏 DirectComposition + Direct2D 1.1 与原生窗口框架**：Windows 11+ 任务栏使用无色键真透明硬件合成，提供 `Clean`、`GlassPill`、`MiniSparkline` 三种风格；设置窗体与次级工具窗体支持 Win11 暗色标题栏/圆角 DWM 镀铬、自由缩放、延迟加载页签与现代暗/浅双色控件。
+- **现代内嵌 Web 监控面板与可选远程控制**：采用严格零 `'unsafe-inline'` CSP 外链资产架构，同步 6 大家族配色，支持 `Grid / Deck / Compact` 三视图、60 秒 Canvas 实时波形，以及默认关闭、受 CSRF 与白名单保护的远程主题/情景切换接口。
+- **AI 友好 CLI（`LiteMonitor.Cli`）**：提供 `theme-schema`、`theme-init`、`theme-validate`、`theme-inspect`、`theme-list`、`theme-render`（无头 GPU 离屏出图与性能遥测）。
+
+### 渲染路线
 
 | 路线 | 前置条件 | 表现 |
 |---|---|---|
-| **GDI+ 路线**（自动兜底，枚举 `Legacy`） | 主题未声明 `rendering.backend = "gpu"`、显卡不支持 DirectX 11、或 `--safe` 启动 | 传统 GDI+ 绘制，任何环境可用 |
-| **GPU 固定背景**（枚举 `GpuFixedInput`） | GPU 主题 + 「GPU 材质渲染」开 | 真实玻璃材质（折射/厚度/高光），背景为程序化材质 |
-| **GPU 实时桌面背景**（枚举 `GpuLiveBackground`） | 上一条全部满足 + 「实时桌面背景」开 + WDA 政策已接受 | 玻璃后面是**实时模糊桌面**；透明度 <100%（分层窗口）实测同样可用 |
+| **GPU 固定背景**（枚举 `GpuFixedInput`） | 合法 GPU 主题 + DX11 可用 + 非安全模式 | 渲染 6 大着色器家族材质（液态玻璃、赛博装甲、蒸汽波、辉光管、CRT、极简磨砂），背景为程序化或壁纸/固定纹理 |
+| **GPU 实时桌面背景**（枚举 `GpuLiveBackground`） | 满足上一条 + `liquid_glass`（支持实时捕获）+ 「实时桌面背景」开 + WDA 政策已接受 | 玻璃背后呈现**实时模糊桌面**（含 HDR 自动色调映射）；分层窗口与 DirectComposition 同样可用 |
+| **GPU 不可用占位**（枚举 `GpuUnavailable`） | 处于 `--safe` / `--disable-gpu`、主题配置非法或 DX11 / 设备创建失败 | 显示中性占位面板与具体原因码，任务栏与 Web 监控可继续使用 |
 
-设置面板 → **主面板页**：GPU 路线开关（材质渲染 / 实时桌面背景）就在主题选择下方，上方的路线状态行实时显示当前主题声明路线与实际生效路线；**「渲染路线」页**给出完整诊断（含真实原因码，如 `safe_mode` / `gpu_effects_opt_in_required`）。主题下拉与托盘菜单的主题项都会标注 `（GPU 材质）` / `（GDI+）`。
+设置面板 → **主面板页**：实时桌面背景开关与重启重试入口位于主题选择下方，路线状态行实时展示当前实际生效路线与原因码；**「系统与硬件」页**附带 GPU 适配器与呈现诊断信息。
 
 ### 支持矩阵
 
@@ -105,28 +112,26 @@ A lightweight and customizable desktop hardware monitoring tool — real-time mo
 |---|---|---|
 | 操作系统 | Windows 10 / 11 | 不支持 |
 | 运行时 | .NET 8 桌面运行时（发布包为框架依赖） | 无法启动 |
-| 显卡 | 提供 DXGI 适配器且支持 DirectX 11 | 自动回退 GDI+，面板正常显示 |
-| 主题 | 主题 JSON 中 `rendering.backend = "gpu"` | 该主题保持 GDI+ 外观 |
-| 用户开关 | 设置 → 主面板 →「GPU 材质渲染」 | 不开启则不进入 GPU 路线 |
+| 显卡 | 提供 DXGI 硬件适配器且支持 DirectX 11 | 主面板显示不可用占位与原因码（任务栏与 Web 监控仍可使用） |
+| 主题 | 主题 JSON 声明 `rendering.backend = "gpu"` 且通过校验 | 加载与校验拒绝非 GPU 主题，旧配置自动迁移至 `LiquidGlass_GPU` |
 | 多屏 / 混合 DPI | 支持，可拖到副屏（含负坐标原点） | — |
-| 实时桌面背景 | 需 DXGI Desktop Duplication 与 WDA 支持 | 捕获失败时保留可读的固定材质 |
+| 实时桌面背景 | 需 DXGI Desktop Duplication 与 WDA 支持 | 捕获失败时保持可读的固定材质 |
 
 ### WDA（窗口捕获排除）行为
 
 开启「实时桌面背景」后，程序用 `WDA_EXCLUDEFROMCAPTURE` 把**整个顶层窗口**从受支持的屏幕捕获中排除：
 
 - 受支持的系统截图与录屏工具**看不到 LiteMonitor++**，该区域显示为背景本身
-- GDI+ 路线与**固定输入模式**（不启用实时背景）不受影响
-- **赛博朋克（CyberPunk）主题始终为零抓屏**，不会请求桌面捕获
+- **固定输入模式**（未启用实时背景）不受影响
+- **非实时捕获家族（`cyber_hud` / `vapor_synth` / `nixie_brass` / `crt_terminal` / `frosted_minimal`）始终为零抓屏**，不会请求桌面捕获
 - 首次开启会弹出《实时玻璃捕获说明》确认；不接受则保持关闭
 
-### 回退行为
+### 回退与降级行为
 
-- 未开启「GPU 材质渲染」→ 主题即使声明了 GPU 也不会启用
-- 显卡不支持 DXGI、设备创建失败 → 回退 GDI+ 路线
-- 实时背景捕获失败 → **撤回窗口级捕获排除**（面板重新出现在截图 / 录屏里），同时继续显示可读的固定 GPU 材质，不会留下一个"空洞"
-- GPU 启动失败后不会自动反复重试；在设置里重新应用一次设置才会再尝试
-- 启动参数 `--safe` / `--safe-mode` / `--disable-gpu` 可强制使用 GDI+ 路线
+- 显卡不支持 DX11、处于安全模式或设备创建失败 → 主面板进入不可用占位并展示原因码，可通过任务栏模式或 Web 面板继续查看监控
+- 实时背景捕获失败 → **撤回窗口级捕获排除**（面板重新出现在截图 / 录屏里），同时继续显示可读的固定 GPU 材质，不会留下空洞
+- GPU 启动失败后不会自动反复重试；在设置中点击重试或重新应用设置才会再次尝试
+- 启动参数 `--safe` / `--safe-mode` / `--disable-gpu` 可禁用 GPU 呈现（主面板进入不可用占位，便于排查驱动问题）
 
 ---
 
@@ -170,64 +175,67 @@ A lightweight and customizable desktop hardware monitoring tool — real-time mo
 
 ## 主题系统
 
-主题文件位于 `resources/themes/` 目录，当前内置 20 个主题（其中 6 个为 GPU 材质主题）。
+主题文件位于 `resources/themes/` 目录，当前内置 10 套覆盖 6 大着色器家族的纯 GPU 旗舰主题（默认 `LiquidGlass_GPU`，另含 `CosmicAurora_Nebula_GPU`、`CyberPunk_GPU`、`CyberHud_Crimson`、`VaporSynth_GPU`、`NixieTube_Brass_GPU`、`RetroCRT_Phosphor_GPU`、`RetroCRT_Amber`、`FrostedMinimal_Dark`、`FrostedMinimal_Light`）。所有主题均需声明 `rendering.backend = "gpu"` 并通过渲染配置校验。
 
 示例：
 ```json
 {
-  "name": "DarkFlat_Classic",
-  "layout": { "rowHeight": 40, "cornerRadius": 10 },
+  "name": "LiquidGlass_GPU",
+  "layout": { "rowHeight": 40, "cornerRadius": 12 },
   "color": {
-    "background": "#202225",
-    "textPrimary": "#EAEAEA",
-    "barLow": "#00C853"
+    "background": "#0E1726",
+    "textPrimary": "#F7FBFF",
+    "barLow": "#58E5C2"
+  },
+  "rendering": {
+    "version": 1,
+    "backend": "gpu",
+    "material": "liquid_glass",
+    "parameters": { "liveBackground": false, "cornerRadius": 26, "refraction": 1.8 }
   }
 }
 ```
 
-> 主题系统 v2 新特点：
-> - 布局字段更精简、统一
-> - 字体与布局分别独立缩放
-> - 所有布局由 Theme.Scale 自动处理
-> - 更容易构建自己的主题模板
+> 主题系统特点：
+> - 布局字段统一，字体与布局独立缩放
+> - 所有布局由 `Theme.Scale` 统一换算
+> - 支持通过 `rendering.parameters` 配置材质光学参数、视觉预设与进度条形态
 
-GPU 材质主题在 JSON 中额外声明 `rendering.backend = "gpu"` 与 `rendering.parameters`（折射、厚度、模糊半径、玻璃样式等）。参数取值范围与回退规则见 [docs/architecture/rendering.md](docs/architecture/rendering.md)。
+材质参数取值范围与校验规则见 [docs/architecture/rendering.md](docs/architecture/rendering.md) 与 [docs/specs/theme-system.md](docs/specs/theme-system.md)。
 
 ---
 
 ## 设置文件（settings.json）
 
-配置文件写在**程序目录**下的 `settings.json`（便携布局，与程序同目录）。全部持久化项由 `src/Core/Settings.cs` 的可写属性定义，共 106 项；下表按语义分组列出常用项，其余项保持默认值即可。
+配置文件写在**程序目录**下的 `settings.json`（便携布局，与程序同目录）。全部持久化项由 `src/Core/Settings.cs` 的可序列化可写属性定义；下表按语义分组列出常用项，其余项保持默认值即可。
 
 | 分组 | 常用字段 | 说明 |
 |---|---|---|
-| 外观 | `Skin` | 当前主题名称 |
+| 外观 | `Skin` | 当前主题名称（默认 `LiquidGlass_GPU`，加载时自动将失效或旧版主题名迁移至默认 GPU 主题） |
 | 外观 | `UIScale` | 用户界面缩放倍率 |
 | 外观 | `Opacity` | 透明度（0.1 ~ 1.0） |
 | 外观 | `HorizontalMode` | 横屏 / 竖屏显示模式 |
 | 外观 | `PanelWidth` | 面板宽度（两种模式共用） |
 | 外观 | `AnimationSpeed` | 数值平滑动画速度 |
-| 外观 | `CornerRadius` / `ShadowEnabled` / `TransparentEnabled` | 圆角、阴影、透明窗口开关 |
+| 外观 | `GpuLiveBackgroundEnabled` / `GpuWdaCapturePolicyAccepted` | GPU 实时桌面背景开关与 WDA 捕获排除确认状态 |
 | 交互 | `TopMost` | 是否置顶窗口 |
 | 交互 | `AutoHide` | 是否启用靠边自动隐藏 |
 | 交互 | `ClampToScreen` | 拖动后限制窗口在屏幕内 |
 | 交互 | `ClickThrough` | 是否启用鼠标穿透 |
 | 交互 | `MonitorItems` | 各监控项的开关、排序、分组标题与自定义上下限（`MonitorItemConfig`） |
 | 采集 | `RefreshMs` | 刷新间隔（支持完整预设） |
-| 采集 | `PreferredNetwork` / `PreferredDisk` | 手动选择网卡 / 磁盘（空 = 自动） |
+| 采集 | `PreferredNetwork` / `PreferredDisk` / `PreferredGpu` | 手动选择网卡 / 磁盘 / 显卡（空 = 自动） |
 | 采集 | `DiskProbeMode` | 磁盘探测档位（关闭 / 仅计数器 / 完整） |
-| 采集 | `LowPowerMode` | 低功耗模式（关闭 / 自动 / 节能） |
+| 采集 | `MonitoredGpuCount` | 同时监控的显卡数量 |
 | 报警 | `AlertRules` | 规则化报警规则列表 |
-| 报警 | `NetworkThreshold` / `DiskThreshold` | 网络与磁盘的独立阈值 |
-| 报警 | `AlertSoundEnabled` / `AlertPopupEnabled` | 告警声音与弹窗开关 |
-| 情景 | `ScenarioProfiles` | 情景模式的配置档案列表 |
-| 趋势 | `TrendEnabled` / `TrendRetentionDays` | 趋势统计开关与历史保留天数 |
-| 插件 | `InstalledPlugins` / `PluginSettings` | 已安装插件与各插件的私有配置 |
-| 安全 | `WebServerEnabled` / `WebServerBindMode` / `WebServerPassword` | Web 面板开关、监听范围与访问口令 |
-| 安全 | `UpdateChannel` / `AutoCheckUpdate` | 更新通道与自动检查开关 |
+| 报警 | `Thresholds` | 负载、温度、磁盘与网络三色阈值集合 |
+| 报警 | `AlertTempEnabled` / `AlertTempThreshold` / `AlertMuteAll` | 温度告警开关、阈值与全局静音 |
+| 插件 | `PluginInstances` / `MarketPlugins` | 插件实例配置与通过市场安装的插件记录 |
+| 主题 | `Themes` | 通过主题市场安装的主题记录 |
+| 安全 | `WebServerEnabled` / `WebServerPort` / `WebServerBindMode` / `WebServerPassword` | Web 面板开关、端口、监听范围与访问口令 |
 | 系统 | `Language` | 当前语言（自动检测或手动切换） |
-| 系统 | `AutoStart` | 是否开机启动 |
-| 系统 | `Theme` / `WebPort` 等 | 其余项均可在设置界面中修改，改动实时落盘 |
+| 系统 | `AutoStart` / `AutoCheckUpdate` | 开机启动与自动检查更新开关 |
+| 系统 | 其余项 | 均可在设置界面中修改，改动实时落盘 |
 
 > 口令与插件密钥不以明文落盘：口令使用 DPAPI（CurrentUser）保护，配置文件写入采用「临时文件 + 原子替换」，写盘失败时不会把明文落盘。
 
@@ -241,14 +249,12 @@ GPU 材质主题在 JSON 中额外声明 `rendering.backend = "gpu"` 与 `render
 |------|------|
 | `System/Program.cs` | 程序入口：单实例互斥、全局异常捕获、DPI 初始化、驱动前置检查 |
 | `UI/MainForm_Transparent.cs` | 主窗体、拖拽、菜单托盘、自动隐藏、透明度、位置保存 |
-| `UI/UIController.cs` | 主题加载、DPI/UIScale 缩放、布局重构、渲染入口、定时刷新 |
-| `UI/UIRenderer.cs` | 竖屏渲染器（组块、进度条、标题渲染） |
-| `UI/HorizontalRenderer.cs` | 横屏渲染器（两行布局、智能标签与数值） |
-| `UI/UILayout.cs` / `UI/HorizontalLayout.cs` | 竖屏动态布局计算 / 横屏列宽与面板总宽度计算 |
-| `UI/Decor/` | GDI+ 装饰层绘制（外框、进度条、几何、纹理缓存） |
-| `UI/Settings/` | 设置面板各分页（主面板、渲染路线、任务栏、监控项、阈值、系统与硬件、插件、插件市场、主题市场、情景、诊断） |
-| `UI/LiveGlassController.cs` | GPU 路线的实时桌面捕获与呈现控制 |
-| `UI/RenderingTransitionCoordinator.cs` | GPU ↔ GDI+ 路线切换的状态机与资源交接 |
+| `UI/UIController.cs` | 主题加载、DPI/UIScale 缩放、布局重构、GPU 呈现调度、不可用占位与定时刷新 |
+| `UI/TaskbarForm.cs` / `UI/TaskbarRenderer.cs` | 任务栏嵌入窗体与轻量绘制器 |
+| `UI/UILayout.cs` / `UI/HorizontalLayout.cs` | 竖屏动态布局计算 / 横屏与任务栏列宽计算 |
+| `UI/WindowAppearanceController.cs` | DWM 圆角偏好与按 GPU 着色分支计算的窗口裁剪轮廓 |
+| `UI/Settings/` | 设置面板各分页（主面板、任务栏、监控项、阈值、系统与硬件、插件、插件市场、主题市场、情景、诊断） |
+| `UI/RenderingTransitionCoordinator.cs` | GPU 呈现与不可用占位切换的状态机、受控 HWND 重建与清理责任移交 |
 | `Core/Actions/` | 应用动作聚合：程序动作、设置切换、Web 端动作 |
 | `Core/Alerts/` | 规则化报警：模型、评估器、运行时与旧阈值迁移 |
 | `Core/Scenarios/` | 情景模式：配置档案、预检、应用协调与投影 |
@@ -265,20 +271,16 @@ GPU 材质主题在 JSON 中额外声明 `rendering.backend = "gpu"` 与 `render
 | `System/UpdateChecker.cs` | GitHub + 国内双源版本检测、更新元数据签名校验 |
 | `System/AutoStart.cs` | 管理计划任务，实现开机自启 |
 | `System/InfoService/` | 系统信息查询（电池、系统摘要等） |
-| `System/Backdrop/` | GDI+ 路线的桌面背景捕获与模糊链 |
-| `Rendering/` | GPU 渲染路线：契约、配置与路由判定、设备与资源账本、几何、材质、场景、呈现、桌面复制捕获 |
-| `Rendering/Capture/` | GPU 路线的实时桌面帧源 |
-| `Rendering/Power/` | 整机功耗派生 |
+| `Rendering/` | GPU 渲染管线：契约、配置与路由判定、设备与资源账本、几何、材质、场景、呈现、桌面复制捕获 |
+| `Rendering/Capture/` | GPU 实时桌面帧源（DXGI Desktop Duplication） |
+| `Rendering/Power/` | 功耗驱动的显示与采样节奏策略 |
 | `Plugins/` | 插件模型、网络沙箱（方法面 / 主机白名单 / 重定向复核 / 并发上限 / SSRF 地址策略）、执行器、市场安装与卸载事务 |
-| `ThemeEditor/` | 主题工作室：属性编辑、预览与主题文件读写服务 |
+| `ThemeEditor/` | 主题工作室：GPU 属性编辑、GPU / 任务栏预览与主题文件读写服务 |
 | `Diagnostics/` | 诊断中心：事件存储、诊断 Hub 与诊断包收集（含扩展提供程序） |
 | `Contracts/` | 跨进程契约库：IPC 编解码、消息类型、采样模型（独立工程） |
 | `HardwareHost/` | 硬件采样子进程：最小采样实现与管道会话（独立工程） |
 | `Cli/` | 命令行工具：主题包校验（与主程序共享 `ThemeMarketValidator` 源码）（独立工程） |
 | `LiteMonitor.Updater/` | 独立更新器：摘要校验、事务替换与失败回滚 |
-
-> ⚠️ **两条背景捕获链并存**：`System/Backdrop/`（GDI+ 路线）与 `Rendering/Capture/`（GPU 路线）各自独立实现帧源、WDA 排除与清理逻辑，互不共享。
-> 改动捕获相关代码前，请先确认自己处于哪一条链上。
 
 分层职责、依赖方向与契约详见 [`docs/architecture/`](docs/architecture/)：
 
@@ -287,8 +289,8 @@ GPU 材质主题在 JSON 中额外声明 `rendering.backend = "gpu"` 与 `render
 | [overview.md](docs/architecture/overview.md) | 程序集与进程拓扑、分层依赖图、跨进程数据流 |
 | [layering.md](docs/architecture/layering.md) | 各层职责边界与依赖约束 |
 | [process-isolation.md](docs/architecture/process-isolation.md) | 硬件采集进程隔离与管道协议 |
-| [rendering.md](docs/architecture/rendering.md) | 三条渲染路线、GPU 渲染栈与材质参数 |
-| [rendering-transition.md](docs/architecture/rendering-transition.md) | GPU ↔ GDI+ 切换合同与错误码 |
+| [rendering.md](docs/architecture/rendering.md) | GPU 渲染路线、不可用占位、渲染栈与材质参数 |
+| [rendering-transition.md](docs/architecture/rendering-transition.md) | GPU 呈现与不可用占位切换合同、受控 HWND 重建与错误码 |
 | [plugin-sandbox.md](docs/architecture/plugin-sandbox.md) | 插件沙箱与网络访问闸门 |
 | [market.md](docs/architecture/market.md) | 插件市场与主题市场的信任边界与安装事务 |
 | [known-gaps.md](docs/architecture/known-gaps.md) | 已知缺口与限制 |

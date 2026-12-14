@@ -16,30 +16,25 @@ using LiteMonitor.src.Core;
 namespace LiteMonitor.ThemeEditor
 {
     /// <summary>
-    /// 效果图导出的**实际渲染路线**（TE07 / 重做计划 §5.3）。
-    ///
-    /// ★ 诚实性硬规则：只有真正由 GPU 渲染器产出的图才允许是 <see cref="Gpu"/>；
-    ///   GPU 主题在 GPU 不可用时导出**失败**，绝不产出经典渲染冒充的图。
+    /// 效果图导出的实际渲染路线。
+    /// 主面板仅支持 GPU 路线，任务栏走独立轻量 GDI+ 路线。
     /// </summary>
     public enum ThemeExportImageRoute
     {
-        /// <summary>经典（GDI+ / UIRenderer）路线：主题本身就是 legacy 主题。</summary>
-        Classic = 0,
-
         /// <summary>GPU 路线：图由 GPU 渲染器（<c>GpuSceneRenderer</c>）真实产出。</summary>
-        Gpu = 1
+        Gpu = 1,
+
+        /// <summary>任务栏路线：图由独立轻量 GDI+ <c>TaskbarRenderer</c> 产出。</summary>
+        Taskbar = 2
     }
 
     /// <summary>效果图导出的路线偏好。</summary>
     public enum ImageRoutePreference
     {
-        /// <summary>自动：GPU 主题走 GPU 路线；GPU 不可用时导出失败（不产出冒充图）。
+        /// <summary>自动：主面板走 GPU 路线，任务栏走任务栏路线。</summary>
         Auto = 0,
 
-        /// <summary>强制经典路线（不尝试 GPU）。</summary>
-        Classic = 1,
-
-        /// <summary>强制 GPU 路线：不可用时导出**失败**（不产出经典冒充的图）。</summary>
+        /// <summary>强制 GPU 路线：不可用时导出失败。</summary>
         Gpu = 2
     }
 
@@ -104,8 +99,8 @@ namespace LiteMonitor.ThemeEditor
         /// <summary>图片文件字节数。</summary>
         public long ByteCount { get; init; }
 
-        /// <summary>本次图片的**实际**渲染路线。</summary>
-        public ThemeExportImageRoute Route { get; init; } = ThemeExportImageRoute.Classic;
+        /// <summary>本次图片的实际渲染路线。</summary>
+        public ThemeExportImageRoute Route { get; init; } = ThemeExportImageRoute.Gpu;
 
         /// <summary>诊断（路线说明、GPU 不可用原因等）。</summary>
         public IReadOnlyList<string> Diagnostics { get; init; } = Array.Empty<string>();
@@ -154,8 +149,8 @@ namespace LiteMonitor.ThemeEditor
         /// <summary>效果图的**实际**渲染路线（未生成时为 null）。</summary>
         public ThemeExportImageRoute? PreviewRoute { get; init; }
 
-        /// <summary>主题声明的渲染路线（gpu / legacy）。</summary>
-        public string ThemeRoute { get; init; } = ThemeRenderingConfig.LegacyBackend;
+        /// <summary>主题声明的渲染路线（仅支持 gpu）。</summary>
+        public string ThemeRoute { get; init; } = ThemeRenderingConfig.GpuBackend;
 
         /// <summary>最终主题载荷的 SHA-256（对 theme.json 实际文件字节计算）。</summary>
         public string Sha256 { get; init; } = string.Empty;
@@ -278,12 +273,18 @@ namespace LiteMonitor.ThemeEditor
                 };
             }
 
-            // 渲染配置校验：问题写进诊断（导出是数据快照，不代替保存/投稿校验）
-            if (session.HasClassicRenderingStrip)
+            // 渲染配置校验：所有导出主题必须声明合法 GPU 渲染配置。
+            if (session.Draft.Rendering is null || !session.Draft.Rendering.IsGpuRequested)
             {
-                diagnostics.Add(ThemeDocumentSession.ClassicRenderingBlockDiagnostic);
+                diagnostics.Add(ThemeManager.GpuThemeRequiredError);
+                return new ThemeExportResult
+                {
+                    Success = false,
+                    Error = "仅支持导出 GPU 主题（rendering.backend 必须为 gpu）。",
+                    Diagnostics = diagnostics
+                };
             }
-            else if (session.Draft.Rendering is not null)
+
             {
                 IReadOnlyList<string> errors = session.Draft.Rendering.Validate(out IReadOnlyList<string> renderDiagnostics);
                 foreach (string item in renderDiagnostics) diagnostics.Add(item);
@@ -382,6 +383,7 @@ namespace LiteMonitor.ThemeEditor
                     Success = false,
                     Error = "任务栏形态使用 GDI 任务栏渲染器，不能按 GPU 路线导出。",
                     Path = fullPath,
+                    Route = ThemeExportImageRoute.Taskbar,
                     Diagnostics = diagnostics
                 };
             }
@@ -446,27 +448,23 @@ namespace LiteMonitor.ThemeEditor
 
             if (!gpuTheme)
             {
-                if (preference == ImageRoutePreference.Gpu)
-                {
-                    return new ThemeImageExportResult
-                    {
-                        Success = false,
-                        Error = "主题未声明 GPU 渲染路线（rendering.backend != gpu），无法产出 GPU 效果图。",
-                        Path = fullPath,
-                        Diagnostics = diagnostics
-                    };
-                }
-
+                diagnostics.Add(ThemeManager.GpuThemeRequiredError);
                 if (renderingErrors.Count > 0)
                 {
                     diagnostics.Add("rendering 校验未通过：" + string.Join(" ", renderingErrors));
                 }
 
-                return RenderClassicImage(theme, fullPath, size, orientation, ThemeExportImageRoute.Classic, diagnostics);
+                return new ThemeImageExportResult
+                {
+                    Success = false,
+                    Error = "主题未声明 GPU 渲染路线（rendering.backend != gpu），无法产出 GPU 效果图。",
+                    Path = fullPath,
+                    Route = ThemeExportImageRoute.Gpu,
+                    Diagnostics = diagnostics
+                };
             }
 
-            // GPU 主题但 rendering 段非法：生产路线落不可用占位，导出同样不出图
-            // （渲染器会把越界参数钳进合法区间，照常出图就是一张生产环境看不到的图）。
+            // GPU 主题但 rendering 段非法：生产路线落不可用占位，导出同样不出图。
             if (renderingErrors.Count > 0)
             {
                 return new ThemeImageExportResult
@@ -474,18 +472,7 @@ namespace LiteMonitor.ThemeEditor
                     Success = false,
                     Error = "主题 rendering 段校验未通过，未产出效果图：" + string.Join(" ", renderingErrors),
                     Path = fullPath,
-                    Diagnostics = diagnostics
-                };
-            }
-
-            // GPU 主题只有 GPU 路线：Classic 偏好明确失败。
-            if (preference == ImageRoutePreference.Classic)
-            {
-                return new ThemeImageExportResult
-                {
-                    Success = false,
-                    Error = "GPU 主题没有经典渲染图（rendering.backend = gpu）；请使用 Auto/GPU 偏好导出。",
-                    Path = fullPath,
+                    Route = ThemeExportImageRoute.Gpu,
                     Diagnostics = diagnostics
                 };
             }
@@ -545,6 +532,24 @@ namespace LiteMonitor.ThemeEditor
         /// <param name="directory">资料目录（不存在时自动创建）。</param>
         public static ThemeSubmissionResult PrepareSubmissionMaterials(
             ThemeDocumentSession session, string directory, ThemeSubmissionMetadata? metadata = null)
+            => PrepareSubmissionMaterialsCore(session, directory, metadata, gpuRenderAttempt: null);
+
+        internal static ThemeSubmissionResult PrepareSubmissionMaterials(
+            ThemeDocumentSession session,
+            string directory,
+            ThemeSubmissionMetadata? metadata,
+            GpuRenderAttemptForTests gpuRenderAttempt)
+            => PrepareSubmissionMaterialsCore(
+                session,
+                directory,
+                metadata,
+                gpuRenderAttempt ?? throw new ArgumentNullException(nameof(gpuRenderAttempt)));
+
+        private static ThemeSubmissionResult PrepareSubmissionMaterialsCore(
+            ThemeDocumentSession session,
+            string directory,
+            ThemeSubmissionMetadata? metadata,
+            GpuRenderAttemptForTests? gpuRenderAttempt)
         {
             if (session == null) throw new ArgumentNullException(nameof(session));
             if (string.IsNullOrWhiteSpace(directory)) throw new ArgumentException("资料目录不能为空。", nameof(directory));
@@ -597,6 +602,20 @@ namespace LiteMonitor.ThemeEditor
 
             bool gpuTheme = IsGpuTheme(session.Draft, out IReadOnlyList<string> renderingErrors, out IReadOnlyList<string> renderingDiagnostics);
             foreach (string item in renderingDiagnostics) diagnostics.Add(item);
+            if (!gpuTheme)
+            {
+                return new ThemeSubmissionResult
+                {
+                    Success = false,
+                    Error = "仅支持提交 GPU 主题（rendering.backend 必须为 gpu）。",
+                    Directory = fullDir,
+                    ThemeJsonPath = themeJsonPath,
+                    ThemeRoute = string.Empty,
+                    Sha256 = export.Sha256,
+                    ByteCount = export.ByteCount,
+                    Diagnostics = diagnostics
+                };
+            }
             if (renderingErrors.Count > 0)
             {
                 return new ThemeSubmissionResult
@@ -605,7 +624,7 @@ namespace LiteMonitor.ThemeEditor
                     Error = "rendering 配置校验未通过：" + string.Join(" ", renderingErrors),
                     Directory = fullDir,
                     ThemeJsonPath = themeJsonPath,
-                    ThemeRoute = gpuTheme ? ThemeRenderingConfig.GpuBackend : ThemeRenderingConfig.LegacyBackend,
+                    ThemeRoute = ThemeRenderingConfig.GpuBackend,
                     Sha256 = export.Sha256,
                     ByteCount = export.ByteCount,
                     Diagnostics = diagnostics
@@ -623,7 +642,7 @@ namespace LiteMonitor.ThemeEditor
                     Error = "颜色字段校验未通过：" + string.Join("; ", colorFailures),
                     Directory = fullDir,
                     ThemeJsonPath = themeJsonPath,
-                    ThemeRoute = gpuTheme ? ThemeRenderingConfig.GpuBackend : ThemeRenderingConfig.LegacyBackend,
+                    ThemeRoute = ThemeRenderingConfig.GpuBackend,
                     Sha256 = export.Sha256,
                     ByteCount = export.ByteCount,
                     Diagnostics = diagnostics
@@ -639,7 +658,9 @@ namespace LiteMonitor.ThemeEditor
 
             // ④ 效果图（按实际路线标注）
             string previewPath = Path.Combine(fullDir, PreviewImageFileName);
-            ThemeImageExportResult preview = ExportEffectImage(session, previewPath, ImageRoutePreference.Auto);
+            ThemeImageExportResult preview = gpuRenderAttempt is null
+                ? ExportEffectImage(session, previewPath, ImageRoutePreference.Auto)
+                : ExportEffectImageCore(session, previewPath, ImageRoutePreference.Auto, ThemeExportImageOrientation.Vertical, gpuRenderAttempt);
             diagnostics.AddRange(preview.Diagnostics);
             if (!preview.Success)
             {
@@ -709,8 +730,8 @@ namespace LiteMonitor.ThemeEditor
                 ["author"] = string.IsNullOrWhiteSpace(meta.Author) ? (ReadString(root, "author") ?? string.Empty) : meta.Author,
                 ["version"] = ReadRaw(root, "version"),
                 ["material"] = ReadMaterial(session.Draft),
-                ["route"] = gpuTheme ? ThemeRenderingConfig.GpuBackend : ThemeRenderingConfig.LegacyBackend,
-                ["capabilities"] = BuildCapabilities(session.Draft, gpuTheme),
+                ["route"] = ThemeRenderingConfig.GpuBackend,
+                ["capabilities"] = BuildCapabilities(session.Draft),
                 ["file"] = ThemeJsonFileName,
                 ["byteCount"] = export.ByteCount,
                 ["sha256"] = export.Sha256,
@@ -755,7 +776,7 @@ namespace LiteMonitor.ThemeEditor
             string readmePath = Path.Combine(fullDir, ReadmeFileName);
             try
             {
-                File.WriteAllText(readmePath, BuildReadme(session, gpuTheme, preview), Utf8NoBom);
+                File.WriteAllText(readmePath, BuildReadme(session, preview), Utf8NoBom);
             }
             catch (Exception ex)
             {
@@ -779,7 +800,7 @@ namespace LiteMonitor.ThemeEditor
                 ReadmePath = readmePath,
                 PreviewImagePath = preview.Success ? preview.Path : null,
                 PreviewRoute = preview.Success ? preview.Route : null,
-                ThemeRoute = gpuTheme ? ThemeRenderingConfig.GpuBackend : ThemeRenderingConfig.LegacyBackend,
+                ThemeRoute = ThemeRenderingConfig.GpuBackend,
                 Sha256 = export.Sha256,
                 ByteCount = export.ByteCount,
                 ReviewRequired = reviewRequired,
@@ -820,82 +841,8 @@ namespace LiteMonitor.ThemeEditor
             return isGpu;
         }
 
-        /// <summary>把渲染配置校验结果写进诊断列表（错误也记录，不改变导出是否成功）。</summary>
-        private static void CollectRenderingDiagnostics(Theme theme, List<string> diagnostics)
-        {
-            ThemeRenderingConfig? rendering = theme?.Rendering;
-            if (rendering == null)
-            {
-                return;
-            }
-
-            IReadOnlyList<string> errors = rendering.Validate(out IReadOnlyList<string> renderDiagnostics);
-            foreach (string item in renderDiagnostics) diagnostics.Add(item);
-            foreach (string item in errors) diagnostics.Add("rendering 校验错误：" + item);
-        }
-
         /// <summary>
-        /// 经典路线渲染：固定 Mock 输入 + 固定样例背景 + 固定画幅 ⇒ 结果可复现。
-        /// 绝不抓取真实桌面。
-        /// <para>
-        /// ★ B-2 整改（计划 §5.2 B-2 修法 2）：按画幅分派到**生产同源**的渲染器 ——
-        ///   竖向走 <c>UILayout</c> + <c>ThemePreviewControl.RenderPreview</c>，
-        ///   横向走 <c>HorizontalLayout</c> + <c>HorizontalRenderer</c>（横排主窗口同一套）。
-        ///   旧实现两种画幅都走竖向引擎 ⇒ 横向导出图实际是「竖向内容塞进横向画布」。
-        /// </para>
-        /// </summary>
-        private static ThemeImageExportResult RenderClassicImage(
-            Theme theme,
-            string path,
-            Size size,
-            ThemeExportImageOrientation orientation,
-            ThemeExportImageRoute route,
-            List<string> diagnostics)
-        {
-            try
-            {
-                string? dir = Path.GetDirectoryName(path);
-                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-
-                using var bitmap = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
-                using (Graphics g = Graphics.FromImage(bitmap))
-                {
-                    g.Clear(Color.FromArgb(16, 20, 24));
-                    g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                    g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-
-                    if (orientation == ThemeExportImageOrientation.Horizontal)
-                    {
-                        RenderClassicHorizontal(g, theme, size);
-                    }
-                    else
-                    {
-                        RenderClassicVertical(g, theme, size);
-                    }
-
-                    DrawRouteCaption(g, size, route, diagnostics);
-                }
-
-                bitmap.Save(path, ImageFormat.Png);
-            }
-            catch (Exception ex)
-            {
-                TryDeleteFile(path);
-                return new ThemeImageExportResult
-                {
-                    Success = false,
-                    Error = "经典路线渲染失败：" + ex.Message,
-                    Path = path,
-                    Route = route,
-                    Diagnostics = diagnostics
-                };
-            }
-
-            return DescribeImage(path, route, size, diagnostics);
-        }
-
-        /// <summary>
-        /// 任务栏经典渲染：固定 400×32 画布，使用任务栏布局和 TaskbarRenderer。
+        /// 任务栏效果图渲染：固定 400×32 画布，使用独立轻量任务栏布局和 TaskbarRenderer。
         /// 不创建控件、不读全局设置、不触碰生产任务栏静态样式。
         /// </summary>
         private static ThemeImageExportResult RenderTaskbarImage(
@@ -906,8 +853,7 @@ namespace LiteMonitor.ThemeEditor
             bool lightMode,
             List<string> diagnostics)
         {
-            // 任务栏不属 GPU 效果：颜色直接来自主题本体（非派生），路线恒为 Classic。
-            ThemeExportImageRoute route = ThemeExportImageRoute.Classic;
+            ThemeExportImageRoute route = ThemeExportImageRoute.Taskbar;
 
             try
             {
@@ -959,45 +905,6 @@ namespace LiteMonitor.ThemeEditor
             return DescribeImage(path, route, size, diagnostics);
         }
 
-        /// <summary>竖向经典渲染（与竖向主窗口同源）。</summary>
-        private static void RenderClassicVertical(Graphics g, Theme theme, Size size)
-        {
-            // 预览副本：只读借用原主题，绝不改写会话草稿
-            Theme previewTheme = ThemePreviewControl.CreatePreviewTheme(theme, 1.0f);
-
-            // 固定 Mock 分组 + 主题布局（让图里有真实内容，而不是空底板）
-            List<GroupLayoutInfo> groups = ThemePreviewControl.CreateMockGroups();
-            var layout = new UILayout(previewTheme);
-            layout.Build(groups);
-
-            // ★ 正式渲染器四参重载：与主窗口同源的背景层 / 组块 / 外框
-            ThemePreviewControl.RenderPreview(g, groups, previewTheme, new Rectangle(0, 0, size.Width, size.Height));
-        }
-
-        /// <summary>
-        /// 横向经典渲染（与横排主窗口同源）。
-        /// <para>
-        /// 直接调用 <c>HorizontalLayout</c> + <c>HorizontalRenderer</c>（<c>HorizontalPreviewControl</c>
-        /// 的内部同一套），不创建控件实例 ⇒ 无句柄、无 DPI 依赖、无线程亲和要求，结果可复现。
-        /// </para>
-        /// </summary>
-        private static void RenderClassicHorizontal(Graphics g, Theme theme, Size size)
-        {
-            Theme previewTheme = ThemePreviewControl.CreatePreviewTheme(theme, 1.0f);
-
-            // ★ 显式 new Settings()：绝不 Settings.Load()（不读用户磁盘配置）。
-            var settings = new Settings { HorizontalSingleLine = false };
-
-            List<Column> columns = ThemePreviewScene.BuildColumns(ThemePreviewScene.CreateMetrics(), singleLine: false);
-
-            // ★ 测量控件传 null ⇒ 无显示上下文 ⇒ 行高按 96 DPI 基线确定性测量。
-            var layout = new HorizontalLayout(previewTheme, Math.Max(1, size.Width), LayoutMode.Horizontal, settings, null);
-            layout.Build(columns);
-
-            // ★ appearance = null ⇒ 走旧路径（无外观层），与横排生产链逐像素同源。
-            HorizontalRenderer.Render(g, previewTheme, columns, layout.PanelWidth, appearance: null);
-        }
-
         /// <summary>
         /// GPU 路线渲染：隐藏宿主 + <see cref="GpuThemePreviewControl"/> 固定输入回读 PNG。
         ///
@@ -1026,67 +933,22 @@ namespace LiteMonitor.ThemeEditor
                 return false;
             }
 
-            string guardDir = Path.Combine(
-                Path.GetTempPath(),
-                "litemonitor-te07-gpu-guard",
-                Guid.NewGuid().ToString("N"));
-
             try
             {
-                string? dir = Path.GetDirectoryName(path);
-                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-
-                // 临时目录守卫：与生产守卫（%LOCALAPPDATA%）完全隔离
-                var guard = new GpuStartupGuard(guardDir, AppContext.BaseDirectory);
-
-                using var owner = new Form
+                var result = Rendering.Presentation.OffscreenThemeRenderer.RenderToPng(
+                    new Rendering.Presentation.OffscreenThemeRenderRequest(
+                        Theme: theme,
+                        OutputPath: path,
+                        Horizontal: orientation == ThemeExportImageOrientation.Horizontal,
+                        WidthPx: size.Width,
+                        HeightPx: size.Height,
+                        Dpi: 96,
+                        Backdrop: "vibrant",
+                        AnimationSeconds: 0.0,
+                        IncludeOuterMargin: false));
+                if (!result.Success)
                 {
-                    ShowInTaskbar = false,
-                    StartPosition = FormStartPosition.Manual,
-                    Location = new Point(-30000, -30000),
-                    Size = new Size(size.Width + 40, size.Height + 60),
-                    FormBorderStyle = FormBorderStyle.None,
-                    Opacity = 0d
-                };
-
-                // ★ B-2 整改（计划 §5.2 B-2 修法 1）：方向必须经**构造函数**传入 ——
-                //   导出链走 new GpuThemePreviewControl(...)，从不调用 UpdateTheme，
-                //   所以 shape / horizontalCols 只能走构造形参。
-                //   横向还要显式传 width=size.Width：默认列宽 320 会让 400 宽的画幅铺不满。
-                var host = orientation == ThemeExportImageOrientation.Horizontal
-                    ? new GpuThemePreviewControl(
-                        theme,
-                        ThemePreviewControl.CreateMockGroups(),
-                        guard,
-                        PreviewShape.Horizontal,
-                        HorizontalPreviewMock.BuildColumns(theme, singleLine: false, width: size.Width))
-                    {
-                        Bounds = new Rectangle(10, 10, size.Width, size.Height)
-                    }
-                    : new GpuThemePreviewControl(
-                        theme,
-                        ThemePreviewControl.CreateMockGroups(),
-                        guard)
-                    {
-                        Bounds = new Rectangle(10, 10, size.Width, size.Height)
-                    };
-                owner.Controls.Add(host);
-
-                owner.CreateControl();
-                // ★ 显式取 Handle：Control.CreateControl 只保证"可见子控件"的句柄，
-                //   隐藏宿主（Opacity=0、未 Show）常常不会建链。取 Handle 会强制建句柄，
-                //   句柄建好后 GpuThemePreviewControl 的 HandleCreated 钩子才会启动渲染器。
-                if (!owner.IsHandleCreated) _ = owner.Handle;
-                if (!host.IsHandleCreated) _ = host.Handle;
-                if (!host.IsHandleCreated)
-                {
-                    error = "GPU 预览宿主句柄未创建。";
-                    return false;
-                }
-
-                if (!host.TryCaptureOnce(path))
-                {
-                    error = host.Error ?? "GPU 帧回读失败。";
+                    error = result.Error ?? "GPU 离屏出图失败。";
                     return false;
                 }
 
@@ -1096,18 +958,6 @@ namespace LiteMonitor.ThemeEditor
             {
                 error = ex.Message;
                 return false;
-            }
-            finally
-            {
-                // 临时守卫目录用完即删：不留状态、不污染 %LOCALAPPDATA%
-                try
-                {
-                    if (Directory.Exists(guardDir)) Directory.Delete(guardDir, recursive: true);
-                }
-                catch
-                {
-                    // 清理失败不影响导出结果
-                }
             }
         }
 
@@ -1206,47 +1056,21 @@ namespace LiteMonitor.ThemeEditor
             }
         }
 
-        /// <summary>在图上标注渲染路线（图或伴随资料必须能看出这是哪条路线出的图）。</summary>
-        private static void DrawRouteCaption(Graphics g, Size size, ThemeExportImageRoute route, List<string> diagnostics)
-        {
-            string caption = route switch
-            {
-                ThemeExportImageRoute.Gpu => "GPU render / GPU 渲染",
-                _ => "Classic render / 经典渲染"
-            };
-
-            try
-            {
-                using var font = new Font("Microsoft YaHei UI", 7.5f, FontStyle.Regular, GraphicsUnit.Point);
-                using var brush = new SolidBrush(Color.FromArgb(235, 255, 214, 0));
-                using var shadow = new SolidBrush(Color.FromArgb(170, 0, 0, 0));
-                var point = new PointF(4f, Math.Max(2f, size.Height - 16f));
-                g.DrawString(caption, font, shadow, new PointF(point.X + 1f, point.Y + 1f));
-                g.DrawString(caption, font, brush, point);
-            }
-            catch
-            {
-                // 标注失败不影响图片本身
-            }
-        }
-
-        /// <summary>主题材料信息：材质（无渲染块即 legacy）。</summary>
+        /// <summary>主题材质信息（缺失时返回空串）。</summary>
         private static string ReadMaterial(Theme theme)
         {
             ThemeRenderingConfig? rendering = theme?.Rendering;
-            if (rendering == null) return ThemeRenderingConfig.LegacyMaterial;
-            string material = rendering.Material?.Trim().ToLowerInvariant() ?? string.Empty;
-            return string.IsNullOrEmpty(material) ? ThemeRenderingConfig.LegacyMaterial : material;
+            if (rendering == null) return string.Empty;
+            return rendering.Material?.Trim().ToLowerInvariant() ?? string.Empty;
         }
 
         /// <summary>
-        /// 主题能力清单（从主题实际内容推导，不臆测）：
-        /// 渲染路线、材质、是否请求动态背景、是否有动效。
+        /// 主题能力清单（从主题实际内容推导）：
+        /// GPU 渲染路线、材质、动态背景、动效。
         /// </summary>
-        private static List<string> BuildCapabilities(Theme theme, bool gpuTheme)
+        private static List<string> BuildCapabilities(Theme theme)
         {
-            List<string> capabilities = new();
-            capabilities.Add(gpuTheme ? "gpu-render" : "legacy-render");
+            List<string> capabilities = new() { "gpu-render" };
 
             ThemeRenderingConfig? rendering = theme?.Rendering;
             if (rendering != null)
@@ -1258,7 +1082,6 @@ namespace LiteMonitor.ThemeEditor
                 if (GetBoolean(rendering.Motion, "motionEnabled")) capabilities.Add("motion");
             }
 
-            if (theme?.Backdrop != null) capabilities.Add("backdrop");
             return capabilities;
         }
 
@@ -1317,14 +1140,15 @@ namespace LiteMonitor.ThemeEditor
         /// ★ 边界声明：只做"生成材料 → 人工提交 PR → 市场 CI / 维护者审核"，
         ///   不写任何"已上架 / 已发布 / 已通过校验"式的结论。
         /// </summary>
-        private static string BuildReadme(ThemeDocumentSession session, bool gpuTheme, ThemeImageExportResult preview)
+        private static string BuildReadme(ThemeDocumentSession session, ThemeImageExportResult preview)
         {
-            string routeText = gpuTheme ? "gpu" : "legacy";
+            string routeText = ThemeRenderingConfig.GpuBackend;
             string previewText = preview.Success
                 ? preview.Route switch
                 {
                     ThemeExportImageRoute.Gpu => "preview.png —— 由 GPU 渲染器产出（真实 GPU 路线）",
-                    _ => "preview.png —— 经典渲染图"
+                    ThemeExportImageRoute.Taskbar => "preview.png —— 任务栏形态效果图",
+                    _ => "preview.png —— 效果图"
                 }
                 : "preview.png —— 未产出（见 submission.json 的 diagnostics）";
 
@@ -1370,8 +1194,7 @@ namespace LiteMonitor.ThemeEditor
             sb.AppendLine("效果图说明");
             sb.AppendLine("------------");
             sb.AppendLine("- 效果图使用固定模拟数据与固定背景生成，不抓取真实桌面。");
-            sb.AppendLine("- 效果图上的标注与 submission.json 的 previewRoute 一致，");
-            sb.AppendLine("  标明它是经典渲染还是 GPU 路线。");
+            sb.AppendLine("- submission.json 的 previewRoute 标明实际渲染路线。");
             return sb.ToString();
         }
 

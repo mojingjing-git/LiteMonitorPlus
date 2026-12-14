@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using LiteMonitor.Contracts;
+using LiteMonitor.Core;
 
 namespace LiteMonitor.src.Core.Trends
 {
@@ -16,7 +17,7 @@ namespace LiteMonitor.src.Core.Trends
         float? Min = null,
         int Count = 1);
 
-    public sealed record TrendSeriesKey(string MetricKey, string? StableDeviceId);
+    public readonly record struct TrendSeriesKey(string MetricKey, string? StableDeviceId);
 
     public sealed record TrendBufferStats(
         int SeriesCount,
@@ -30,7 +31,7 @@ namespace LiteMonitor.src.Core.Trends
         long SessionResets,
         long DroppedPoints);
 
-    public sealed class ShortTermTrendBuffer
+    public sealed class ShortTermTrendBuffer : ITrendSeriesReader
     {
         public const int DefaultCapacityPerSeries = 3600;
         public const int DefaultMaxSeries = 32;
@@ -104,6 +105,12 @@ namespace LiteMonitor.src.Core.Trends
                         continue;
                     }
 
+                    // 原始传感器路径（/...）仅用于设备浏览器，不占据 32 条监控指标趋势槽位
+                    if (sample.Key[0] == '/')
+                    {
+                        continue;
+                    }
+
                     var key = new TrendSeriesKey(sample.Key, sample.StableDeviceId);
                     if (!_series.TryGetValue(key, out Queue<TrendBucket>? queue))
                     {
@@ -112,7 +119,7 @@ namespace LiteMonitor.src.Core.Trends
                             rejected++;
                             continue;
                         }
-                        queue = new Queue<TrendBucket>(_capacityPerSeries);
+                        queue = new Queue<TrendBucket>(Math.Min(_capacityPerSeries, 64));
                         _series.Add(key, queue);
                     }
 
@@ -136,13 +143,73 @@ namespace LiteMonitor.src.Core.Trends
             }
         }
 
-        public IReadOnlyList<TrendBucket> GetSeries(string metricKey, string? stableDeviceId = null)
+        public IReadOnlyList<TrendBucket> GetSeries(
+            string metricKey, string? stableDeviceId = null, int? sessionEpoch = null)
         {
             lock (_gate)
             {
+                if (sessionEpoch.HasValue && (!_hasBatch || _lastSessionEpoch != sessionEpoch.Value))
+                    return Array.Empty<TrendBucket>();
+
                 return _series.TryGetValue(new TrendSeriesKey(metricKey, stableDeviceId), out Queue<TrendBucket>? queue)
                     ? queue.ToArray()
                     : Array.Empty<TrendBucket>();
+            }
+        }
+
+        /// <summary>
+        /// 零数组分配截取指定指标最近 N 个有效浮点样本（供 GPU Sparkline 高频消费）。
+        /// 当 <paramref name="stableDeviceId"/> 为 null 时自动按 <paramref name="metricKey"/> 匹配首个序列。
+        /// </summary>
+        public int CopyRecentValues(string metricKey, string? stableDeviceId, Span<double> destination)
+        {
+            if (string.IsNullOrWhiteSpace(metricKey) || destination.Length == 0)
+            {
+                return 0;
+            }
+
+            lock (_gate)
+            {
+                Queue<TrendBucket>? queue = null;
+                if (!_series.TryGetValue(new TrendSeriesKey(metricKey, stableDeviceId), out queue) &&
+                    stableDeviceId is null)
+                {
+                    foreach (KeyValuePair<TrendSeriesKey, Queue<TrendBucket>> kv in _series)
+                    {
+                        if (string.Equals(kv.Key.MetricKey, metricKey, StringComparison.OrdinalIgnoreCase))
+                        {
+                            queue = kv.Value;
+                            break;
+                        }
+                    }
+                }
+
+                if (queue is null || queue.Count == 0)
+                {
+                    return 0;
+                }
+
+                int skip = Math.Max(0, queue.Count - destination.Length);
+                int idx = 0;
+                int written = 0;
+                foreach (TrendBucket bucket in queue)
+                {
+                    if (idx++ < skip)
+                    {
+                        continue;
+                    }
+
+                    if (bucket.Value.HasValue && float.IsFinite(bucket.Value.Value))
+                    {
+                        destination[written++] = bucket.Value.Value;
+                        if (written >= destination.Length)
+                        {
+                            break;
+                        }
+                    }
+                }
+
+                return written;
             }
         }
 

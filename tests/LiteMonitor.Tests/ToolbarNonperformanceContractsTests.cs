@@ -42,8 +42,8 @@ public sealed class ToolbarNonperformanceContractsTests
     {
         var settings = MaterialRuntimeSettings.Create(Glass(), MaterialKind.LiquidGlass);
         Assert.Equal(GlassSurfaceStyle.Standard, settings.GlassStyle);
-        Assert.Equal(1, settings.Thickness);
-        Assert.Equal(0.055f, settings.TintStrength);
+        Assert.Equal(3.2f, settings.Thickness);
+        Assert.Equal(0.14f, settings.TintStrength);
         Assert.Equal("Segoe UI Variable", settings.ForegroundTheme.DisplayFontFamily);
         Assert.Equal("Cascadia Mono", settings.ForegroundTheme.CaptionFontFamily);
     }

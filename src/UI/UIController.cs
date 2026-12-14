@@ -38,6 +38,8 @@ namespace LiteMonitor
             Samples: Array.Empty<LiteMonitor.Contracts.MetricSample>(),
             SamplingDuration: TimeSpan.Zero,
             TimestampMonoMs: 0));
+        private LiteMonitor.Contracts.HardwareState _snapshotHealth;
+        private HardwareAlertPresentation? _publishedAlerts;
         private int _currentSessionEpoch;
         private bool _hasSnapshotSession;
         private long _lastGpuCatalogVersion = -1;
@@ -66,23 +68,7 @@ namespace LiteMonitor
         private readonly FontMetricsCache _fontMetrics = new FontMetricsCache();
         private readonly AlertRuntime _alertRuntime = new();
 
-        // ===== 外观运行时（A13 接线）=====
-        // 唯一的外观宿主：背景层 / 装饰层 / 进度条层都从这里取，
-        // 避免出现第二处挂载点（v4 §3.3「每项入口唯一」）。
-        private AppearanceRuntime? _appearance;
-        // 与 t.Scale(dpiScale, userScale) 使用的**同一对**缩放系数。
-        // DPI 变化会经 OnDpiChanged → ApplyTheme 重新计算，这里跟着更新。
-        private float _appearanceDpiScale = 1f;
-        private float _appearanceUserScale = 1f;
-
-        // ===== 实时玻璃（M2 / A16）=====
-        // ★ 唯一的接线宿主：负责后台捕获服务的生命周期 + 每帧租约交接。
-        //   它**不是**第二个捕获循环 —— 真正的循环只有服务内部那一个（合同 §13.2 / §13.5）。
-        private LiveGlassController? _liveGlass;
-
-        // ===== GPU 材质路由（R19）=====
-        // 只有主题显式声明 rendering.backend=gpu 且用户独立开启后才创建。
-        // 旧主题与旧 GDI+ 路径在此字段为 null 时保持原有行为。
+        // ===== GPU 材质路由 =====
         private GpuPresentationHostController? _gpuPresentation;
         private RenderingRouteDecision? _gpuRoute;
         private string? _gpuFallbackCode;
@@ -95,8 +81,9 @@ namespace LiteMonitor
         /// 窗口位置/尺寸/状态）。刻意**不含**呈现帧数——它每帧增长但不是状态变化，
         /// 若纳入哨兵会让 GPU 激活时每个 tick 都拼字符串并写盘。
         /// </summary>
-        private (string Screen, string Route, bool Capture, string Fallback,
-            Point Location, Size Size, FormWindowState State) _lastGpuDiagnosticSentinel;
+        private int _gpuDisplayGeneration;
+        private (string? Screen, string Route, bool Capture, string Fallback,
+            Point Location, Size Size, FormWindowState State, int DisplayGeneration, bool HandleCreated) _lastGpuDiagnosticSentinel;
 
         /// <summary>上一次采样到的已呈现帧数（用于判定"呈现停滞"）。</summary>
         private int _lastPresentedFrameCount;
@@ -112,88 +99,37 @@ namespace LiteMonitor
         private bool _updatingGpuScene;
 
         // ===== GPU 启动的「延迟一次」重试 =====
-        // ★ 为什么需要：切到 GPU 主题时，旧宿主在**同一个 tick 内**被 Dispose、
-        //   新宿主立刻创建并 Start（ApplyGpuRenderingRoute 的重建路径）。
-        //   DXGI 的设备释放是异步的 —— 新建交换链/设备很可能撞上瞬态错误
-        //   （DXGI_ERROR_DEVICE_REMOVED / STILL_HAVE_PENDING_OPERATIONS 等），
-        //   启动失败 ⇒ 按合同「启动失败立刻回退」降级到 legacy。
-        //   用户侧的观感就是"切液态玻璃就回退"，必须手动把窗口挪到另一块屏
-        //   （触发 DPI 变化 → 句柄重建 → 那时旧设备已释放干净）才恢复。
-        //   这里给它一次**延迟**重试的机会：几百毫秒后设备通常已释放干净。
         private System.Windows.Forms.Timer? _gpuStartRetryTimer;
-
-        /// <summary>延迟重试预算（每次用户主题切换给一次机会；用掉后仍失败才真正降级）。</summary>
         private int _gpuStartRetryBudget;
 
-        // ================================================================
-        // 【GPU T03 / T02 合同】切换协调器 + 清理责任 ledger
-        // ================================================================
-        // ★ 协调器 = "状态与判据"的唯一落点（期望/有效路由、阶段、身份、呈现历史、
-        //   清理状态、诊断字段、HandleCreated 判别位、三重丢弃判据）。
-        //   它**不持有**句柄代次实例，只只读消费注入进来的唯一真相源。
         private readonly RenderingTransitionCoordinator _transition;
-
-        // ★ ledger = **未完成的 affinity 清理责任的独立持有者**（合同 §6.2 / INV-1~INV-6）。
-        //   清理责任**永不**通过 `_gpuPresentation` 表达（那正是 GPU-001 的根因）。
         private readonly CapturePolicyCleanupLedger _captureCleanup;
-
-        // ★ 重入保护：合同 §4 步 1 / 步 6 的禁止动作 —— "不得递归 ApplyTheme"。
-        //   过渡过程中（步 6 需要重放 ApplyTheme）用它切断递归。
         private bool _inGpuTransition;
-
-        // ★★【R02 / 合同 §4.4 / U11】GPU 故障 → legacy 转换的**统一调度器**。
-        //   三条故障路径（启动失败 / 首帧失败 / 运行故障恢复耗尽）全部经由它入队，
-        //   再由 UI 安全点（UI Tick）统一执行 —— 与"用户手动关闭 GPU"路径共用
-        //   同一个 legacy 转换入口（RunGpuToLegacyTransition）。
         private readonly GpuFailureFallbackScheduler _gpuFailureFallback = new();
-
-        // ================================================================
-        // 【GPU T03 / 合同 §4.6 / GPU T05】legacy 回退样式的**派生**覆盖值
-        // ================================================================
-        // ★ GPU 主题在本机不可用时的**占位态**：非空 = 面板显示固定中性占位
-        //   （含原因码），不派生经典外观、不渲染指标。用户选择保留为期望路由。
         private string? _gpuUnavailableReason;
-
-        // 启动延迟重试窗口内同样按"不可用"呈现（否则这段时间会用 GPU 主题的
-        // color.* 走经典管线画指标，与占位规范不符）。
         private volatile bool _gpuStartupRetrying;
 
-        /// <summary>面板当前应显示占位（含重试窗口）。</summary>
+        /// <summary>面板当前应显示不可用占位（含重试窗口）。</summary>
         private bool IsGpuPlaceholderActive =>
-            _gpuUnavailableReason is not null
-            || (_gpuStartupRetrying
-                && ThemeManager.Current.Rendering?.IsGpuRequested == true);
+            IsGpuThemeUnavailable;
 
         /// <summary>占位画面显示的原因码。</summary>
         private string PlaceholderReasonCode =>
-            _gpuUnavailableReason ?? (_gpuStartupRetrying ? "gpu_startup_retrying" : "gpu_unavailable");
+            _gpuUnavailableReason ?? (_gpuStartupRetrying ? "gpu_startup_retrying" : (_gpuFallbackCode ?? "gpu_unavailable"));
 
-        /// <summary>
-        /// 外观上下文变化事件（换肤 / DPI 变化 / 布局重建后触发）。
-        /// <para>
-        /// A13 用它让**窗口轮廓**跟着重新应用：换肤会改变外框样式
-        /// （切角 ⇄ 圆角），必须重新写一次 DWM 角偏好与 Region。
-        /// </para>
-        /// </summary>
+        /// <summary>外观上下文变化事件（换肤 / DPI 变化 / 布局重建后触发，通知窗口重算轮廓）。</summary>
         public event Action? AppearanceChanged;
-
-        /// <summary>外观运行时（A13 接线用；窗口轮廓控制器从这里取快照）。</summary>
-        public AppearanceRuntime? Appearance => _appearance;
-
-        /// <summary>当前外观快照（尚未初始化时为 null）。</summary>
-        public ThemeAppearanceOptions? AppearanceOptions => _appearance?.Options;
 
         public MainForm MainForm => (MainForm)_form;
         
-        // 辅助判断当前渲染状态是否为横屏 (用于 AppActions 判断是否切换了模式)
-        // 只有在 Render 并在横屏分支运行后 _hxLayout 才不为 null
-        // 竖屏模式下 ApplyTheme 会将其重置为 null
+        // 辅助判断当前布局模式是否为横屏（供 AppActions 判断模式切换）
         public bool IsLayoutHorizontal => _hxLayout != null;
 
         public List<Column> GetTaskbarColumns() => _hxColsTaskbar;
+        internal LiteMonitor.Core.ITrendSeriesReader HardwareTrendReader => _trendBuffer;
         public List<GroupLayoutInfo> GetMainGroups() => _groups;
 
-        /// <summary>GPU 主题在本机不可用（占位呈现态）。供渲染路线状态行取数。</summary>
+        /// <summary>GPU 渲染在本机不可用（占位呈现态）。供渲染路线状态行取数。</summary>
         public bool IsGpuThemeUnavailable =>
             _gpuUnavailableReason is not null
             || _gpuStartupRetrying
@@ -242,6 +178,7 @@ namespace LiteMonitor
                 DateTimeOffset now = DateTimeOffset.UtcNow;
                 if (!_gpuPresentation.IsActive ||
                     _gpuPresentation.IsSuspended ||
+                    _gpuPresentation.IsIdleSleeping ||
                     !_form.Visible ||
                     _form.WindowState == FormWindowState.Minimized)
                 {
@@ -290,10 +227,32 @@ namespace LiteMonitor
         {
             try
             {
+                bool handleCreated = _form.IsHandleCreated;
+                string route = _gpuRoute?.Route.ToString() ?? "none";
+                bool capture = _gpuRoute?.CaptureRequested == true;
+                string fallback = _gpuFallbackCode ?? "none";
+                Point location = _form.Location;
+                Size size = _form.Size;
+                FormWindowState state = _form.WindowState;
+                int displayGen = _gpuDisplayGeneration;
+
+                if (_lastGpuDiagnosticSentinel.Screen != null
+                    && _lastGpuDiagnosticSentinel.HandleCreated == handleCreated
+                    && _lastGpuDiagnosticSentinel.Location == location
+                    && _lastGpuDiagnosticSentinel.Size == size
+                    && _lastGpuDiagnosticSentinel.State == state
+                    && _lastGpuDiagnosticSentinel.DisplayGeneration == displayGen
+                    && _lastGpuDiagnosticSentinel.Route == route
+                    && _lastGpuDiagnosticSentinel.Capture == capture
+                    && _lastGpuDiagnosticSentinel.Fallback == fallback)
+                {
+                    return;
+                }
+
                 string screen = "unknown";
                 try
                 {
-                    if (_form.IsHandleCreated)
+                    if (handleCreated)
                     {
                         screen = Screen.FromControl(_form).DeviceName;
                     }
@@ -307,13 +266,15 @@ namespace LiteMonitor
                 //   （内部含 Diagnostics() 的数组拷贝/排序），每 tick 无条件构建属于
                 //   纯浪费——状态字段没变时结果必然不变。
                 var sentinel = (
-                    Screen: screen,
-                    Route: _gpuRoute?.Route.ToString() ?? "none",
-                    Capture: _gpuRoute?.CaptureRequested == true,
-                    Fallback: _gpuFallbackCode ?? "none",
-                    Location: _form.Location,
-                    Size: _form.Size,
-                    State: _form.WindowState);
+                    Screen: (string?)screen,
+                    Route: route,
+                    Capture: capture,
+                    Fallback: fallback,
+                    Location: location,
+                    Size: size,
+                    State: state,
+                    DisplayGeneration: displayGen,
+                    HandleCreated: handleCreated);
                 if (sentinel.Equals(_lastGpuDiagnosticSentinel))
                 {
                     return;
@@ -368,10 +329,12 @@ namespace LiteMonitor
             // 应用层网关注册（组合根唯一注册点；全部消费方经网关取用，Instance 已降 internal）。
             HardwareGateway.Register(_hwClient, _mon, _hardwareRuntime.HostRequested);
 
-            // 组合根接线——插件色与配置兜底的全局查询收口到应用层 lambda
-            // （MetricItem 自身不再引用 InfoService/Settings；ThemeEditor 预览项自动继承同款行为）。
+            // 组合根接线——插件色、动态标签与配置兜底的全局查询收口到应用层 lambda
+            // （MetricItem / MetricLabelResolver 自身不再引用 InfoService/Settings；ThemeEditor 预览项自动继承同款行为）。
             MetricItem.DefaultPluginColorResolver ??= k => InfoService.Instance.GetValue(k);
+            MetricItem.DefaultPluginVisualResolver ??= k => LiteMonitor.Plugins.PluginVisualStateStore.Instance.GetState(k);
             MetricItem.DefaultConfigLookup ??= k => Settings.Load().MonitorItems.FirstOrDefault(x => x.Key == k);
+            MetricLabelResolver.DefaultRuntimeLabelResolver ??= k => InfoService.Instance.GetValue(k);
 
             _layout = new UILayout(ThemeManager.Current);
 
@@ -379,32 +342,14 @@ namespace LiteMonitor
             _timer.Tick += (_, __) => Tick();
             _timer.Start();
 
-            // ★ A16：实时玻璃接线控制器。
-            //   必须在 ApplyTheme **之前**建好 —— ApplyTheme 会创建外观运行时，
-            //   而外观运行时需要拿到实时玻璃的帧来源代理。
-            //   代理用的是闭包而不是直接引用本对象：构造期间 _appearance 还不存在。
-            _liveGlass = new LiveGlassController(form, () => _appearance?.Options);
-
-            // ★【GPU T03 / 合同 §7.2 / 主审裁决 D-G】协调器**注入**句柄代次的唯一真相源
-            //   （进程内唯一实例，由类型自身持有）—— owner B **不得**另行 new。
             _transition = new RenderingTransitionCoordinator(WindowHandleGeneration.Instance);
 
-            // ★【合同 §6.2】ledger 由 **UI 生命周期所有者**（本控制器）持有：
-            //   独立持有全部未完成的 affinity 清理责任，并按合同 §6.4 的退避表重试。
-            //   恢复动作把**原始** affinity 精确写回旧 HWND（合同 §4.5 :198）。
             _captureCleanup = new CapturePolicyCleanupLedger(
                 () => WindowHandleGeneration.Instance.Current,
                 MainFormWinHelper.IsWindowAlive,
                 RestoreCapturePolicyCore);
 
             ApplyTheme(_cfg.Skin);
-
-            // ★ 配置里的开关在启动时就生效（用户上次是开着的 ⇒ 这次直接开）。
-            //   默认值是 false，所以绝大多数用户不会走到这里。
-            if (_cfg.LiveGlassEnabled)
-            {
-                _liveGlass.SetEnabled(true);
-            }
         }
 
         public float GetCurrentDpiScale()
@@ -417,65 +362,34 @@ namespace LiteMonitor
 
         public void ApplyTheme(string name, bool retainData = false)
         {
-            // 1. 先保留旧主题的引用 (为了稍后释放)
+            if (!_applyingTransientScenario)
+            {
+                _fullscreenEco.CancelPendingRestoreOnUserEdit();
+            }
+
             var oldTheme = ThemeManager.Current;
 
-            // 2. 清理全局画刷缓存 (这不会影响 ThemeManager 的字体了，因为解耦了)
-            UIRenderer.ClearCache();
-            UIUtils.ClearBrushCache();
+            UIUtils.ClearFontCache();
 
-            // 3. 加载新主题 (Current 指向新对象，包含全新的字体)
-            // 如果主题名相同且要求保留数据，可以考虑跳过 Load，但为了应用 Scale 还是重新 Load 比较稳妥
-            // 或者优化：ThemeManager.Load 内部判断是否已加载
             ThemeManager.Load(name);
             var t = ThemeManager.Current;
 
-            // ... 后续缩放逻辑保持不变 ...
-            float dpiScale = GetCurrentDpiScale();   
-            float userScale = (float)_cfg.UIScale;    
+            float dpiScale = GetCurrentDpiScale();
+            float userScale = (float)_cfg.UIScale;
             float finalScale = dpiScale * userScale;
 
-            // ---- 外观运行时（A13）----
-            t.Scale(dpiScale, userScale); // Scale 内部现在会自动清理旧缩放字体
+            t.Scale(dpiScale, userScale);
 
-            // ... 边距修复逻辑 ...
             if (!_cfg.HorizontalMode)
             {
                 t.Layout.Width = (int)(_cfg.PanelWidth * finalScale);
-                _form.ClientSize = new Size(t.Layout.Width, _form.ClientSize.Height);
             }
 
-            // ★ DPI 与用户缩放必须与上面 t.Scale(dpiScale, userScale) 用的**同一对值**：
-            //   主题里的旧字段已经被 LayoutScale(=dpi*user) 缩放过一次，
-            //   而新的外观字段故意没被缩放，要由 options 用同一个系数换算成物理像素。
-            //   传错就会出现"装饰尺寸与布局尺寸比例不一致"。
-            _appearanceDpiScale = dpiScale;
-            _appearanceUserScale = userScale;
-
-            // ★ A16：帧来源用**实时玻璃代理**。代理是终身唯一的中转对象，
-            //   开关只切换它背后的服务 —— 外观运行时不必重建，装饰/纹理缓存得以保留。
-            _appearance ??= new AppearanceRuntime(frameSource: _liveGlass?.FrameSource);
-            // 换肤 → 主题代次自增，各层缓存按代次失效
-            _appearance.OnThemeChanged(t, dpiScale, userScale, _form.ClientRectangle);
-
-            // ★ A16：主题代次变了 ⇒ 捕获请求里的主题代次要跟着更新，
-            //   否则后台会一直用旧代次的请求抓屏（帧会被当作代次不匹配丢弃）。
-            _liveGlass?.OnAppearanceChanged();
-
-            // Web 端颜色快照：启动时与每次换肤各发布一次
-            // （网页端刻意不推送、不轮询 —— 浏览器刷新后取到新配色）
-            // 换肤时先按主题本体发布；若随后落入"本机不可用"占位，
-            // EnterGpuUnavailablePresentation 会用中性配色覆盖（顺序在 ApplyGpuRenderingRoute）。
             WebThemeColorPublisher.PublishFromTheme(t);
-
             TaskbarRenderer.ReloadStyle(_cfg);
 
             _layout = new UILayout(t);
             _hxLayout = null;
-
-            // ★【F12】主题代次推进 ⇒ 字体度量缓存整体失效。
-            //   换肤 / 重缩放后旧字体的行高必须重新测量，
-            //   否则会把"上一代主题"的度量套到新主题上（换肤后行高跳变 / 文字裁切）。
             _fontMetrics.AdvanceThemeGeneration();
 
             if (!retainData)
@@ -485,16 +399,17 @@ namespace LiteMonitor
             }
             else
             {
-                // [Safety Check] Even if retaining data, ensure we have content.
-                // This handles cases where we switch modes but data wasn't built for that mode yet.
                 if (_groups.Count == 0) BuildMetrics();
                 if (_hxColsHorizontal.Count == 0) BuildHorizontalColumns();
             }
-            
+
+            // 预计算目标模式尺寸与横屏布局对象：
+            // 1. 保证 IsLayoutHorizontal 立即准确，供 AppActions 切换居中判断；
+            // 2. 保证 GPU 交换链按目标尺寸创建，避免冷启动或横竖切换后二次 Resize；
+            // 3. 保证进入 GpuUnavailable 占位态时窗体有合理宽高而不塌陷。
+            EnsureTargetClientSize(t);
             _layoutDirty = true;
 
-            // 4. 安全释放旧主题的字体
-            //   （此时 Current 已经是新主题 ⇒ 释放旧的是安全的。）
             if (oldTheme != null && oldTheme != t)
             {
                 oldTheme.DisposeFonts();
@@ -505,62 +420,89 @@ namespace LiteMonitor
                 : ThemeManager.ParseColor(ThemeManager.Current.Color.Background);
 
             _timer.Interval = ComputeUiRefreshIntervalMs(_cfg.RefreshMs);
-            _form.Invalidate();
-            _form.Update();
 
-            // 换肤后客户区尺寸可能已变（竖屏会改 ClientSize）→ 同步一次外观上下文，
-            // 保证订阅方拿到的快照里 ClientBounds 是最新的（装饰层与窗口轮廓都按它定位）。
-            SyncAppearanceContext();
             ApplyGpuRenderingRoute(t);
             AppearanceChanged?.Invoke();
+            if (!IsGpuPresentationActive)
+            {
+                _form.Invalidate();
+            }
+        }
+
+        private LiteMonitor.Rendering.Gpu.Geometry.PanelFrameMetrics ComputeFrameMetrics(Theme t, Size panelSize)
+        {
+            MaterialRuntimeSettings? runtime = _gpuPresentation?.RuntimeSettings
+                ?? (t.Rendering is not null && t.Rendering.IsGpuRequested
+                    ? MaterialRuntimeSettings.Create(
+                        t.Rendering,
+                        t.Rendering.EffectiveLegacyMaterial() == ThemeRenderingConfig.LiquidGlassMaterial
+                            ? MaterialKind.LiquidGlass
+                            : MaterialKind.CyberPunk,
+                        t)
+                    : null);
+            int marginPx = LiteMonitor.Rendering.Gpu.Geometry.PanelFrameMetrics.ResolveMarginPx(
+                runtime,
+                _form.DeviceDpi,
+                useDirectComposition: MainForm.HasNoRedirectionBitmapStyle && !IsGpuPlaceholderActive);
+            return LiteMonitor.Rendering.Gpu.Geometry.PanelFrameMetrics.Create(panelSize, marginPx);
+        }
+
+        private int ResolveHorizontalMaxPanelWidth(Theme t)
+        {
+            try
+            {
+                if (!_form.IsHandleCreated) return 0;
+                Rectangle work = Screen.FromControl(_form).WorkingArea;
+                if (work.Width <= 320) return 0;
+                int marginPx = ComputeFrameMetrics(t, new Size(320, 64)).MarginPx;
+                return Math.Max(320, work.Width - marginPx * 2 - 16);
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+
+        private void EnsureTargetClientSize(Theme t)
+        {
+            Size panelSize;
+            if (_cfg.HorizontalMode)
+            {
+                _hxLayout ??= CreateHorizontalLayout(t);
+                int maxW = ResolveHorizontalMaxPanelWidth(t);
+                int h = Math.Max(_hxLayout.Build(_hxColsHorizontal, taskbarHeight: 32, maxPanelWidth: maxW), _hxLayout.MinPanelHeight);
+                panelSize = new Size(Math.Max(_hxLayout.PanelWidth, 180), h);
+            }
+            else
+            {
+                _hxLayout = null;
+                int h = Math.Max(_layout.Build(_groups, CurrentLayoutOptions()), MinEmptyPanelHeight(t));
+                int w = Math.Max(t.Layout.Width, 160);
+                panelSize = new Size(w, h);
+            }
+
+            var metrics = ComputeFrameMetrics(t, panelSize);
+            MainForm.UpdateFrameMetrics(metrics, preserveVisibleLocation: _form.IsHandleCreated);
         }
 
         public void RebuildLayout()
         {
             BuildMetrics();
-            BuildHorizontalColumns(); 
+            BuildHorizontalColumns();
             _layoutDirty = true;
-            UpdateGpuScene();
-            _form.Invalidate();
-            _form.Update();
+            if (IsGpuPresentationActive)
+            {
+                UpdateGpuScene();
+            }
+            else
+            {
+                EnsureTargetClientSize(ThemeManager.Current);
+                _form.Invalidate();
+                _form.Update();
+            }
         }
 
         public void SetDragging(bool dragging) => _dragging = dragging;
-
-        // ================================================================
-        // 实时玻璃（M2 / A16）—— 供主窗体事件与设置页调用
-        // ================================================================
-
-        /// <summary>实时玻璃是否已开启（配置值）。</summary>
-        public bool LiveGlassEnabled => _cfg.LiveGlassEnabled;
-
-        /// <summary>窗口可见性变化（隐藏 / 最小化 ⇒ 暂停捕获）。</summary>
-        public void NotifyLiveGlassVisibility(bool visible) =>
-            _liveGlass?.OnVisibilityChanged(visible);
-
-        /// <summary>窗口句柄重建（句柄代次 +1）。</summary>
-        public void NotifyLiveGlassHandleChanged() => _liveGlass?.OnHandleChanged();
-
-        /// <summary>窗口尺寸变化（尺寸代次 +1）。</summary>
-        public void NotifyLiveGlassSizeChanged() => _liveGlass?.OnSizeChanged();
-
-        /// <summary>窗口位置变化（客户区几何代次 +1）。</summary>
-        public void NotifyLiveGlassLocationChanged() => _liveGlass?.OnLocationChanged();
-
-        /// <summary>
-        /// 停止实时玻璃（**整停**：服务 + 配置态开关）—— 窗口**真退出**时调用。
-        /// <para>★【LM-072 / R08】句柄销毁**不走**这里（那是临时停机，
-        ///   见 <see cref="StopLiveGlassForHandleRecreate"/>）——
-        ///   只有真关闭才允许把配置态开关清成 false。</para>
-        /// </summary>
-        public void StopLiveGlass() => _liveGlass?.SetEnabled(false);
-
-        /// <summary>
-        /// 【LM-072 / R08】句柄重建 ⇒ 实时玻璃**临时停机**。
-        /// <para>★ 临时停机 ≠ 用户关闭：只停捕获服务，**保留**配置态的开关
-        ///   （配置仍为"开"，重建完成后按配置恢复，见 <see cref="LiveGlassController.RestoreIfEnabled"/>）。</para>
-        /// </summary>
-        public void StopLiveGlassForHandleRecreate() => _liveGlass?.StopForHandleRecreate();
 
         /// <summary>
         /// 【GPU T03 / 合同 §8.2 / §4 步 5】窗口句柄创建事件。
@@ -634,7 +576,21 @@ namespace LiteMonitor
         /// <summary>
         /// 【GPU T03 / 合同 §4 全局约束 / U10】窗体进入关闭过程 ⇒ 关闭拥有最高优先级。
         /// </summary>
-        internal void NotifyFormClosing() => _transition.NotifyFormClosing();
+        private readonly LiteMonitor.UI.Helpers.FullscreenEcoCoordinator _fullscreenEco = new();
+        private bool _suspendedByFullscreenOcclusion;
+        private bool _applyingTransientScenario;
+
+        private static bool IsOnBatteryPower()
+        {
+            try { return SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline; }
+            catch { return false; }
+        }
+
+        internal void NotifyFormClosing()
+        {
+            _fullscreenEco.RestoreTransientScenario(_cfg);
+            _transition.NotifyFormClosing();
+        }
 
         /// <summary>
         /// 确保 GPU 宿主存在并已启动（窗口可见后补建）。
@@ -696,8 +652,141 @@ namespace LiteMonitor
             UpdateGpuScene();
         }
 
+        public bool IsDirectCompositionActive => _gpuPresentation?.IsDirectComposition == true;
+
+        public void SetGpuWindowOpacity(float opacity) => _gpuPresentation?.SetWindowOpacity(opacity);
+
+        public void NotifyGpuPanelRectChanged(Rectangle panelRectInClient) => _gpuPresentation?.SetPanelRect(panelRectInClient);
+
+        public void NotifyGpuWindowMoved() => _gpuPresentation?.NotifyWindowMoved();
+
+        private string? _hoveredMetricKey;
+        private string? _expandedMetricKey;
+        private string? _previousExpandedBeforeClick;
+        private long _lastClickToggleTickMs;
+
+        private UILayoutOptions CurrentLayoutOptions() =>
+            new(_cfg.PanelLayoutMode, _cfg.MetricCardStyle, _expandedMetricKey);
+
+        private GroupHeaderPlacement? EffectiveHeaderPlacementOverride() =>
+            !_cfg.HorizontalMode && string.Equals(_cfg.PanelLayoutMode, "BentoGrid", StringComparison.OrdinalIgnoreCase)
+                ? GroupHeaderPlacement.Inside
+                : null;
+
+        private string? HitTestMetricKey(float clientX, float clientY, out bool hitExpandedChart)
+        {
+            hitExpandedChart = false;
+            if (_cfg.HorizontalMode || _groups.Count == 0) return null;
+
+            Point panelOrigin = MainForm.FrameMetrics.VisiblePanelInClient.Location;
+            int px = (int)MathF.Round(clientX) - panelOrigin.X;
+            int py = (int)MathF.Round(clientY) - panelOrigin.Y;
+            var pt = new Point(px, py);
+
+            foreach (GroupLayoutInfo group in _groups)
+            {
+                if (group.Items is null) continue;
+                foreach (MetricItem item in group.Items)
+                {
+                    if (!item.ExpandedTrendRect.IsEmpty && item.ExpandedTrendRect.Contains(pt))
+                    {
+                        hitExpandedChart = true;
+                        return item.Key;
+                    }
+                    if (!item.Bounds.IsEmpty && item.Bounds.Contains(pt))
+                    {
+                        return item.Key;
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        public void NotifyGpuPointer(float xPx, float yPx, bool hovered)
+        {
+            _gpuPresentation?.UpdatePointer(xPx, yPx, hovered);
+
+            string? nextHover = hovered && !_dragging && !_cfg.HorizontalMode
+                ? HitTestMetricKey(xPx, yPx, out _)
+                : null;
+            if (!string.Equals(nextHover, _hoveredMetricKey, StringComparison.OrdinalIgnoreCase))
+            {
+                _hoveredMetricKey = nextHover;
+                if (_gpuPresentation is { IsActive: true } && !_disposed)
+                {
+                    UpdateGpuScene();
+                }
+            }
+        }
+
+        public bool HandlePanelClick(int clientX, int clientY)
+        {
+            if (_cfg.HorizontalMode || _disposed) return false;
+            string? hitKey = HitTestMetricKey(clientX, clientY, out bool hitExpandedChart);
+            if (string.IsNullOrEmpty(hitKey)) return false;
+
+            _previousExpandedBeforeClick = _expandedMetricKey;
+            _lastClickToggleTickMs = Environment.TickCount64;
+            if (hitExpandedChart || string.Equals(_expandedMetricKey, hitKey, StringComparison.OrdinalIgnoreCase))
+            {
+                _expandedMetricKey = null;
+            }
+            else
+            {
+                _expandedMetricKey = hitKey;
+            }
+
+            _layoutDirty = true;
+            if (_gpuPresentation is { IsActive: true })
+            {
+                UpdateGpuScene();
+            }
+            return true;
+        }
+
+        public void CancelClickExpansionOnDoubleClick()
+        {
+            if (_lastClickToggleTickMs == 0) return;
+            long elapsed = Environment.TickCount64 - _lastClickToggleTickMs;
+            _lastClickToggleTickMs = 0;
+            if (elapsed <= 600 && !string.Equals(_expandedMetricKey, _previousExpandedBeforeClick, StringComparison.OrdinalIgnoreCase))
+            {
+                _expandedMetricKey = _previousExpandedBeforeClick;
+                _layoutDirty = true;
+                if (_gpuPresentation is { IsActive: true } && !_disposed)
+                {
+                    UpdateGpuScene();
+                }
+            }
+        }
+
+        public void NotifyWallpaperChanged() => _gpuPresentation?.NotifyWallpaperChanged();
+
+        public void NotifyHdrMetadataChanged() => _gpuPresentation?.NotifyHdrMetadataChanged();
+
+        public void NotifyPowerStatusChanged()
+        {
+            if (_gpuPresentation is null) return;
+            _gpuPresentation.UpdatePowerContext(
+                _fullscreenEco.ResolveEffectivePowerMode(_cfg),
+                IsOnBatteryPower());
+        }
+
+        public void NotifyUserEditedConfiguration()
+        {
+            if (!_applyingTransientScenario)
+            {
+                _fullscreenEco.CancelPendingRestoreOnUserEdit();
+            }
+            NotifyPowerStatusChanged();
+        }
+
         public void NotifyGpuDisplayChanged()
         {
+            _gpuDisplayGeneration++;
+            _gpuPresentation?.NotifyWallpaperChanged();
+            _gpuPresentation?.NotifyHdrMetadataChanged();
             _gpuPresentation?.NotifyOutputChanged(force: true);
             NotifyGpuSizeChanged();
         }
@@ -716,20 +805,28 @@ namespace LiteMonitor
         private GpuPresentationHostController CreateGpuPresentationHost(
             MaterialKind material,
             bool captureRequested,
-            // ★ 运行期事实：Theme.Rendering 本身就是可空的（src/Core/ThemeManager.cs:363，
-            //   缺失时表示"这套主题没有渲染配置"），而下游 GpuPresentationHostController 的
-            //   renderingConfig 形参本来就是 ThemeRenderingConfig? ⇒ 这里如实声明为可空，
-            //   纯注解改动，零运行期变化。
             ThemeRenderingConfig? rendering,
             Theme theme)
         {
+            LiteMonitor.Rendering.Gpu.Surface.SurfaceTargetKind targetKind =
+                MainForm.HasNoRedirectionBitmapStyle
+                    ? LiteMonitor.Rendering.Gpu.Surface.SurfaceTargetKind.DirectComposition
+                    : LiteMonitor.Rendering.Gpu.Surface.SurfaceTargetKind.HwndSwapChain;
+
             GpuPresentationHostController host = new(
                 _form,
                 material,
                 captureRequested,
                 _cfg.HorizontalMode,
                 rendering,
-                (float)_cfg.UIScale, theme: theme);
+                (float)_cfg.UIScale,
+                theme: theme,
+                powerMode: _fullscreenEco.ResolveEffectivePowerMode(_cfg),
+                onBattery: IsOnBatteryPower(),
+                surfaceKind: targetKind);
+
+            host.SetWindowOpacity((float)MainForm.WindowOpacity);
+            host.SetPanelRect(MainForm.FrameMetrics.VisiblePanelInClient);
 
             // ★ 清理责任移交出口（合同 §6.2）—— 订阅早于任何 Dispose。
             host.CapturePolicyCleanupRequired += OnGpuCapturePolicyCleanupRequired;
@@ -953,7 +1050,6 @@ namespace LiteMonitor
         /// </summary>
         private void RunGpuFailureFallbackTransition(GpuFailureReport report)
         {
-            // ★ 合同 §4 步 1（故障版本）：进入保护 + 推进切换号 + **保留失败原因**。
             if (!_transition.TryBeginFailureFallback(
                     report.FailureCode,
                     RenderingTransitionTrigger.RuntimeFailure))
@@ -961,17 +1057,15 @@ namespace LiteMonitor
                 return;
             }
 
-            // ★ 故障回退的路由判定：**期望路由不变**（用户的 GPU 选择不被悄悄改写，合同 U11），
-            //   有效路由在步 9 落到 legacy；FallbackCode 承载**失败原因**本身。
             RenderingRouteDecision decision = new(
-                RenderingRoute.Legacy,
-                RenderBackendKind.LegacyGdiPlus,
-                MaterialKind.Legacy,
+                RenderingRoute.GpuUnavailable,
+                RenderBackendKind.None,
+                MaterialKind.None,
                 CaptureRequested: false,
                 FallbackCode: report.FailureCode,
                 Errors: []);
 
-            RunGpuToLegacyTransition(decision, ThemeManager.Current);
+            RunGpuToUnavailableTransition(decision, ThemeManager.Current);
         }
 
         /// <summary>
@@ -1086,9 +1180,12 @@ namespace LiteMonitor
         /// </summary>
         private HorizontalLayout CreateHorizontalLayout(Theme theme)
         {
+            int panelWidth = MainForm.FrameMetrics.PanelSize.Width > 0
+                ? MainForm.FrameMetrics.PanelSize.Width
+                : Math.Max(theme.Layout.Width, 160);
             return new HorizontalLayout(
                 theme,
-                _form.Width,
+                panelWidth,
                 LayoutMode.Horizontal,
                 _cfg,
                 _form,
@@ -1103,83 +1200,13 @@ namespace LiteMonitor
                 return;
             }
 
-            // ★ GPU 主题本机不可用（含启动重试窗口）⇒ 固定中性占位：
-            //   不渲染指标、不用 GPU 主题的 color.* 走经典管线。
             if (IsGpuPlaceholderActive)
             {
                 DrawGpuUnavailablePlaceholder(g);
                 return;
             }
 
-            var t = ThemeManager.Current;
-            _layout ??= new UILayout(t);
-
-            // ★ A16：绘制**开始前**完成帧的租约交接 ——
-            //   优先接管新帧，成功后才释放被替换的旧租约；没有新帧时保留当前有效租约。
-            //   因此同一绘制周期内的重复调用不会释放正在使用的帧。
-            _liveGlass?.BeginPaint();
-
-            // === 横屏模式 ===
-            if (_cfg.HorizontalMode)
-            {
-                _hxLayout ??= CreateHorizontalLayout(t);
-
-                // [通用方案] 动态检测是否需要重新计算布局
-                // 移至 Tick() 中低频检查，避免 Render 高频调用
-                if (_layoutDirty)
-                {
-                    int h = _hxLayout.Build(_hxColsHorizontal);
-                    // ★ D10：列集合为空（全部可见项关闭）时，Build 过去返回 0，
-                    //   客户区高度被写成 0 ⇒ 面板整个从屏幕上消失。
-                    //   这里再兜一层最小高度：面板退化成空面板，由空态提示说明原因。
-                    h = Math.Max(h, _hxLayout.MinPanelHeight);
-                    // 同样建议横屏模式也使用 ClientSize
-                    // _form.Width = ...
-                    // _form.Height = h;
-                    _form.ClientSize = new Size(_hxLayout.PanelWidth, h);
-                    _layoutDirty = false;
-                }
-                // 外观上下文：客户区尺寸会变（横屏会改 ClientSize），每帧同步一次
-                UpdateAppearanceContext(t);
-                HorizontalRenderer.Render(g, t, _hxColsHorizontal, _hxLayout.PanelWidth, _appearance);
-                // ★ 降级提示在横屏下同样要出现（否则横屏用户看不到玻璃没生效）。
-                DrawLiveGlassNotice(g, t);
-                // ★ 配置未保存提示在横屏下同样要出现。
-                DrawConfigWriteBlockedNotice(g, t);
-                // ★ D10：没有可见项时说明原因（否则用户只看到一块空板）。
-                DrawEmptyStateNotice(g, t, _hxColsHorizontal.Count == 0);
-                return;
-            }
-
-            // === 竖屏模式 ===
-            if (_layoutDirty)
-            {
-                int h = _layout.Build(_groups);
-                // ★ D10 同理：竖屏在没有任何可见分组时只返回 Padding（≈10px），
-                //   面板会退化成一条几像素的细缝。同样兜一个最小高度。
-                h = Math.Max(h, MinEmptyPanelHeight(t));
-                // [修复2补充] 设置高度时也使用 ClientSize，确保高度精准
-                _form.ClientSize = new Size(_form.ClientSize.Width, h);
-                _layoutDirty = false;
-            }
-
-            // === [关键修改] 获取布局中的看板信息 ===
-            // var dashboard = _layout.Dashboard; // 已移除
-            // ==========================================
-
-            UpdateAppearanceContext(t);
-            UIRenderer.Render(g, _groups, t, _appearance);
-
-            // ★ A16 复核修正：降级必须**看得见**（合同 §7「降级不静默」）。
-            //   之前玻璃没生效时，背景层静默降级成一块浅色板 —— 屏幕上与正常状态
-            //   毫无区别，用户既不知道坏了，也无从判断该怎么处理。
-            DrawLiveGlassNotice(g, t);
-
-            // ★ D10：没有可见分组时说明原因（否则用户只看到一块空板）。
-            DrawEmptyStateNotice(g, t, _groups.Count == 0);
-
-            // ★ 配置未保存提示（托盘菜单里的改动在配置读不出来时也存不下去）。
-            DrawConfigWriteBlockedNotice(g, t);
+            g.Clear(_form.BackColor);
         }
 
         private static Font? _placeholderTitleFont;
@@ -1192,9 +1219,8 @@ namespace LiteMonitor
         }
 
         /// <summary>
-        /// GPU 主题"本机不可用"的固定中性占位面板：中性底色 + 居中标题 + 原因码 + 指引。
-        /// <para>★ 配色取自 <see cref="LegacyFallbackStyleResolver"/> 的中性默认值常量，
-        /// **不**取自 GPU 主题的 <c>color.*</c>（GPU 场景配色在普通 GDI 底色上不保证可读）。</para>
+        /// GPU 渲染不可用时的固定中性占位面板：中性底色 + 居中标题 + 原因码 + 指引。
+        /// 兼容低矮横屏窗口尺寸，自动收敛排版行距避免截断。
         /// </summary>
         private void DrawGpuUnavailablePlaceholder(Graphics g)
         {
@@ -1212,191 +1238,55 @@ namespace LiteMonitor
             using var mutedBrush = new SolidBrush(
                 ThemeManager.ParseColor(LegacyFallbackStyleResolver.DefaultMutedText));
 
-            float centerX = bounds.Width / 2f;
-            var center = new StringFormat
+            using var center = new StringFormat
             {
                 Alignment = StringAlignment.Center,
-                LineAlignment = StringAlignment.Center
+                LineAlignment = StringAlignment.Center,
+                Trimming = StringTrimming.EllipsisCharacter
             };
 
-            var titleRect = new RectangleF(8, bounds.Height * 0.36f, bounds.Width - 16, 30);
-            g.DrawString(
-                PlaceholderText("Menu.GpuThemePlaceholder.Title", "该主题需要 GPU 渲染"),
-                _placeholderTitleFont, titleBrush, titleRect, center);
-
+            string title = PlaceholderText("Menu.GpuThemePlaceholder.Title", "该主题需要 GPU 渲染");
             string reason = PlaceholderReasonCode;
-            var reasonRect = new RectangleF(8, titleRect.Bottom + 4, bounds.Width - 16, 18);
-            g.DrawString(
-                PlaceholderText("Menu.GpuThemePlaceholder.Unavailable", "本机不可用") + $" [{reason}]",
-                _placeholderTextFont, textBrush, reasonRect, center);
+            string reasonLine = PlaceholderText("Menu.GpuThemePlaceholder.Unavailable", "本机不可用") + $" [{reason}]";
 
-            // 指引只在"用户自己关掉了开关"这一种原因下成立；
-            // 安全模式与设备缺失给出的是另一条出路，不能误导。
-            string guidance = reason.StartsWith("gpu_effects_opt_in_required", StringComparison.Ordinal)
+            // 矮条横屏下紧凑单/双行展示，避免文字溢出负坐标或截断
+            if (bounds.Height < 96)
+            {
+                if (bounds.Height < 48)
+                {
+                    var compactRect = new RectangleF(8, 2, bounds.Width - 16, Math.Max(16, bounds.Height - 4));
+                    g.DrawString($"{title} · {reasonLine}", _placeholderTextFont, textBrush, compactRect, center);
+                }
+                else
+                {
+                    float half = bounds.Height / 2f;
+                    g.DrawString(title, _placeholderTitleFont, titleBrush, new RectangleF(8, 2, bounds.Width - 16, half - 2), center);
+                    g.DrawString(reasonLine, _placeholderTextFont, textBrush, new RectangleF(8, half, bounds.Width - 16, half - 2), center);
+                }
+                return;
+            }
+
+            float titleTop = Math.Max(8f, bounds.Height * 0.30f);
+            var titleRect = new RectangleF(8, titleTop, bounds.Width - 16, 26);
+            g.DrawString(title, _placeholderTitleFont, titleBrush, titleRect, center);
+
+            var reasonRect = new RectangleF(8, titleRect.Bottom + 4, bounds.Width - 16, 18);
+            g.DrawString(reasonLine, _placeholderTextFont, textBrush, reasonRect, center);
+
+            string guidance = reason.StartsWith("safe_mode", StringComparison.Ordinal)
                 ? PlaceholderText(
                     "Menu.GpuThemePlaceholder.Guidance",
-                    "可在 设置 → 主面板 开启 GPU 材质渲染，或选择经典主题")
+                    "当前处于安全模式，已禁用 GPU 渲染；退出安全模式可恢复主面板，任务栏监控仍可正常使用")
                 : PlaceholderText(
                     "Menu.GpuThemePlaceholder.GuidanceDevice",
-                    "本机不具备 GPU 渲染条件，可改选经典主题");
+                    "主面板需要支持 DirectX 11 的显卡，可在 设置 → 渲染路线 查看诊断或使用任务栏监控");
 
-            var guideRect = new RectangleF(12, reasonRect.Bottom + 6, bounds.Width - 24, 34);
+            var guideRect = new RectangleF(12, reasonRect.Bottom + 6, bounds.Width - 24, Math.Max(28f, bounds.Height - reasonRect.Bottom - 12));
             g.DrawString(guidance, _placeholderTextFont, mutedBrush, guideRect, center);
         }
 
-        /// <summary>
-        /// 在面板**左下角**画一行「配置未保存」提示。
-        /// <para>★ 条件：<c>SettingsHelper.GlobalBlockSave</c> 为真 —— 配置读不出来时，
-        ///   本次会话的任何自动落盘都被阻止（托盘菜单里的改动也存不下去）。
-        ///   不告诉用户的话，他改了半天退出后全没了。</para>
-        /// <para>★ 放在左下角，与右下角的「实时玻璃未生效」提示互不重叠。</para>
-        /// </summary>
-        private void DrawConfigWriteBlockedNotice(Graphics g, Theme t)
-        {
-            if (!SettingsHelper.GlobalBlockSave) return;
-
-            int w = _form.ClientRectangle.Width;
-            int h = _form.ClientRectangle.Height;
-            if (w <= 0 || h <= 18) return;
-
-            string text = LanguageManager.T("Menu.ConfigWriteBlockedShort");
-            if (string.IsNullOrEmpty(text)) return;
-
-            SolidBrush brush = EnsureNoticeBrush(t);
-            using var fmt = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center };
-
-            g.DrawString(
-                text,
-                LiveGlassNoticeFont,
-                brush,
-                new RectangleF(4, h - 16, w - 8, 14),
-                fmt);
-        }
-
-        /// <summary>
-        /// 在面板底部画一行"实时玻璃未生效"的原因说明。
-        /// <para>★ 只在三个条件同时成立时出现：开关已打开、当前主题请求 glass、服务确实在降级。
-        ///   其余情况一律不画 ⇒ 旧主题与正常状态的画面**零变化**。</para>
-        /// </summary>
-        private void DrawLiveGlassNotice(Graphics g, Theme t)
-        {
-            if (!_cfg.LiveGlassEnabled) return;
-
-            ThemeAppearanceOptions? options = _appearance?.Options;
-            if (options is null || !options.GlassRequested) return;
-
-            string reason = _liveGlass?.LastDegradeReason ?? string.Empty;
-            if (string.IsNullOrEmpty(reason)) return;
-
-            string text = "实时玻璃未生效：" + reason;
-            const int maxChars = 46;
-            if (text.Length > maxChars) text = text.Substring(0, maxChars) + "…";
-
-            int w = _form.ClientRectangle.Width;
-            int h = _form.ClientRectangle.Height;
-            if (w <= 0 || h <= 18) return;
-
-            // ★ 画刷按颜色缓存：换主题后颜色会变，必须重建，否则提示文字停留在旧主题的颜色上。
-            //   次级文字色可为空（新旧主题都可能没有），此时退回主文字色 —— 它一定有值。
-            SolidBrush brush = EnsureNoticeBrush(t);
-
-            using var fmt = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center };
-
-            g.DrawString(
-                text,
-                LiveGlassNoticeFont,
-                brush,
-                new RectangleF(0, h - 16, w - 4, 14),
-                fmt);
-        }
-
-        /// <summary>
-        /// 空态提示：面板里一个可见项都没有时，居中画一行说明。
-        /// <para>★ 只在**确实没有可见项/分组**时出现，正常状态画面零变化。</para>
-        /// <para>★ 不画的话用户只看到一块空板，无法区分"没勾选任何指标"与"程序坏了"。
-        ///   D10 的另一半修复：尺寸写入点只保证面板不消失，这一行负责说明原因。</para>
-        /// </summary>
-        private void DrawEmptyStateNotice(Graphics g, Theme t, bool isEmpty)
-        {
-            if (!isEmpty) return;
-
-            int w = _form.ClientRectangle.Width;
-            int h = _form.ClientRectangle.Height;
-            if (w <= 0 || h <= 12) return;
-
-            string text = LanguageManager.T("Menu.NoVisibleItems");
-            if (string.IsNullOrEmpty(text)) return;
-
-            SolidBrush brush = EnsureNoticeBrush(t);
-            using var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-
-            g.DrawString(text, t.FontItem, brush, new RectangleF(0, 0, w, h), fmt);
-        }
-
-        /// <summary>
-        /// 竖屏空态下的最小客户区高度（物理像素）。
-        /// <para>★ 竖屏布局在没有任何可见分组时只返回 Padding（≈10px），
-        ///   面板会退化成一条几像素的细缝；这里给一个"一行指标 + 上下留白"的最小高度。</para>
-        /// </summary>
         private static int MinEmptyPanelHeight(Theme t) =>
             Math.Max(t.Layout.RowHeight + t.Layout.Padding * 2, 48);
-
-        /// <summary>
-        /// 取（并按需重建）提示文字用的画刷。
-        /// <para>★ 换主题后颜色会变，必须重建，否则提示文字停留在旧主题的颜色上。
-        ///   次级文字色可为空（新旧主题都可能没有），此时退回主文字色 —— 它一定有值。</para>
-        /// </summary>
-        private SolidBrush EnsureNoticeBrush(Theme t)
-        {
-            Color noticeColor = ThemeManager.ParseColor(t.Color.TextSecondary ?? t.Color.TextPrimary);
-            if (_noticeBrush == null || _noticeBrushColor != noticeColor)
-            {
-                _noticeBrush?.Dispose();
-                _noticeBrush = new SolidBrush(noticeColor);
-                _noticeBrushColor = noticeColor;
-            }
-            return _noticeBrush;
-        }
-
-        /// <summary>降级提示用的字体（静态缓存：绝不能每帧 new Font —— 会漏 GDI 句柄）。</summary>
-        private static readonly Font LiveGlassNoticeFont = new Font("Microsoft YaHei UI", 7.5f);
-
-        /// <summary>降级提示用的画刷（缓存，避免每帧分配）。</summary>
-        private SolidBrush? _noticeBrush;
-
-        /// <summary>画刷当前对应的颜色（换主题时用来判断要不要重建画刷）。</summary>
-        private Color _noticeBrushColor;
-
-        /// <summary>
-        /// 同步外观运行时上下文。
-        /// <para>
-        /// 客户区尺寸可能每帧变化（横竖屏切换、面板宽度变化），因此每帧同步一次；
-        /// 但 DPI 与用户缩放沿用 <see cref="ApplyTheme"/> 里记录的**同一对值** ——
-        /// 必须与 <c>t.Scale(dpiScale, userScale)</c> 一致，否则装饰层的物理尺寸
-        /// 与布局尺寸比例会错。
-        /// </para>
-        /// </summary>
-        private void UpdateAppearanceContext(Theme t)
-        {
-            if (_appearance == null) return;
-            _appearance.Update(t, _appearanceDpiScale, _appearanceUserScale, _form.ClientRectangle);
-        }
-
-        /// <summary>
-        /// 用**当前客户区尺寸**同步一次外观上下文。
-        /// <para>
-        /// 客户区尺寸会在换肤（竖屏改 ClientSize）、横竖切换、窗口缩放时变化，
-        /// 而外观快照里带着 ClientBounds（装饰层与窗口轮廓都按它定位）。
-        /// 尺寸没变时复用上一次的快照，不产生新分配。
-        /// </para>
-        /// </summary>
-        /// <returns>当前外观快照；外观运行时尚未创建时返回 null。</returns>
-        public ThemeAppearanceOptions? SyncAppearanceContext()
-        {
-            if (_appearance == null) return null;
-            UpdateAppearanceContext(ThemeManager.Current);
-            return _appearance.Options;
-        }
 
         private bool _busy = false;
         private bool _disposed = false;
@@ -1463,6 +1353,8 @@ namespace LiteMonitor
                     StartGpuPresentation();
                 }
 
+                PumpFullscreenEcoAutomation();
+
                 // ★ 只请求"到期才采"的一次硬件采集（B2 起统一走 C1 契约入口，委托同一协调器，语义不变）：
                 //   未到期时这里立即返回，不会创建任何硬件任务，
                 //   但下面的取值 / 平滑 / 绘制仍然按界面频率执行。
@@ -1483,7 +1375,7 @@ namespace LiteMonitor
                     //   清理与批次去重是它们自己的职责）。
                     if (!ReferenceEquals(_snapshotIndex.Snapshot, snapshot))
                     {
-                        _snapshotIndex = new HardwareSnapshotValueIndex(snapshot);
+                        _snapshotIndex = HardwareSnapshotValueIndex.ForSnapshot(snapshot);
                     }
                     ApplySnapshotSession(snapshot);
                     _trendBuffer.Ingest(snapshot, DateTimeOffset.UtcNow);
@@ -1493,6 +1385,7 @@ namespace LiteMonitor
                 {
                     // 快照读取/趋势是旁路，不能让采集或绘制停摆；本 Tick 保留上一份索引。
                     snapshot = _snapshotIndex.Snapshot;
+                    _snapshotHealth = LiteMonitor.Contracts.HardwareState.Unresponsive;
                 }
 
                 // ★★★ [多显卡] 实际显卡数少于配置数时 (例如拔掉了第二张卡),
@@ -1527,23 +1420,36 @@ namespace LiteMonitor
                 //   这里统一转成托盘气泡提示（详情已写进 LiteMonitor++_HardwareError.log）。
                 NotifyHardwareErrorOnce();
 
-                // ① 更新竖屏 items
-                foreach (var g in _groups)
-                    foreach (var it in g.Items)
-                    {
-                        // [新增] Dashboard 实时更新
-                        if (it.Key.StartsWith("DASH."))
+                if (snapshotReadSucceeded)
+                {
+                    _snapshotHealth = snapshot.Samples.Count == 0
+                        ? HardwareGateway.ReadHealthState(_hwClient)
+                        : LiteMonitor.Contracts.HardwareState.Ready;
+                    HardwareHistoryLogger.RecordSnapshot(_cfg, _snapshotIndex);
+                    CheckRuleAlerts(snapshot, _snapshotIndex);
+                }
+
+                // ① 更新竖屏 items（横屏主面板且未开启"任务栏悬浮显示全部"时不显示竖屏分组，跳过无用平滑）
+                if (!_cfg.HorizontalMode || (_cfg.ShowTaskbar && _cfg.TaskbarHoverShowAll))
+                {
+                    foreach (var g in _groups)
+                        foreach (var it in g.Items)
                         {
-                             string dashKey = it.Key.Substring(5);
-                             string val = InfoService.Instance.GetValue(dashKey);
-                             it.TextValue = val;
+                            // [新增] Dashboard 实时更新
+                            if (it.Key.StartsWith("DASH."))
+                            {
+                                string dashKey = !string.IsNullOrEmpty(it.BoundConfig?.CachedDashSubKey)
+                                    ? it.BoundConfig.CachedDashSubKey
+                                    : it.Key.Substring(5);
+                                string val = InfoService.Instance.GetValue(dashKey);
+                                it.TextValue = val;
+                            }
+                            else
+                            {
+                                UpdateHardwareMetric(it, smooth: true);
+                            }
                         }
-                        else
-                        {
-                            it.Value = _snapshotIndex.TryGetValue(it.Key, out float value) ? value : null;
-                            it.TickSmooth(_cfg.AnimationSpeed);
-                        }
-                    }
+                }
 
                 // ② 更新横版 / 任务栏 (清理了冗余代码)
                 void UpdateCol(Column col)
@@ -1558,14 +1464,15 @@ namespace LiteMonitor
                         // [新增] Dashboard 实时更新 (横版/任务栏)
                         if (it.Key.StartsWith("DASH."))
                         {
-                             string dashKey = it.Key.Substring(5);
+                             string dashKey = !string.IsNullOrEmpty(it.BoundConfig?.CachedDashSubKey)
+                                 ? it.BoundConfig.CachedDashSubKey
+                                 : it.Key.Substring(5);
                              string val = InfoService.Instance.GetValue(dashKey);
                              it.TextValue = val;
                         }
                         else 
                         {
-                            it.Value = _snapshotIndex.TryGetValue(it.Key, out float value) ? value : null;
-                            it.TickSmooth(_cfg.AnimationSpeed);
+                            UpdateHardwareMetric(it, smooth: true);
                         }
                     }
                     UpdateItem(col.Top);
@@ -1574,12 +1481,6 @@ namespace LiteMonitor
                 
                 foreach (var col in _hxColsHorizontal) UpdateCol(col);
                 foreach (var col in _hxColsTaskbar) UpdateCol(col);
-
-                if (snapshotReadSucceeded)
-                {
-                    HardwareHistoryLogger.RecordSnapshot(_cfg, _snapshotIndex);
-                    CheckRuleAlerts(snapshot, _snapshotIndex);
-                }
 
                 // 驱动 DashboardService 更新
                 InfoService.Instance.Update();
@@ -1597,7 +1498,10 @@ namespace LiteMonitor
                 }
 
                 UpdateGpuScene();
-                _form.Invalidate();   
+                if (!(_gpuPresentation is { IsActive: true } && _gpuRoute?.GpuPresentationRequested == true))
+                {
+                    _form.Invalidate();
+                }
             }
             finally
             {
@@ -1661,7 +1565,9 @@ namespace LiteMonitor
                 // ★★★ [新增] Dashboard 数据源绑定 ★★★
                 if (cfgItem.Key.StartsWith("DASH."))
                 {
-                     string dashKey = cfgItem.Key.Substring(5); // DASH.HOST -> HOST
+                     string dashKey = !string.IsNullOrEmpty(cfgItem.CachedDashSubKey)
+                         ? cfgItem.CachedDashSubKey
+                         : cfgItem.Key.Substring(5); // DASH.HOST -> HOST
                      
                      // 直接从服务获取值，不再依赖 WidgetItem 对象
                      string val = InfoService.Instance.GetValue(dashKey);
@@ -1670,9 +1576,7 @@ namespace LiteMonitor
                 }
                 else
                 {
-                    float? val = _snapshotIndex.TryGetValue(item.Key, out float value) ? value : null;
-                    item.Value = val;
-                    if (val.HasValue) item.DisplayValue = val.Value;
+                    InitMetricValue(item);
                 }
 
                 currentGroupList.Add(item);
@@ -1694,13 +1598,16 @@ namespace LiteMonitor
                 LiteMonitor.Contracts.HardwareSnapshot snapshot = _hwClient.GetLatestSnapshot();
                 if (!ReferenceEquals(_snapshotIndex.Snapshot, snapshot))
                 {
-                    _snapshotIndex = new HardwareSnapshotValueIndex(snapshot);
+                    _snapshotIndex = HardwareSnapshotValueIndex.ForSnapshot(snapshot);
                 }
                 ApplySnapshotSession(snapshot);
+                _snapshotHealth = snapshot.Samples.Count == 0
+                    ? HardwareGateway.ReadHealthState(_hwClient)
+                    : LiteMonitor.Contracts.HardwareState.Ready;
             }
             catch
             {
-                // Keep the previous immutable snapshot; an unavailable source produces no fabricated values.
+                _snapshotHealth = LiteMonitor.Contracts.HardwareState.Unresponsive;
             }
         }
 
@@ -1763,6 +1670,11 @@ namespace LiteMonitor
                 {
                     RefreshPerCardGroupTitles();
                     MigrateLegacyGpuItemLabels();
+                    if (_cfg.HorizontalMode)
+                    {
+                        _layoutDirty = true;
+                        UpdateGpuScene();
+                    }
                 }
                 _form.Invalidate();
 
@@ -1894,21 +1806,11 @@ namespace LiteMonitor
 
         private void ApplyGpuRenderingRoute(Theme theme)
         {
-            // ★ 重入保护（合同 §4 步 1 / 步 6 的禁止动作"不得递归 ApplyTheme"）：
-            //   过渡流程进行中时不再启动一次新的路由切换。
             if (_inGpuTransition) return;
 
-            // ★★【GPU T03 / 合同 §4 步 1】计算新请求 + 进入保护 ★★
-            //   判别位（构造期首次创建 vs 受控重建）、幂等短路（U04）、Decide 失败处理
-            //   全部由协调器判定（合同 §4 步 1：Decide 抛异常 ⇒ gpu_transition_decide_failed，
-            //   **保持原状态**，不进入 Stopping）。
-            //
-            // ★【合同 §10 GPU-003 / 裁决 D4】WindowIsLayered 传入**真实读数**：
-            //   分层窗口上不得申请 WDA 排除 ⇒ 有效路由降级为 GpuFixedInput。
             if (!_transition.TryBeginTransition(
                     new(
                         theme.Rendering,
-                        GpuEffectsEnabled: _cfg.GpuThemeEffectsEnabled,
                         LiveBackgroundEnabled: _cfg.GpuLiveBackgroundEnabled,
                         WdaCapturePolicyAccepted: _cfg.GpuWdaCapturePolicyAccepted,
                         SafeMode: Program.SafeMode,
@@ -1917,27 +1819,18 @@ namespace LiteMonitor
                     out RenderingRouteDecision? decided) ||
                 decided is null)
             {
-                // 幂等短路（U04：同一请求重复到达 ⇒ 不再次重建，返回相同稳定状态）
-                // 或 Decide 失败（合同 §4 步 1）⇒ 保持原状态，不进入 Stopping。
                 return;
             }
 
             RenderingRouteDecision decision = decided;
+            _layoutDirty = true;
 
-            // ApplyTheme may synchronously paint the old GDI route before
-            // reaching this decision. Do not let that desktop-DC layout leak
-            // into the GPU route (or retain its window-DC layout on fallback).
-            if (decision.GpuPresentationRequested || _gpuRoute?.GpuPresentationRequested == true)
-                _hxLayout = null;
-
-            if (decision.Route == RenderingRoute.GpuUnavailable)
+            if (!decision.GpuPresentationRequested)
             {
-                // ★ GPU 主题在本机不可用（安全模式 / 特效开关关闭 / 配置非法）⇒ 占位呈现：
-                //   不派生经典外观，期望路由保留占位语义（用户选择不被改写）。
                 bool wasGpuPresenting = _gpuRoute?.GpuPresentationRequested == true || _gpuPresentation is not null;
                 if (wasGpuPresenting)
                 {
-                    RunGpuToLegacyTransition(decision, theme);
+                    RunGpuToUnavailableTransition(decision, theme);
                     return;
                 }
 
@@ -1945,30 +1838,7 @@ namespace LiteMonitor
                 _gpuRoute = decision;
                 _gpuFallbackCode = decision.FallbackCode;
                 EnterGpuUnavailablePresentation(decision.FallbackCode);
-                _transition.PublishLegacyFallback();
-                return;
-            }
-
-            if (!decision.GpuPresentationRequested)
-            {
-                // ★ 经典主题：GPU → legacy 的固定顺序（只在**确实从 GPU 退出**时走）。
-                bool wasGpu = _gpuRoute?.GpuPresentationRequested == true || _gpuPresentation is not null;
-                if (wasGpu)
-                {
-                    RunGpuToLegacyTransition(decision, theme);
-                    return;
-                }
-
-                StopGpuPresentation();
-                _gpuRoute = decision;
-                if (_gpuUnavailableReason is not null)
-                {
-                    _gpuUnavailableReason = null;
-                    WebThemeColorPublisher.PublishFromTheme(theme);
-                }
-
-                if (_gpuPresentation is null) _gpuFallbackCode = decision.FallbackCode;
-                _transition.PublishLegacyFallback();
+                _transition.PublishUnavailableFallback();
                 return;
             }
 
@@ -1978,6 +1848,20 @@ namespace LiteMonitor
             {
                 _gpuUnavailableReason = null;
                 WebThemeColorPublisher.PublishFromTheme(theme);
+            }
+
+            // 回到 GPU 路线时恢复 WS_EX_NOREDIRECTIONBITMAP，确保 DirectComposition 透明合成可用。
+            MainForm.WantsNoRedirectionBitmap = true;
+            if (_form.IsHandleCreated && !MainForm.HasNoRedirectionBitmapStyle && !MainForm.IsClosing)
+            {
+                StopGpuPresentation();
+                _gpuRoute = decision;
+                _gpuFallbackCode = decision.FallbackCode;
+                _transition.PublishStable(decision.Route);
+                if (MainForm.TryRecreateHandleForTransition("unavailable_to_gpu"))
+                {
+                    return;
+                }
             }
 
             _form.BackColor = ThemeManager.ParseColor(theme.Color.Background);
@@ -2157,91 +2041,50 @@ namespace LiteMonitor
         // ================================================================
 
         /// <summary>
-        /// 【合同 §4 步 2 – 9】GPU → legacy 的固定顺序。
-        /// <para><b>全局约束</b>（合同 §4）：所有窗口操作在 UI 线程执行；
-        /// 禁止在 <c>OnPaint</c> / <c>WndProc</c> 的销毁回调 / GPU 帧绘制栈内递归执行本流程；
-        /// 关闭窗体拥有最高优先级（关闭过程中不得重建 HWND、不得恢复 affinity、不得重新创建宿主）。</para>
+        /// GPU 呈现退出到不可用占位的受控过渡（停宿主 → 受控重建 HWND → 恢复几何/窗口状态 → 绘制占位 → 发布稳定）。
         /// </summary>
-        private void RunGpuToLegacyTransition(RenderingRouteDecision decision, Theme theme)
+        private void RunGpuToUnavailableTransition(RenderingRouteDecision decision, Theme theme)
         {
             MainForm mainForm = MainForm;
 
-            // ★ 重入保护：步 6 需要重放主题/布局，ApplyTheme 会再次调用 ApplyGpuRenderingRoute
-            //   ⇒ 合同 §4 步 1 / 步 6 的禁止动作"不得递归 ApplyTheme"。
             _inGpuTransition = true;
             try
             {
-                // ───────── 步 2：记录窗口状态 + 停呈现调度 ─────────
-                // ★ 禁止动作（计划 §4.3 :167）：不得触碰 HWND ex-style；
-                //   不得调用 SetWindowDisplayAffinity；不得销毁业务对象。
                 RenderingWindowSnapshot? snapshot = CaptureWindowState(mainForm);
                 if (!_transition.TryCaptureWindowState(snapshot))
                 {
-                    // 合同 §4 步 2 失败语义：Phase=Failed，**不重建**。
-                    // GPU 主题此时既没有呈现也没有派生着装 ⇒ 直接落占位。
-                    if (theme.Rendering?.IsGpuRequested == true)
-                    {
-                        EnterGpuUnavailablePresentation(
-                            _transition.State.FailureCode ?? decision.FallbackCode);
-                    }
-
+                    EnterGpuUnavailablePresentation(
+                        _transition.State.FailureCode ?? decision.FallbackCode);
                     return;
                 }
 
-                // ★ 运行期事实：TryCaptureWindowState 对 null 快照会记失败并返回 false
-                //   （见 RenderingTransitionCoordinator.TryCaptureWindowState），
-                //   所以走到这里时 snapshot 必非空；该方法没有 [NotNullWhen(true)] 标注，
-                //   这里显式收窄一次，后面把它传给非空形参时就不会再报警告。
-                //   守卫在运行期不可达，不改变任何行为。
                 if (snapshot is null) return;
 
-                // 停呈现调度（GPU 帧绘制栈内不得递归执行后续步骤 ⇒ 先停调度）。
                 _gpuPresentation?.Suspend();
 
-                // ───────── 步 3：停止捕获 + 释放资源 + 转交清理 ─────────
-                // ★ 禁止动作（计划 §4.3 :168）：不得以"宿主引用非空"代理"清理责任仍在"
-                //   —— 清理责任由 ledger 独立持有（合同 §6.2）。
                 StopGpuPresentation();
                 _transition.RecordCleanupState(
                     _captureCleanup.State,
                     _captureCleanup.CleanupErrorCode);
 
-                // ───────── 步 4：受控 HWND 重建 ─────────
-                if (!RequiresControlledRecreate())
+                // 进入 GDI 占位态必须关闭 WS_EX_NOREDIRECTIONBITMAP，避免无重定向位图上 GDI 绘制不可见。
+                mainForm.WantsNoRedirectionBitmap = false;
+                if (!RequiresControlledRecreate() && !mainForm.HasNoRedirectionBitmapStyle)
                 {
-                    // 重建触发依据不成立（计划 §4.1 :125-126）⇒ 无需重建，直接进入步 6。
-                    CompleteLegacyTransition(decision, theme, mainForm, snapshot);
+                    CompleteUnavailableTransition(decision, theme, mainForm, snapshot);
                     return;
                 }
 
                 _transition.EnterRecreatingHandle();
-                if (!mainForm.TryRecreateHandleForTransition("gpu_to_legacy"))
+                if (!mainForm.TryRecreateHandleForTransition("gpu_to_unavailable"))
                 {
-                    // 合同 §4 步 4 失败语义：Phase=Failed + 保留可控重试入口；
-                    // **禁止**显示"已成功恢复"（计划 §4.3 :179）。
                     _transition.FailHandleRecreate();
-                    // ★【LM-095】重建失败 ⇒ 状态行里"重建完成后自动恢复"的承诺**永远兑现不了**
-                    //   ⇒ 必须如实收尾（合同 §7「降级不静默」）：
-                    //   · 句柄仍在、且不在关闭流程中 ⇒ 临时停机的语义依然成立 ⇒ 按配置把实时玻璃拉回来；
-                    //   · 否则（句柄已失效 / 正在关闭）⇒ 保持停止，但状态行必须说清楚"重建失败，需手动重开"。
-                    _liveGlass?.HandleRecreateFailed(mainForm.IsHandleCreated && !mainForm.IsClosing);
-
-                    // GPU 主题：重建失败后句柄状态未知，同样必须落占位而不是经典管线。
-                    if (theme.Rendering?.IsGpuRequested == true)
-                    {
-                        EnterGpuUnavailablePresentation(
-                            RenderingTransitionCoordinator.HandleRecreateFailedCode);
-                    }
-
+                    EnterGpuUnavailablePresentation(
+                        RenderingTransitionCoordinator.HandleRecreateFailedCode);
                     return;
                 }
 
-                // ───────── 步 5：原生生命周期 + 代次推进 ─────────
-                //   已在 MainForm 的 HandleCreated 处理器内完成：
-                //   代次推进（Advance）+ 判别位消费（TryConsumeControlledRecreate）。
-
-                // ───────── 步 6 – 9 ─────────
-                CompleteLegacyTransition(decision, theme, mainForm, snapshot);
+                CompleteUnavailableTransition(decision, theme, mainForm, snapshot);
             }
             finally
             {
@@ -2249,80 +2092,40 @@ namespace LiteMonitor
             }
         }
 
-        /// <summary>
-        /// 【合同 §4 步 6 – 9】恢复布局 → 恢复窗口状态 → 一次有效重绘 → 发布完成状态。
-        /// </summary>
-        private void CompleteLegacyTransition(
+        private void CompleteUnavailableTransition(
             RenderingRouteDecision decision,
             Theme theme,
             MainForm mainForm,
             RenderingWindowSnapshot snapshot)
         {
-            // ───────── 步 6：恢复大小 / DPI + 重算布局 ─────────
-            // ★ 禁止动作（计划 §4.3 :174）：不得把旧显示器的已缩放像素布局直接当新布局使用
-            //   ⇒ 位置按**当前**屏幕的工作区重新夹紧。
             bool layoutOk = RestoreGeometryAfterRecreate(mainForm, snapshot);
             if (layoutOk)
             {
-                // 重建画笔缓存（画刷绑定在已销毁的 DC 上，必须丢弃）并标脏布局。
-                UIRenderer.ClearCache();
-                UIUtils.ClearBrushCache();
+                UIUtils.ClearFontCache();
                 _layoutDirty = true;
-                _hxLayout = null;
-
-                if (theme.Rendering?.IsGpuRequested == true)
-                {
-                    // ★ GPU 主题在本机不可用 ⇒ 固定中性占位（不派生经典外观、不用主题配色）。
-                    EnterGpuUnavailablePresentation(decision.FallbackCode);
-                }
-                else
-                {
-                    // 原生 legacy 主题 ⇒ 直接用主题自身配色，无任何回退覆盖。
-                    if (_gpuUnavailableReason is not null)
-                    {
-                        WebThemeColorPublisher.PublishFromTheme(theme);
-                    }
-
-                    _gpuUnavailableReason = null;
-                    _gpuStartupRetrying = false;
-                    _form.BackColor = ThemeManager.ParseColor(theme.Color.Background);
-                }
+                EnsureTargetClientSize(theme);
+                EnterGpuUnavailablePresentation(decision.FallbackCode);
             }
             _transition.RecordLayoutRestore(layoutOk);
             if (!layoutOk)
             {
-                // 合同 §4 步 6 失败语义：Phase=Failed，保留快照供重试。
-                // GPU 主题的终点是占位，恢复失败也不能退回经典管线绘制。
-                if (theme.Rendering?.IsGpuRequested == true)
-                {
-                    EnterGpuUnavailablePresentation(
-                        RenderingTransitionCoordinator.LayoutRestoreFailedCode);
-                }
-
+                EnterGpuUnavailablePresentation(
+                    RenderingTransitionCoordinator.LayoutRestoreFailedCode);
                 return;
             }
 
-            // ───────── 步 7：恢复透明度 / 穿透 / 置顶 / 可见性 ─────────
-            // ★ 禁止动作（计划 §4.3 :175）：不得 Show() 隐藏窗口；不得抢焦点；不得重复启动淡入。
-            //   期望状态 = Opacity&lt;1 || ClickThrough（合同 §4 步 7 / GPU-003）。
             mainForm.RefreshTopMost(forceReinsert: true);
-            if (snapshot.Opacity < 1.0 && Math.Abs(mainForm.Opacity - snapshot.Opacity) > 0.001)
+            if (Math.Abs(mainForm.WindowOpacity - snapshot.Opacity) > 0.001 || !mainForm.HasNoRedirectionBitmapStyle)
             {
-                // 分层 alpha 恢复（仅在**确实分层**时写；写 1.0 会清掉 WS_EX_LAYERED，
-                // 那会破坏"开启穿透 ⇒ 分层"的既有语义，如同 §1.3 明确否决的行为）。
-                mainForm.Opacity = snapshot.Opacity;
+                mainForm.SetWindowOpacity(snapshot.Opacity);
             }
             mainForm.SetClickThrough(_cfg.ClickThrough);
             if (!snapshot.Visible && mainForm.Visible)
             {
-                // 隐藏窗口保持隐藏（不得 Show、不得激活）。
                 mainForm.Hide();
             }
             _transition.RecordWindowStateRestore(true);
 
-            // ───────── 步 8：一次有效重绘 + 轮廓 ─────────
-            // ★ 禁止动作（计划 §4.3 :176）：不得依赖普通采样刷新周期
-            //   ⇒ 显式 Invalidate + Update，在同一次 UI 处理流程内完成 legacy 首帧。
             mainForm.ApplyWindowAppearance();
             mainForm.Invalidate();
             mainForm.Update();
@@ -2331,22 +2134,9 @@ namespace LiteMonitor
                 mainForm.Visible && mainForm.WindowState != FormWindowState.Minimized;
             _transition.RecordFirstFrame(windowVisible, windowVisible);
 
-            // ───────── 步 9：发布完成状态 ─────────
-            // ★ 禁止在未拿到 legacy 首帧证据时显示"已成功恢复"（计划 §4.3 :177-179）：
-            //   隐藏窗口 ⇒ PendingFirstFrame = true（协调器记录"已切换、等待显示"）。
             _gpuRoute = decision;
             if (_gpuPresentation is null) _gpuFallbackCode = decision.FallbackCode;
-            _transition.PublishStable(RenderingRoute.Legacy);
-
-            // ───────── 步 6 – 9 收尾：按配置恢复实时玻璃（LM-072 / R08）─────────
-            // ★ 受控重建期间句柄没了 ⇒ 捕获服务被**临时停机**（配置态的开关仍为开）。
-            //   目标 legacy 已就绪 ⇒ 此处按配置把服务拉回来；
-            //   **不得**在句柄重建过程中恢复（那时句柄尚未就绪，捕获请求是不完整的）。
-            // ★ GPU 宿主已在步 3 停止 ⇒ 此刻只有实时玻璃一个捕获所有者（合同 §13.2）。
-            if (_cfg.LiveGlassEnabled)
-            {
-                _liveGlass?.RestoreIfEnabled();
-            }
+            _transition.PublishStable(RenderingRoute.GpuUnavailable);
         }
 
         /// <summary>
@@ -2374,7 +2164,7 @@ namespace LiteMonitor
                     form.WindowState,
                     form.TopMost,
                     _cfg.ClickThrough,
-                    form.Opacity);
+                    form.WindowOpacity);
             }
             catch
             {
@@ -2537,7 +2327,10 @@ namespace LiteMonitor
                         MetricStatus.Warning));
                 }
 
-                if (_groups.Count == 0 && !_cfg.HorizontalMode)
+                bool isEmpty = _cfg.HorizontalMode
+                    ? _hxColsHorizontal.Count == 0
+                    : _groups.Count == 0;
+                if (isEmpty)
                 {
                     notices.Add(new SceneNotice(
                         "empty-state",
@@ -2546,22 +2339,28 @@ namespace LiteMonitor
                 }
 
                 SceneSnapshot scene;
+                Theme currentTheme = ThemeManager.Current;
                 if (_cfg.HorizontalMode)
                 {
-                    _hxLayout ??= CreateHorizontalLayout(ThemeManager.Current);
-                    int height = _hxLayout.Build(_hxColsHorizontal);
-                    Size target = new(
-                        _hxLayout.PanelWidth,
-                        Math.Max(height, _hxLayout.MinPanelHeight));
-                    if (_form.ClientSize != target)
+                    if (_layoutDirty || _hxLayout == null)
                     {
-                        _form.ClientSize = target;
+                        _hxLayout ??= CreateHorizontalLayout(currentTheme);
+                        int maxW = ResolveHorizontalMaxPanelWidth(currentTheme);
+                        int height = _hxLayout.Build(_hxColsHorizontal, taskbarHeight: 32, maxPanelWidth: maxW);
+                        Size panelSize = new(
+                            Math.Max(_hxLayout.PanelWidth, 180),
+                            Math.Max(height, _hxLayout.MinPanelHeight));
+                        MainForm.UpdateFrameMetrics(
+                            ComputeFrameMetrics(currentTheme, panelSize),
+                            preserveVisibleLocation: true);
+                        _layoutDirty = false;
                     }
 
+                    Size hxPanelSize = MainForm.FrameMetrics.PanelSize;
                     scene = UiSceneSnapshotAdapter.BuildHorizontal(
                         _hxColsHorizontal,
                         _gpuPresentation.Generations,
-                        _form.ClientRectangle,
+                        new Rectangle(0, 0, hxPanelSize.Width, hxPanelSize.Height),
                         _form.DeviceDpi,
                         notices);
                 }
@@ -2569,24 +2368,31 @@ namespace LiteMonitor
                 {
                     if (_layoutDirty)
                     {
-                        int height = _layout.Build(_groups);
-                        height = Math.Max(height, MinEmptyPanelHeight(ThemeManager.Current));
-                        Size target = new(_form.ClientSize.Width, height);
-                        if (_form.ClientSize != target)
-                        {
-                            _form.ClientSize = target;
-                        }
+                        int height = _layout.Build(_groups, CurrentLayoutOptions());
+                        height = Math.Max(height, MinEmptyPanelHeight(currentTheme));
+                        int panelW = Math.Max(currentTheme.Layout.Width, 160);
+                        MainForm.UpdateFrameMetrics(
+                            ComputeFrameMetrics(currentTheme, new Size(panelW, height)),
+                            preserveVisibleLocation: true);
                         _layoutDirty = false;
                     }
 
+                    Size vertPanelSize = MainForm.FrameMetrics.PanelSize;
                     scene = UiSceneSnapshotAdapter.Build(
                         _groups,
                         _gpuPresentation.Generations,
-                        _form.ClientRectangle,
+                        new Rectangle(0, 0, vertPanelSize.Width, vertPanelSize.Height),
                         _form.DeviceDpi,
                         isHorizontal: false,
                         notices,
-                        groupTitleOffset: ThemeManager.Current.Layout?.GroupTitleOffset ?? 6);
+                        groupTitleOffset: currentTheme.Layout?.GroupTitleOffset ?? 6,
+                        trendBuffer: _gpuPresentation.RuntimeSettings.SparklineEnabled ? _trendBuffer : null,
+                        secondaryTrendReader: LiteMonitor.Plugins.PluginVisualStateStore.Instance,
+                        headerPlacementOverride: EffectiveHeaderPlacementOverride(),
+                        metricCardStyle: _cfg.MetricCardStyle,
+                        hoveredMetricId: _hoveredMetricKey,
+                        expandedMetricId: _expandedMetricKey,
+                        interactionTrendReader: _trendBuffer);
                 }
 
                 // ClientSize changes above synchronously raise Resize. Its
@@ -2682,7 +2488,9 @@ namespace LiteMonitor
             // [新增] Dashboard 数据源绑定
             if (cfg.Key.StartsWith("DASH."))
             {
-                 string dashKey = cfg.Key.Substring(5);
+                 string dashKey = !string.IsNullOrEmpty(cfg.CachedDashSubKey)
+                     ? cfg.CachedDashSubKey
+                     : cfg.Key.Substring(5);
                  // 立即尝试获取一次，如果是 Loading 且 NetworkManager 有缓存，则直接更新
                  // 避免异步等待导致的 "?"
                  if (dashKey == "IP")
@@ -2711,141 +2519,138 @@ namespace LiteMonitor
         private void InitMetricValue(MetricItem? item)
         {
             if (item == null) return;
-            float? val = _snapshotIndex.TryGetValue(item.Key, out float value) ? value : null;
-            item.Value = val;
-            if (val.HasValue) item.DisplayValue = val.Value;
+            UpdateHardwareMetric(item, smooth: false);
+        }
+
+        private void UpdateHardwareMetric(MetricItem item, bool smooth)
+        {
+            _snapshotIndex.TryGetSample(item.Key, out LiteMonitor.Contracts.MetricSample? sample);
+            bool hasAlert = ReferenceEquals(_publishedAlerts?.Snapshot, _snapshotIndex.Snapshot) &&
+                _publishedAlerts!.HasAlert(sample);
+            var presentation = HardwareMetricPresentation.From(sample, hasAlert, _snapshotHealth);
+            item.HardwarePresentation = presentation;
+            item.Value = presentation.HasValue ? sample?.Value : null;
+            if (smooth)
+                item.TickSmooth(_cfg.AnimationSpeed);
+            else if (item.Value is float value)
+                item.DisplayValue = value;
         }
         
         private void CheckRuleAlerts(
             LiteMonitor.Contracts.HardwareSnapshot snapshot,
             HardwareSnapshotValueIndex snapshotValues)
         {
-            if (_cfg.AlertRules == null || _cfg.AlertRules.Count == 0) return;
-
-            IReadOnlyList<AlertTransition> transitions;
-            try
+            _publishedAlerts = LiteMonitor.UI.AlertNotificationCoordinator.EvaluateAndPublish(
+                _alertRuntime,
+                _cfg,
+                _hwClient,
+                _trendBuffer,
+                _form,
+                snapshot,
+                snapshotValues);
+        }
+        private void PumpFullscreenEcoAutomation()
+        {
+            if (!_form.IsHandleCreated) return;
+            if (!_fullscreenEco.Step(_form.Handle, _cfg.AutoEcoOnFullscreen, out var prevMode, out var nextMode))
             {
-                // R07：告警只消费已发布快照的真实批次/源采样身份；
-                // 重复 UI Tick 读取同一快照时 Evaluator 会按 BatchId 丢弃。
-                transitions = _alertRuntime.Evaluate(_cfg.AlertRules, snapshot, DateTimeOffset.Now);
-            }
-            catch
-            {
-                // 告警不能反过来影响 UI 刷新或采样。
                 return;
             }
 
-            if (transitions.Count == 0) return;
-
-            var alertLines = new List<string>();
-            foreach (AlertTransition transition in transitions)
+            if (nextMode == LiteMonitor.UI.Helpers.FullscreenEcoMode.OccludedPaused)
             {
-                AlertRule? rule = _cfg.AlertRules.FirstOrDefault(r => r.RuleId == transition.RuleId);
-                string ruleName = rule?.Name ?? transition.RuleId;
-
-                DiagnosticSeverity severity = transition.Kind switch
+                if (_gpuPresentation is { IsActive: true, IsSuspended: false })
                 {
-                    AlertEventKind.Triggered => DiagnosticSeverity.Warning,
-                    AlertEventKind.InputUnavailable => DiagnosticSeverity.Warning,
-                    AlertEventKind.Reminder => DiagnosticSeverity.Warning,
-                    AlertEventKind.Recovered => DiagnosticSeverity.Info,
-                    _ => DiagnosticSeverity.Info
-                };
-
-                try
-                {
-                    DiagnosticHub.Current.Record(
-                        "alerts",
-                        severity,
-                        $"alert_{transition.Kind.ToString().ToLowerInvariant()}",
-                        context: new Dictionary<string, string>
-                        {
-                            ["ruleId"] = transition.RuleId,
-                            ["deviceId"] = transition.DeviceId,
-                            ["state"] = transition.State.ToString(),
-                            ["notification"] = transition.Notification.ToString(),
-                            ["reason"] = transition.ReasonCode,
-                            ["incidentId"] = transition.IncidentId ?? ""
-                        },
-                        utcTime: transition.ObservedAt);
-                }
-                catch
-                {
-                    // 诊断出口失败不应阻塞告警/通知。
-                }
-
-                if (!transition.ShouldNotify || _cfg.AlertMuteAll) continue;
-
-                if (transition.Kind == AlertEventKind.Triggered)
-                {
-                    double? value = rule != null &&
-                                    snapshotValues.TryGetValue(rule.MetricKey, transition.DeviceId, out float sampleValue)
-                        ? sampleValue
-                        : null;
-                    string reading = value.HasValue ? $" {value.Value:F0}" : "";
-                    alertLines.Add($"{ruleName}:{reading}（阈值 {rule?.TriggerThreshold:F0}）");
-                }
-                else if (transition.Kind == AlertEventKind.Recovered)
-                {
-                    alertLines.Add($"{ruleName}: 已恢复");
+                    _gpuPresentation.Suspend();
+                    _suspendedByFullscreenOcclusion = true;
                 }
             }
+            else if (nextMode == LiteMonitor.UI.Helpers.FullscreenEcoMode.SecondaryMonitorEco)
+            {
+                if (_suspendedByFullscreenOcclusion && _gpuPresentation is { IsSuspended: true } && _form.Visible)
+                {
+                    _gpuPresentation.Resume();
+                    _suspendedByFullscreenOcclusion = false;
+                }
 
-            if (alertLines.Count == 0) return;
+                _gpuPresentation?.UpdatePowerContext(LiteMonitor.Rendering.Power.PowerMode.Eco, IsOnBatteryPower());
+                TryApplyTransientFullscreenScenario();
+            }
+            else if (nextMode == LiteMonitor.UI.Helpers.FullscreenEcoMode.Normal)
+            {
+                if (_suspendedByFullscreenOcclusion && _gpuPresentation is { IsSuspended: true } && _form.Visible)
+                {
+                    _gpuPresentation.Resume();
+                    _suspendedByFullscreenOcclusion = false;
+                }
+
+                if (_fullscreenEco.RestoreTransientScenario(_cfg))
+                {
+                    ApplyTransientScenarioRuntime();
+                }
+
+                _gpuPresentation?.UpdatePowerContext(
+                    _fullscreenEco.ResolveEffectivePowerMode(_cfg),
+                    IsOnBatteryPower());
+            }
+        }
+
+        private void TryApplyTransientFullscreenScenario()
+        {
+            string scenarioId = (_cfg.FullscreenAutoScenarioId ?? "").Trim();
+            if (scenarioId.Length == 0) return;
 
             try
             {
-                ((MainForm)_form).ShowNotification(
-                    LanguageManager.T("Menu.AlertTemp"),
-                    string.Join("\n", alertLines),
-                    ToolTipIcon.Warning);
-                _cfg.LastAlertTime = DateTime.Now;
+                var profile = new LiteMonitor.src.Core.Scenarios.ScenarioProfileStore()
+                    .LoadAll()
+                    .FirstOrDefault(p => string.Equals(p.Id, scenarioId, StringComparison.OrdinalIgnoreCase));
+                if (profile?.Settings is null) return;
+
+                _fullscreenEco.BeginTransientScenario(_cfg, profile.Settings);
+                ApplyTransientScenarioRuntime();
             }
             catch
             {
-                // 托盘未初始化时仍然保留诊断事件与状态机。
+                // 自动情景切换异常不阻断主循环。
             }
         }
+
+        private void ApplyTransientScenarioRuntime()
+        {
+            _applyingTransientScenario = true;
+            try
+            {
+                ApplyTheme(_cfg.Skin, retainData: true);
+                if (_form is MainForm mf)
+                {
+                    mf.ApplyWindowAppearance();
+                }
+            }
+            finally
+            {
+                _applyingTransientScenario = false;
+            }
+        }
+
         public void Dispose()
         {
             _disposed = true;
+            _fullscreenEco.RestoreTransientScenario(_cfg);
             _timer.Stop();
             _timer.Dispose();
             HardwareGateway.Unregister(_hwClient);
             _hardwareRuntime.Dispose();
 
-            // 释放外观运行时持有的纹理/画刷/噪点位图。
-            // 背景帧与预览源是借用引用，AppearanceRuntime 不会释放它们。
-            _appearance?.Dispose();
-            _appearance = null;
-
-            // ★ A16：停掉后台捕获服务并释放租约（必须在外观运行时之后 ——
-            //   代理还指向服务，顺序反了会漏掉最后一次亲和性恢复）。
-            _liveGlass?.Dispose();
-            _liveGlass = null;
-
             _gpuPresentation?.Dispose();
             _gpuPresentation = null;
 
-            // ★ 停掉延迟重试定时器（关闭过程中不得再重建宿主）。
             _gpuStartRetryTimer?.Stop();
             _gpuStartRetryTimer?.Dispose();
             _gpuStartRetryTimer = null;
 
-            // ★★【R02】丢弃排队的故障回退请求 ——
-            //   关闭拥有最高优先级（合同 §4 全局约束 / U10）：关闭过程中不得重建 HWND、
-            //   不得恢复 affinity、不得重新创建宿主。
             _gpuFailureFallback.Clear();
-
-            // ★【GPU T03 / 合同 §6.4 / INV-5】清理责任在窗体关闭时**终结**（幂等）。
-            //   ★ 关闭拥有最高优先级（合同 §4 全局约束）：关闭过程中不得恢复 affinity
-            //     ⇒ 此处**不发起**新的恢复尝试，只把未终结的清理责任终结为 form_closed。
-            //     （合同 §6.4 的"关闭时最多再尝试 1 次"是**上限**，0 次同样合规。）
             _captureCleanup.FinalizeOnFormClosed(DateTimeOffset.UtcNow, allowFinalAttempt: false);
-
-            // 降级提示的画刷
-            _noticeBrush?.Dispose();
-            _noticeBrush = null;
         }
     }
 }

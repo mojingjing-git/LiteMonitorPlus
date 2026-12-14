@@ -13,7 +13,6 @@ namespace LiteMonitor.Tests
     {
         private static RenderingRouteStatusSnapshot Snap(
             bool themeUsesGpuMaterial = true,
-            bool gpuEffects = true,
             bool presenting = true,
             bool liveActive = false,
             bool liveRequested = false,
@@ -25,7 +24,6 @@ namespace LiteMonitor.Tests
             bool themeUnavailable = false,
             bool retryPending = false) => new(
                 ThemeUsesGpuMaterial: themeUsesGpuMaterial,
-                GpuEffectsEnabled: gpuEffects,
                 PresentationActive: presenting,
                 LiveBackgroundActive: liveActive,
                 LiveBackgroundRequested: liveRequested,
@@ -38,38 +36,26 @@ namespace LiteMonitor.Tests
                 GpuRetryPending: retryPending);
 
         [Fact]
-        public void LegacyThemeWithoutGpuSwitchReportsLegacyOnly()
+        public void NonGpuThemeReportsUnavailableWithInvalidConfigCode()
         {
-            var lines = RenderingRouteStatusBuilder.Build(Snap(themeUsesGpuMaterial: false, gpuEffects: false));
+            var lines = RenderingRouteStatusBuilder.Build(Snap(themeUsesGpuMaterial: false));
 
             Assert.Single(lines);
-            Assert.Equal(RenderingRouteStatusKind.ThemeDeclaresLegacy, lines[0].Kind);
+            Assert.Equal(RenderingRouteStatusKind.GpuThemeUnavailable, lines[0].Kind);
+            Assert.Equal("rendering_configuration_invalid", lines[0].Detail);
         }
 
         [Fact]
-        public void LegacyThemeWithGpuSwitchOnExplainsSwitchIsIgnored()
+        public void GpuThemeUnavailableReportsFallbackCode()
         {
-            var lines = RenderingRouteStatusBuilder.Build(Snap(themeUsesGpuMaterial: false, gpuEffects: true));
-
-            Assert.Equal(2, lines.Count);
-            Assert.Equal(RenderingRouteStatusKind.ThemeDeclaresLegacy, lines[0].Kind);
-            Assert.Equal(RenderingRouteStatusKind.NotStarted, lines[1].Kind);
-            Assert.Equal("legacy_theme_ignores_gpu_switch", lines[1].Detail);
-        }
-
-        [Fact]
-        public void GpuThemeWithEffectsOffReportsUnavailableKind()
-        {
-            // 生产链路：Decide 产出 GpuUnavailable(reason) ⇒ FallbackCode 携带原因。
             var lines = RenderingRouteStatusBuilder.Build(Snap(
                 presenting: false,
-                gpuEffects: false,
-                fallbackCode: "gpu_effects_opt_in_required",
+                fallbackCode: "safe_mode",
                 themeUnavailable: true));
 
             Assert.Single(lines);
             Assert.Equal(RenderingRouteStatusKind.GpuThemeUnavailable, lines[0].Kind);
-            Assert.Equal("gpu_effects_opt_in_required", lines[0].Detail);
+            Assert.Equal("safe_mode", lines[0].Detail);
         }
 
         [Fact]

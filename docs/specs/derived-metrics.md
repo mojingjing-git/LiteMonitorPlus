@@ -211,11 +211,16 @@ CPU 电压的**首选**来源是 LHM 的稳定传感器标识（`ISensor.Identif
 
 ### 5.1 三色状态判定
 
-`MetricUtils.GetState` 给出三色状态，取值为 `MetricUtils.STATE_SAFE` = 0、`STATE_WARN` = 1、`STATE_CRIT` = 2。
+`MetricUtils.GetState` 计算基础阈值状态（`STATE_SAFE` = 0、`STATE_WARN` = 1、`STATE_CRIT` = 2），面板与 Web 的最终三色由 `HardwareMetricPresentation.GetColorState` 统一裁决：
 
-- **自适应量程类**（`Frequency` / `Power` / `RPM` / `FPS` / `Voltage` / `Current`）：按「当前值 ÷ 该指标的量程上限」得到的百分比判定 ⇒ 百分比 ≥ 90 为 `STATE_CRIT`，≥ 80 为 `STATE_WARN`，其余为 `STATE_SAFE`。
-- **绝对阈值类**（其余类型）：按 `MetricUtils.GetThresholds` 取到的 `Warn` / `Crit` 绝对值判定 ⇒ 值 ≥ `Crit` 为 `STATE_CRIT`，值 ≥ `Warn` 为 `STATE_WARN`。
-- 电池电量例外：`BAT.Percent` 反向判定（≤ `Crit` 为 `STATE_CRIT`，≤ `Warn` 为 `STATE_WARN`），且该固定阈值对电池电量为 60 / 20。
+- **基础阈值计算（`MetricUtils.GetState`）**：
+  - **自适应量程类**（`Frequency` / `Power` / `RPM` / `FPS` / `Voltage` / `Current`）：按「当前值 ÷ 该指标的量程上限」得到的百分比判定（≥ 90 为 `STATE_CRIT`，≥ 80 为 `STATE_WARN`，其余为 `STATE_SAFE`）。
+  - **绝对阈值类**（其余类型）：按 `MetricUtils.GetThresholds` 取到的 `Warn` / `Crit` 绝对值判定（≥ `Crit` 为 `STATE_CRIT`，≥ `Warn` 为 `STATE_WARN`）。
+  - **电池电量例外**：`BAT.Percent` 反向判定（≤ `Crit` 为 `STATE_CRIT`，≤ `Warn` 为 `STATE_WARN`），固定阈值为 60 / 20。
+- **最终显示三色裁决（`HardwareMetricPresentation.GetColorState`）**：
+  - 仅当存在活动告警（`HasAlert` 且 `State == Current`）时返回 `STATE_CRIT`。
+  - 非 `Current` 态（`Stale` / `Starting` / `NoReading` / `NoSensor` / `Failed`）或 `CPU.Load` / `GPU.Load` / `GPU.Core.Load` 恒为 `STATE_SAFE`。
+  - 其余无活动告警的 `Current` 指标钳制在 `Math.Min(thresholdState, STATE_WARN)`，不单独因静态或自适应阈值进入 `STATE_CRIT`。
 
 派生指标落在哪一侧：
 
@@ -281,7 +286,7 @@ CPU 电压的**首选**来源是 LHM 的稳定传感器标识（`ISensor.Identif
 - 派生指标随**采集代次**更新，不随界面 Tick 更新。硬件采集的最小周期为 1000 毫秒（`HardwareSamplingCoordinator.MinimumPeriodMs`），实际周期由 `HardwareMonitor.ComputeEffectivePeriodMs()` 计算 ⇒ 派生指标的数值刷新率上限是每秒一次。
 - 整机总功耗在每个采集代次内**只求和一次**；其分量 `CPU.Power` 与 `GPU.{index}.Power` 同样按代次取值。
 - 已提交内存每个采集代次采集一次（`GetPerformanceInfo`），随后原子发布。
-- CPU 电压的候选读数每个采集代次刷新一次，随后解析并原子发布。
+- CPU 电压按需解析发布：仅当存在 Web 需求、`CPU.Voltage` 在面板或任务栏可见、或存在已启用的 `CPU.Voltage` 告警规则时，才在采集代次内刷新候选、解析发布并驱动主板慢扫描需求；无需求时清空发布态（`CpuVoltageSourcePublisher.Clear()`）。
 - 主板 / SuperIO 来源的 CPU 电压只能随 3 秒慢扫描刷新（`CpuVoltageResolver.MotherboardSlowScanIntervalMs` = 3000 毫秒），其刷新率低于 CPU 节点上的电压。
 
 ### 6.2 代次值缓存

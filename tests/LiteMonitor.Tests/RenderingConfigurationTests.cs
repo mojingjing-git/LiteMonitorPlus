@@ -89,31 +89,17 @@ public sealed class RenderingConfigurationTests
     }
 
     [Fact]
-    public void MissingRenderingSectionNeverStartsGpu()
+    public void MissingRenderingSectionFailsClosedToGpuUnavailable()
     {
         RenderingRouteDecision decision = RenderingRoutePolicy.Decide(new(
             Configuration: null,
-            GpuEffectsEnabled: true,
-            LiveBackgroundEnabled: false,
-            WdaCapturePolicyAccepted: true,
-            SafeMode: false));
-
-        Assert.Equal(RenderingRoute.Legacy, decision.Route);
-        Assert.Equal("rendering_configuration_absent", decision.FallbackCode);
-    }
-
-    [Fact]
-    public void GpuRouteRequiresIndependentOptIn()
-    {
-        RenderingRouteDecision decision = RenderingRoutePolicy.Decide(new(
-            CreateGpuConfiguration(ThemeRenderingConfig.CyberPunkMaterial),
-            GpuEffectsEnabled: false,
             LiveBackgroundEnabled: false,
             WdaCapturePolicyAccepted: true,
             SafeMode: false));
 
         Assert.Equal(RenderingRoute.GpuUnavailable, decision.Route);
-        Assert.Equal("gpu_effects_opt_in_required", decision.FallbackCode);
+        Assert.Equal(RenderBackendKind.None, decision.EffectiveBackend);
+        Assert.Equal("rendering_configuration_absent", decision.FallbackCode);
         Assert.False(decision.GpuPresentationRequested);
     }
 
@@ -122,7 +108,6 @@ public sealed class RenderingConfigurationTests
     {
         RenderingRouteDecision decision = RenderingRoutePolicy.Decide(new(
             CreateGpuConfiguration(ThemeRenderingConfig.CyberPunkMaterial),
-            GpuEffectsEnabled: true,
             LiveBackgroundEnabled: false,
             WdaCapturePolicyAccepted: true,
             SafeMode: false));
@@ -141,13 +126,11 @@ public sealed class RenderingConfigurationTests
 
         RenderingRouteDecision withoutAcceptance = RenderingRoutePolicy.Decide(new(
             configuration,
-            GpuEffectsEnabled: true,
             LiveBackgroundEnabled: true,
             WdaCapturePolicyAccepted: false,
             SafeMode: false));
         RenderingRouteDecision accepted = RenderingRoutePolicy.Decide(new(
             configuration,
-            GpuEffectsEnabled: true,
             LiveBackgroundEnabled: true,
             WdaCapturePolicyAccepted: true,
             SafeMode: false));
@@ -164,7 +147,6 @@ public sealed class RenderingConfigurationTests
     {
         RenderingRouteDecision safeMode = RenderingRoutePolicy.Decide(new(
             CreateGpuConfiguration(ThemeRenderingConfig.LiquidGlassMaterial),
-            GpuEffectsEnabled: true,
             LiveBackgroundEnabled: false,
             WdaCapturePolicyAccepted: true,
             SafeMode: true));
@@ -180,7 +162,6 @@ public sealed class RenderingConfigurationTests
         };
         RenderingRouteDecision invalidConfiguration = RenderingRoutePolicy.Decide(new(
             invalid,
-            GpuEffectsEnabled: true,
             LiveBackgroundEnabled: false,
             WdaCapturePolicyAccepted: true,
             SafeMode: false));
@@ -199,7 +180,6 @@ public sealed class RenderingConfigurationTests
             CreateGpuConfiguration(
                 ThemeRenderingConfig.LiquidGlassMaterial,
                 liveBackground: true),
-            GpuEffectsEnabled: true,
             LiveBackgroundEnabled: false,
             WdaCapturePolicyAccepted: true,
             SafeMode: false));
@@ -218,7 +198,6 @@ public sealed class RenderingConfigurationTests
 
         RenderingRouteDecision decision = RenderingRoutePolicy.Decide(new(
             packaged,
-            GpuEffectsEnabled: true,
             LiveBackgroundEnabled: true,
             WdaCapturePolicyAccepted: true,
             SafeMode: false));
@@ -328,11 +307,13 @@ public sealed class RenderingConfigurationTests
     }
 
     [Theory]
-    [InlineData("LiquidGlass_GPU.json", ThemeRenderingConfig.LiquidGlassMaterial)]
-    [InlineData("CyberPunk_GPU.json", ThemeRenderingConfig.CyberPunkMaterial)]
+    [InlineData("LiquidGlass_GPU.json", ThemeRenderingConfig.LiquidGlassMaterial, ShaderFamily.LiquidGlass, BackdropSourceMode.Live)]
+    [InlineData("CyberPunk_GPU.json", ThemeRenderingConfig.CyberPunkMaterial, ShaderFamily.CyberHud, BackdropSourceMode.None)]
     public void PackagedGpuThemesHaveValidIndependentRenderingSections(
         string fileName,
-        string expectedMaterial)
+        string expectedMaterial,
+        ShaderFamily expectedFamily,
+        BackdropSourceMode expectedBackdrop)
     {
         string path = Path.Combine(
             AppContext.BaseDirectory,
@@ -346,9 +327,10 @@ public sealed class RenderingConfigurationTests
         Assert.Equal(5, theme.Version);
         Assert.NotNull(theme.Rendering);
         Assert.Equal(expectedMaterial, theme.Rendering!.Material);
+        Assert.Equal(expectedFamily, theme.Rendering.ResolveFamily());
+        Assert.Equal(expectedBackdrop, theme.Rendering.ResolveBackdropMode());
         Assert.Empty(theme.Rendering.Validate());
-        Assert.False(
-            theme.Rendering.Parameters["liveBackground"].GetBoolean());
+        Assert.Null(theme.Backdrop);
     }
 
     [Fact]
@@ -363,19 +345,22 @@ public sealed class RenderingConfigurationTests
             ThemeManager.CreateSerializerOptions())!;
         MaterialRuntimeSettings glass = MaterialRuntimeSettings.Create(
             liquid.Rendering,
-            MaterialKind.LiquidGlass);
-        // 打包常量基线（2026-10-28 视觉打磨批准）：折射 1.8 / 模糊 14 / 表面不透明度 0.085 /
-        // 阴影 0.42 —— 材质立体感增强；liveBackground 保持打包保守默认 false
-        //（实际桌面捕获只由用户「实时桌面背景」开关驱动，主题位不参与路由）。
+            MaterialKind.LiquidGlass,
+            liquid);
+        Assert.Equal(ShaderFamily.LiquidGlass, glass.Family);
+        Assert.Equal(BackdropSourceMode.Live, glass.BackdropMode);
+        Assert.Equal(GroupHeaderPlacement.Inside, glass.HeaderPlacement);
         Assert.Equal(26f, glass.CornerRadius);
-        Assert.Equal(1.8f, glass.Refraction);
-        Assert.Equal(14f, glass.BlurRadius);
-        Assert.Equal(1f, glass.Thickness);
-        Assert.Equal(0.085f, glass.SurfaceOpacity);
-        Assert.Equal(1f, glass.Highlight);
-        Assert.Equal(1f, glass.CounterHighlight);
-        Assert.Equal(0.42f, glass.Shadow);
-        Assert.Equal(0f, glass.ClearCenterRatio);
+        Assert.Equal(3.8f, glass.Refraction);
+        Assert.Equal(12f, glass.BlurRadius);
+        Assert.Equal(4.2f, glass.Thickness);
+        Assert.Equal(1.52f, glass.Ior);
+        Assert.Equal(0.92f, glass.Dispersion);
+        Assert.Equal(1.48f, glass.Vibrancy);
+        Assert.Equal(0.98f, glass.AdaptiveContrast);
+        Assert.Equal(0.07f, glass.SurfaceOpacity);
+        Assert.Equal(0.40f, glass.Shadow);
+        Assert.True(glass.SparklineEnabled);
 
         Theme cyber = JsonSerializer.Deserialize<Theme>(
             File.ReadAllText(Path.Combine(
@@ -386,19 +371,23 @@ public sealed class RenderingConfigurationTests
             ThemeManager.CreateSerializerOptions())!;
         MaterialRuntimeSettings cyberSettings = MaterialRuntimeSettings.Create(
             cyber.Rendering,
-            MaterialKind.CyberPunk);
-        Assert.Equal(14f, cyberSettings.PrimaryCut);
+            MaterialKind.CyberPunk,
+            cyber);
+        Assert.Equal(ShaderFamily.CyberHud, cyberSettings.Family);
+        Assert.Equal(BackdropSourceMode.None, cyberSettings.BackdropMode);
+        Assert.Equal(16f, cyberSettings.PrimaryCut);
         Assert.Equal(9f, cyberSettings.SecondaryCut);
-        Assert.Equal(1f, cyberSettings.OutlineWidth);
-        Assert.Equal(12f, cyberSettings.Glow);
-        Assert.Equal(0.12f, cyberSettings.AmbientRatio);
-        Assert.Equal(0.965f, cyberSettings.PanelOpacity);
+        Assert.Equal(1.5f, cyberSettings.OutlineWidth);
+        Assert.Equal(24f, cyberSettings.Glow);
+        Assert.Equal(0.6f, cyberSettings.BloomIntensity);
+        Assert.Equal(0.16f, cyberSettings.AmbientRatio);
+        Assert.Equal(0.96f, cyberSettings.PanelOpacity);
     }
 
     [Theory]
     [InlineData("LiquidGlass_GPU.json", MaterialKind.LiquidGlass, ForegroundBarStyle.Gradient)]
     [InlineData("CyberPunk_GPU.json", MaterialKind.CyberPunk, ForegroundBarStyle.Gradient)]
-    [InlineData("LiquidGlass_Toolbar_GPU.json", MaterialKind.LiquidGlass, ForegroundBarStyle.Gradient)]
+    [InlineData("VaporSynth_GPU.json", MaterialKind.CyberPunk, ForegroundBarStyle.Gradient)]
     [InlineData("CosmicAurora_Nebula_GPU.json", MaterialKind.LiquidGlass, ForegroundBarStyle.Gradient)]
     [InlineData("NixieTube_Brass_GPU.json", MaterialKind.CyberPunk, ForegroundBarStyle.Gradient)]
     [InlineData("RetroCRT_Phosphor_GPU.json", MaterialKind.CyberPunk, ForegroundBarStyle.Texture)]

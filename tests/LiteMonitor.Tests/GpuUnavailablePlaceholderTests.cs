@@ -155,12 +155,11 @@ public sealed class GpuUnavailablePlaceholderTests
                 control.Size = new Size(300, 400);
                 form.Show();
 
-                // 调用方形状与 PluginMarketPage 一致：不传编辑目标（默认 Classic）。
                 control.SetTheme(theme);
 
                 Assert.False(control.IsGpuPreviewActive);
                 Assert.NotNull(control.GpuPlaceholderReason);
-                Assert.Null(control.RenderedTheme); // 没有任何 GDI 绘制主题
+                Assert.Null(control.CommittedGpuThemeForTesting); // 未启动 GPU 会话，显示中性占位
 
                 form.Close();
             }
@@ -172,19 +171,15 @@ public sealed class GpuUnavailablePlaceholderTests
     }
 
     [Fact]
-    public void GPU主题属性集与编辑目标无关()
+    public void GPU主题属性集包含GPU渲染描述符()
     {
         Theme theme = GpuTheme();
 
+        Assert.Equal(ThemeEditTarget.GpuMain, ThemePropertyCatalog.DefaultTarget(theme));
         IReadOnlyList<ThemePropertyDescriptor> viaMain =
             ThemePropertyCatalog.GetProperties(theme, ThemeEditTarget.GpuMain);
-        IReadOnlyList<ThemePropertyDescriptor> viaClassic =
-            ThemePropertyCatalog.GetProperties(theme, ThemeEditTarget.Classic);
 
         Assert.NotEmpty(viaMain);
-        Assert.Equal(
-            viaMain.Select(p => p.JsonPath).OrderBy(x => x, StringComparer.Ordinal).ToList(),
-            viaClassic.Select(p => p.JsonPath).OrderBy(x => x, StringComparer.Ordinal).ToList());
-        Assert.Contains(viaClassic, p => p.JsonPath.StartsWith("rendering.", StringComparison.Ordinal));
+        Assert.Contains(viaMain, p => p.JsonPath.StartsWith("rendering.", StringComparison.Ordinal));
     }
 }

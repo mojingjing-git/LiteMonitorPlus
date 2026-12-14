@@ -868,5 +868,62 @@ namespace LiteMonitor.Tests
                 try { _cts.Dispose(); } catch { }
             }
         }
+
+        [Fact]
+        public void PluginKeyOwnership_仅对已归属且面板或任务栏可见项返回True()
+        {
+            var cfg = new LiteMonitor.Settings();
+            cfg.PluginInstances.Clear();
+            cfg.MonitorItems.Clear();
+
+            cfg.PluginInstances.Add(new PluginInstanceConfig
+            {
+                Id = "inst-a",
+                TemplateId = "tpl-a",
+                Enabled = true
+            });
+            cfg.PluginInstances.Add(new PluginInstanceConfig
+            {
+                Id = "inst-b",
+                TemplateId = "tpl-b",
+                Enabled = true
+            });
+
+            cfg.MonitorItems.Add(new LiteMonitor.MonitorItemConfig
+            {
+                Key = "DASH.inst-a.temp",
+                VisibleInPanel = false,
+                VisibleInTaskbar = false
+            });
+            cfg.MonitorItems.Add(new LiteMonitor.MonitorItemConfig
+            {
+                Key = "DASH.inst-b.load",
+                VisibleInPanel = true,
+                VisibleInTaskbar = false
+            });
+
+            Assert.False(PluginKeyOwnership.HasVisibleMonitorItem(cfg, "inst-a"));
+            Assert.True(PluginKeyOwnership.HasVisibleMonitorItem(cfg, "inst-b"));
+
+            cfg.MonitorItems[0].VisibleInTaskbar = true;
+            Assert.True(PluginKeyOwnership.HasVisibleMonitorItem(cfg, "inst-a"));
+        }
+
+        [Fact]
+        public async Task PluginAddressPreflight_零分配判断仍遵守公网放行与元数据禁止策略()
+        {
+            await PluginAddressPreflight.EnsureAddressPolicyAsync(
+                new Uri("http://93.184.216.34/api"),
+                proxy: null,
+                "inst-public",
+                CancellationToken.None);
+
+            await Assert.ThrowsAsync<PluginSandboxException>(() =>
+                PluginAddressPreflight.EnsureAddressPolicyAsync(
+                    new Uri("http://169.254.169.254/latest"),
+                    proxy: null,
+                    "inst-meta",
+                    CancellationToken.None));
+        }
     }
 }

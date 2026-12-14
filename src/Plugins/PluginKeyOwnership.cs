@@ -102,6 +102,23 @@ namespace LiteMonitor.src.Plugins
             => Ledger(settings, instanceId).Owners.Where(p => p.Value == instanceId)
                 .Select(p => p.Key).ToHashSet(StringComparer.Ordinal);
 
+        internal static bool HasVisibleMonitorItem(Settings settings, string instanceId)
+        {
+            var owners = Ledger(settings, instanceId).Owners;
+            var items = settings.MonitorItems;
+            for (int i = 0; i < items.Count; i++)
+            {
+                var item = items[i];
+                if (item == null || !(item.VisibleInPanel || item.VisibleInTaskbar)) continue;
+                if (owners.TryGetValue(item.Key, out string? owner)
+                    && string.Equals(owner, instanceId, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         // ★ 该 key 尚未归属任何实例时返回 null（正常语义，非异常）⇒ 返回类型可空。
         internal static string? MonitorOwner(Settings settings, string key)
         {

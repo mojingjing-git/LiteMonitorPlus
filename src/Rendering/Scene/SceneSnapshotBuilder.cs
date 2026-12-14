@@ -16,6 +16,9 @@ public sealed record SceneSourceMetric(
     public MetricRowPresentationStyle PresentationStyle { get; init; } =
         MetricRowPresentationStyle.StandardBar;
 
+    public LiteMonitor.Core.MetricVisualStyle PreferredVisualStyle { get; init; } =
+        LiteMonitor.Core.MetricVisualStyle.Auto;
+
     /// <summary>布局引擎矩形（源像素）；构建器按 DPI 换算成逻辑像素。</summary>
     public MetricRowGeometry? Geometry { get; init; }
 }
@@ -106,6 +109,7 @@ public static class SceneSnapshotBuilder
                         metric.Trend.IsDefault ? ImmutableArray<double>.Empty : metric.Trend)
                     {
                         PresentationStyle = metric.PresentationStyle,
+                        PreferredVisualStyle = metric.PreferredVisualStyle,
                         Geometry = ToLogicalGeometry(metric.Geometry, dpiScale)
                     };
                 })
@@ -164,7 +168,13 @@ public static class SceneSnapshotBuilder
             geometry.ValueX / dpiScale, geometry.ValueY / dpiScale,
             geometry.ValueWidth / dpiScale, geometry.ValueHeight / dpiScale,
             geometry.BarX / dpiScale, geometry.BarY / dpiScale,
-            geometry.BarWidth / dpiScale, geometry.BarHeight / dpiScale);
+            geometry.BarWidth / dpiScale, geometry.BarHeight / dpiScale)
+        {
+            ExtraX = geometry.ExtraX / dpiScale,
+            ExtraY = geometry.ExtraY / dpiScale,
+            ExtraWidth = geometry.ExtraWidth / dpiScale,
+            ExtraHeight = geometry.ExtraHeight / dpiScale
+        };
     }
 
     private static double? NormalizeValue(double? value)

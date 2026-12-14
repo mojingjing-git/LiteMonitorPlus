@@ -40,7 +40,7 @@
 | A11 | 菜单消息框 | `LiteMonitor` | `LiteMonitor++` | `src/UI/MenuManager.cs` |
 | A12 | 任务栏设置消息框 | `LiteMonitor` | `LiteMonitor++` | `src/UI/Settings/TaskbarPage.cs` |
 | A13 | 硬件详情窗标题 | `LiteMonitor - Hardware Info` | `LiteMonitor++ - Hardware Info` | `src/UI/HardwareInfoForm.cs` |
-| A14 | 主题编辑器标题 | `LiteMonitor Theme Editor` | `LiteMonitor++ Theme Editor` | `src/ThemeEditor/ThemeEditorForm.cs` |
+| A14 | 主题工作室标题 | `LiteMonitor Theme Editor` | `LiteMonitor++ 主题工作室` | `src/ThemeEditor/ThemeStudioForm.cs` |
 | A15 | Web 页面标题 | `LiteMonitor WebServer` | `LiteMonitor++ WebServer` | `src/System/WebServer/WebPageContent.cs` |
 | A16 | 更新对话框标题 | `⚡️LiteMonitor - ` | `⚡️LiteMonitor++ - ` | `src/UI/UpdateDialog.cs` |
 | A17 | 更新对话框 UA | `LiteMonitor-Updater/1.0` | `LiteMonitor++-Updater/1.0` | `src/UI/UpdateDialog.cs` |

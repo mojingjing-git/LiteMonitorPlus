@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    {{FAVICON}}
+    <title>LiteMonitor++ Telemetry</title>
+    <link rel="stylesheet" href="/assets/app.css">
+    <link rel="stylesheet" href="/assets/theme.css">
+</head>
+<body data-auth="{{AUTH_REQUIRED}}" data-skin="{{THEME_SKIN}}" data-remote="{{REMOTE_CONTROL}}">
+
+<div id="auth-modal">
+    <div class="auth-card">
+        <div class="auth-badge">LOCAL TELEMETRY</div>
+        <div class="auth-title">LiteMonitor<span>++</span></div>
+        <div class="auth-sub">请输入访问口令以建立安全会话</div>
+        <input type="password" id="pwd-input" class="auth-input" placeholder="访问口令 / Password" autocomplete="current-password">
+        <button id="auth-submit-btn" class="auth-btn" type="button">连接 / Connect</button>
+        <div id="auth-err" class="auth-err"></div>
+    </div>
+</div>
+
+<div class="shell">
+    <header class="header">
+        <div class="header-left">
+            <div class="brand">LiteMonitor<span>++</span></div>
+            <div class="view-switcher" role="tablist" aria-label="View Mode">
+                <button id="view-btn-grid" class="view-btn active" type="button" data-view="grid">Grid</button>
+                <button id="view-btn-deck" class="view-btn" type="button" data-view="deck">Deck</button>
+                <button id="view-btn-compact" class="view-btn" type="button" data-view="compact">Compact</button>
+            </div>
+        </div>
+        <div class="sys-info">
+            <div id="remote-bar" class="remote-bar hidden">
+                <select id="remote-theme-select" class="remote-select" aria-label="Theme"></select>
+                <select id="remote-scenario-select" class="remote-select" aria-label="Scenario"></select>
+            </div>
+            <div class="tag"><span id="st-dot" class="dot"></span><span id="st-txt">Connecting</span></div>
+            <div class="tag">HOST <b id="sys-ip">--</b></div>
+            <div class="tag">UP <b id="sys-up">--</b></div>
+            <button id="btn-logout" class="tag tag-btn" type="button" title="注销并清理会话">Logout</button>
+        </div>
+    </header>
+
+    <section id="telemetry-strip" class="telemetry-strip">
+        <div class="strip-head">
+            <span class="strip-title">LIVE TELEMETRY STREAM · 60S</span>
+            <div id="strip-legend" class="strip-legend"></div>
+        </div>
+        <canvas id="telemetry-canvas" class="telemetry-canvas" width="1120" height="108"></canvas>
+    </section>
+
+    <main id="board" class="grid"></main>
+</div>
+
+<script src="/assets/app.js" defer></script>
+</body>
+</html>

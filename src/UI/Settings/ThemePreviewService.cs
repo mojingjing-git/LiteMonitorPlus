@@ -17,16 +17,13 @@ using LiteMonitor.src.Plugins;
 namespace LiteMonitor.src.UI.SettingsPage
 {
     /// <summary>
-    /// 主题市场预览服务（M4/D5，两层现场渲染的卡片层）：
+    /// 主题市场预览服务（卡片快照与磁盘缓存）：
     ///
     /// - 卡片快照：PNG 磁盘缓存（key = themeId + sha256，版本变更自动失效）。
-    ///   GPU 主题走 <see cref="GpuThemePreviewControl.TryCaptureOnce"/>（隐藏宿主、串行渲染，
-    ///   同一时刻全市场只有一个 GPU 呈现表面）；GPU 不可用（老显卡/远程会话/启动守卫限流）
-    ///   → legacy 示意帧回退 + "需要 DirectX 11" 标注；legacy 主题走
-    ///   <see cref="ThemePreviewControl.RenderPreview"/>（固定样例图，绝不抓真实桌面）。
+    ///   仅支持 GPU 主题，通过 <see cref="GpuThemePreviewControl.TryCaptureOnce"/>（隐藏宿主、串行渲染，
+    ///   同一时刻全市场只有一个 GPU 呈现表面）生成快照；本机无 GPU、处于安全模式或非 GPU 主题时返回 null 显示占位卡。
     /// - 渲染统一在 UI 线程上串行执行（下载在后台线程），避免滚动卡顿。
-    /// - 诚实性（D5）：一律固定程序化背景 + <see cref="ThemePreviewControl.CreateMockGroups"/>
-    ///   演示数据，GPU 快照的场景通知与编辑器一致（FIXED INPUT / CAPTURE 0）。
+    /// - 一律使用固定程序化背景与 <see cref="ThemePreviewControl.CreateMockGroups"/> 演示数据，不抓真实桌面。
     /// </summary>
     public static class ThemePreviewService
     {
@@ -50,8 +47,8 @@ namespace LiteMonitor.src.UI.SettingsPage
                 "LiteMonitor++",
                 "theme-previews");
 
-        /// <summary>快照缓存格式版本：渲染语义变化（如方案二移除兼容图）时递增，旧产物整体失效。</summary>
-        public const string CacheFormatVersion = "v2";
+        /// <summary>快照缓存格式版本：渲染语义变化时递增，旧产物整体失效。</summary>
+        public const string CacheFormatVersion = "v3";
 
         /// <summary>快照缓存文件路径（key = 版本 + themeId + sha256 前 12 位，版本变更自动失效）。</summary>
         public static string CachePath(string themeId, string sha256)
@@ -224,28 +221,17 @@ namespace LiteMonitor.src.UI.SettingsPage
             }
             if (theme == null) return null;
 
-            // 类型判定与渲染器同源：有 rendering 块且 backend == gpu 即 GPU 主题。
-            // 类型判定与导出/菜单同源：声明 GPU 就是 GPU 主题，校验失败也不改类型。
+            // 类型判定与渲染器同源：仅支持声明合法 GPU 渲染配置的主题。
             bool isGpu = ThemeKindClassifier.FromTheme(theme) == Rendering.Configuration.ThemeKind.Gpu;
+            if (!isGpu) return null;
 
-            if (isGpu)
-            {
-                // GPU 主题但 rendering 段非法 ⇒ 同样只给占位卡，不产出 legacy 示意帧。
-                if (theme.Rendering?.Validate().Count > 0) return null;
-                // GPU 主题只有 GPU 快照：本机不可用（探测失败/安全模式）⇒ null = 占位卡，
-                // 不落缓存、不产出 legacy 示意帧（方案二）。
-                if (Program.SafeMode) return null;
-                var probe = Rendering.Gpu.Device.GpuCapabilityProbe.Probe();
-                if (probe.Availability == Rendering.Gpu.Device.GpuAvailability.Unavailable) return null;
-                if (TryRenderGpuSnapshot(theme, pngPath))
-                {
-                    TrimCache();
-                    return pngPath;
-                }
-                return null;
-            }
-
-            if (TryRenderLegacySnapshot(theme, pngPath, needDxNotice: false))
+            // GPU 主题但 rendering 段非法 ⇒ 只给占位卡。
+            if (theme.Rendering?.Validate().Count > 0) return null;
+            // 本机不可用（探测失败/安全模式）⇒ null = 占位卡，不落缓存。
+            if (Program.SafeMode) return null;
+            var probe = Rendering.Gpu.Device.GpuCapabilityProbe.Probe();
+            if (probe.Availability == Rendering.Gpu.Device.GpuAvailability.Unavailable) return null;
+            if (TryRenderGpuSnapshot(theme, pngPath))
             {
                 TrimCache();
                 return pngPath;
@@ -266,77 +252,25 @@ namespace LiteMonitor.src.UI.SettingsPage
         /// </summary>
         internal static bool TryRenderGpuSnapshot(Theme theme, string pngPath)
         {
-            string guardDir = Path.Combine(
-                Path.GetTempPath(),
-                "LiteMonitor++-snapshot-" + Guid.NewGuid().ToString("N"));
-            try
-            {
-                using var owner = new Form
-                {
-                    ShowInTaskbar = false,
-                    StartPosition = FormStartPosition.Manual,
-                    Location = new Point(-30000, -30000),
-                    Size = new Size(SnapshotWidth + 40, SnapshotHeight + 60),
-                    FormBorderStyle = FormBorderStyle.None,
-                    Opacity = 0d
-                };
-                var guard = new GpuStartupGuard(guardDir, AppContext.BaseDirectory);
-                var host = new GpuThemePreviewControl(theme, ThemePreviewControl.CreateMockGroups(), guard)
-                {
-                    Bounds = new Rectangle(10, 10, SnapshotWidth, SnapshotHeight)
-                };
-                owner.Controls.Add(host);
-
-                // 关键：强制建立顶层与子控件 HWND（不 Show）。
-                // CreateControl() 对不可见控件是空操作，必须访问 Handle 属性强制建句柄，
-                // 子控件 HandleCreated 才会触发 GPU 渲染器启动。
-                _ = owner.Handle;
-                _ = host.Handle;
-                if (!host.IsHandleCreated) return false;
-
-                bool ok = host.TryCaptureOnce(pngPath);
-                return ok;
-            }
-            catch
+            if (theme?.Rendering is null || !theme.Rendering.IsGpuRequested)
             {
                 return false;
             }
-            finally
-            {
-                try
-                {
-                    if (Directory.Exists(guardDir)) Directory.Delete(guardDir, recursive: true);
-                }
-                catch
-                {
-                    // 临时目录清理失败不影响快照结果
-                }
-            }
-        }
 
-        /// <summary>legacy 示意帧：正式 UIRenderer 管线画到 bitmap（固定样例图，不抓桌面）。</summary>
-        private static bool TryRenderLegacySnapshot(Theme theme, string pngPath, bool needDxNotice)
-        {
             try
             {
-                int w = SnapshotWidth, h = SnapshotHeight;
-                using var bmp = new Bitmap(w, h);
-                using (var g = Graphics.FromImage(bmp))
-                {
-                    g.Clear(Color.FromArgb(16, 20, 24));
-                    var groups = ThemePreviewControl.CreateMockGroups();
-                    ThemePreviewControl.RenderPreview(g, groups, theme, new Rectangle(0, 0, w, h));
-
-                    if (needDxNotice)
-                    {
-                        using var font = new Font("Segoe UI", 9f);
-                        using var brush = new SolidBrush(Color.FromArgb(255, 122, 92));
-                        string notice = LanguageManager.T("Menu.ThemeMarketNeedDx");
-                        g.DrawString(notice, font, brush, new PointF(8, h - 26));
-                    }
-                }
-                bmp.Save(pngPath, ImageFormat.Png);
-                return File.Exists(pngPath);
+                var result = Rendering.Presentation.OffscreenThemeRenderer.RenderToPng(
+                    new Rendering.Presentation.OffscreenThemeRenderRequest(
+                        Theme: theme,
+                        OutputPath: pngPath,
+                        Horizontal: false,
+                        WidthPx: SnapshotWidth,
+                        HeightPx: SnapshotHeight,
+                        Dpi: 96,
+                        Backdrop: "vibrant",
+                        AnimationSeconds: 0.0,
+                        IncludeOuterMargin: false));
+                return result.Success && File.Exists(pngPath);
             }
             catch
             {

@@ -53,33 +53,26 @@ public sealed class ThemeKindExclusionGateTests : IDisposable
         """;
 
     [Fact]
-    public void LegacyBlockIsToleratedAsClassicAndStrippedOnSave()
+    public void LegacyBlockIsRejectedWithoutTouchingDisk()
     {
-        ThemeDocumentSession session = Open("存量带块", LegacyBlockJson);
+        string name = "存量带块";
+        string path = Path.Combine(_dir, name + ".json");
+        File.WriteAllText(path, LegacyBlockJson, new System.Text.UTF8Encoding(false));
+        string before = File.ReadAllText(path);
 
-        Assert.True(session.HasClassicRenderingStrip);
+        Assert.Throws<System.IO.InvalidDataException>(
+            () => ThemeDocumentSession.FromSourceBytes(name, path, File.ReadAllBytes(path)));
 
-        var result = session.Save();
-        Assert.True(result.Success, result.Error);
-        Assert.Contains(
-            ThemeDocumentSession.ClassicRenderingBlockDiagnostic,
-            result.Diagnostics);
-
-        using JsonDocument saved = JsonDocument.Parse(
-            File.ReadAllText(Path.Combine(_dir, "存量带块.json")));
-
-        // 容错段被剥离……
-        Assert.False(saved.RootElement.TryGetProperty("rendering", out _));
-        // ……而主题其它位置的未知键原样保留（剥离是唯一例外）。
-        Assert.True(saved.RootElement.TryGetProperty("x-unknown", out _));
-        Assert.True(saved.RootElement.GetProperty("color").TryGetProperty("futureKey", out _));
+        Assert.Equal(before, File.ReadAllText(path));
     }
 
     [Theory]
+    [InlineData("""{"version":3,"name":"缺块","layout":{"rowHeight":40}}""")]
     [InlineData("""{"version":3,"name":"拼写错误","rendering":{"version":1,"backend":"gup","material":"cyber_punk","parameters":{"primaryCut":14}}}""")]
     [InlineData("""{"version":3,"name":"缺字段","rendering":{"version":1,"material":"cyber_punk"}}""")]
     [InlineData("""{"version":3,"name":"类型错误","rendering":{"version":1,"backend":7,"material":"cyber_punk"}}""")]
-    public void NonLegacyNonGpuBackendIsRejectedWithoutTouchingDisk(string json)
+    [InlineData("""{"version":3,"name":"存量错配","rendering":{"version":1,"backend":"legacy","material":"liquid_glass"}}""")]
+    public void NonGpuThemeIsRejectedWithoutTouchingDisk(string json)
     {
         string name = "非法块";
         string path = Path.Combine(_dir, name + ".json");
@@ -94,11 +87,11 @@ public sealed class ThemeKindExclusionGateTests : IDisposable
     }
 
     [Fact]
-    public void GpuThemeOpensWithoutStripAndKeepsUnknownRenderingKeys()
+    public void GpuThemeOpensAndKeepsUnknownRenderingKeys()
     {
         const string json = """
             {
-              "version": 3,
+              "version": 5,
               "name": "GPU主题",
               "rendering": {
                 "version": 1,
@@ -113,29 +106,25 @@ public sealed class ThemeKindExclusionGateTests : IDisposable
 
         ThemeDocumentSession session = Open("GPU主题", json);
 
-        Assert.False(session.HasClassicRenderingStrip);
-
         Assert.True(session.Save().Success);
         using JsonDocument saved = JsonDocument.Parse(
             File.ReadAllText(Path.Combine(_dir, "GPU主题.json")));
         JsonElement rendering = saved.RootElement.GetProperty("rendering");
 
-        // 已退出模型的历史字段作为未知扩展键保留（旧主题零迁移）。
+        // 历史扩展键原样保留。
         Assert.True(rendering.TryGetProperty("fallback", out _));
         Assert.True(rendering.TryGetProperty("fallbackStyle", out _));
     }
 
     [Fact]
-    public void RenderingNullIsTreatedAsClassic()
+    public void RenderingNullClassifiesAsUnsupportedAndIsRejected()
     {
         const string json = """{ "version": 3, "name": "空块", "rendering": null }""";
 
-        ThemeDocumentSession session = Open("空块", json);
-
-        Assert.False(session.HasClassicRenderingStrip);
         Assert.Equal(
-            LiteMonitor.Rendering.Configuration.ThemeKind.Classic,
+            LiteMonitor.Rendering.Configuration.ThemeKind.Unsupported,
             LiteMonitor.Rendering.Configuration.ThemeKindClassifier.FromJsonNode(JsonNode.Parse(json)));
+        Assert.Throws<System.IO.InvalidDataException>(() => Open("空块", json));
     }
 
     [Fact]
@@ -171,60 +160,78 @@ public sealed class ThemeKindExclusionGateTests : IDisposable
     }
 
     [Fact]
-    public void CleanRestoreAlsoPassesTheRenderingGate()
+    public void CleanRestorePassesTheGpuGate()
     {
-        ThemeDocumentSession session = Open("存量带块", LegacyBlockJson);
+        const string gpuJson = """
+            {
+              "version": 5,
+              "name": "恢复GPU",
+              "color": { "background": "#101820" },
+              "rendering": {
+                "version": 1,
+                "backend": "gpu",
+                "material": "liquid_glass",
+                "parameters": { "liveBackground": false }
+              }
+            }
+            """;
+        ThemeDocumentSession session = Open("恢复GPU", gpuJson);
         ThemeDraftSnapshot snapshot = session.CaptureSnapshot();
 
         var (restored, conflict) = ThemeDocumentSession.Restore(snapshot);
 
         Assert.False(conflict);
-        Assert.True(restored.HasClassicRenderingStrip);
+        Assert.True(restored.Draft.Rendering?.IsGpuRequested);
     }
 
     [Fact]
-    public void ConflictCopyRestoreAlsoPassesTheRenderingGate()
+    public void ConflictCopyRestorePassesTheGpuGate()
     {
-        ThemeDocumentSession session = Open("存量带块", LegacyBlockJson);
+        const string gpuJson = """
+            {
+              "version": 5,
+              "name": "冲突GPU",
+              "color": { "background": "#101820" },
+              "rendering": {
+                "version": 1,
+                "backend": "gpu",
+                "material": "liquid_glass",
+                "parameters": { "liveBackground": false }
+              }
+            }
+            """;
+        ThemeDocumentSession session = Open("冲突GPU", gpuJson);
         ThemeDraftSnapshot snapshot = session.CaptureSnapshot();
 
-        // 源文件被外部改成不同摘要 ⇒ 走冲突副本分支（草稿成为新源）。
         File.WriteAllText(
-            Path.Combine(_dir, "存量带块.json"),
-            LegacyBlockJson.Replace("#3C3C3C", "#4C4C4C"),
+            Path.Combine(_dir, "冲突GPU.json"),
+            gpuJson.Replace("#101820", "#203040"),
             new System.Text.UTF8Encoding(false));
 
         var (copy, conflict) = ThemeDocumentSession.Restore(snapshot);
 
         Assert.True(conflict);
         Assert.True(copy.IsRecoveredCopy);
-        Assert.True(copy.HasClassicRenderingStrip);
+        Assert.True(copy.Draft.Rendering?.IsGpuRequested);
     }
 
     [Fact]
-    public void ToleratedLegacyBlockSavesEvenWhenMaterialIsInconsistent()
+    public void RestoreRejectsNonGpuRecoverySnapshot()
     {
-        // 存量最脏形态：backend=legacy 但 material 不是 legacy。
-        // 该段整块不落盘，因此不得因为"即将被删掉的内容"而打死保存。
-        const string json = """
+        string path = Path.Combine(_dir, "旧草稿.json");
+        File.WriteAllText(path, LegacyBlockJson, new System.Text.UTF8Encoding(false));
+        byte[] sourceBytes = File.ReadAllBytes(path);
+        var snapshot = new ThemeDraftSnapshot
         {
-          "version": 3,
-          "name": "存量错配",
-          "layout": { "rowHeight": 40 },
-          "color": { "background": "#3C3C3C" },
-          "rendering": { "version": 1, "backend": "legacy", "material": "liquid_glass" }
-        }
-        """;
+            ThemeName = "旧草稿",
+            SourcePath = path,
+            SourceSha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(sourceBytes)).ToLowerInvariant(),
+            Revision = 2,
+            SavedRevision = 1,
+            DraftConfig = new LiteMonitor.src.Core.Theme { Name = "旧草稿" }
+        };
 
-        ThemeDocumentSession session = Open("存量错配", json);
-        Assert.True(session.HasClassicRenderingStrip);
-
-        var result = session.Save();
-        Assert.True(result.Success, result.Error);
-
-        using JsonDocument saved = JsonDocument.Parse(
-            File.ReadAllText(Path.Combine(_dir, "存量错配.json")));
-        Assert.False(saved.RootElement.TryGetProperty("rendering", out _));
+        Assert.Throws<System.IO.InvalidDataException>(() => ThemeDocumentSession.Restore(snapshot));
     }
 
 }

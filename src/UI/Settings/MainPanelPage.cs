@@ -5,11 +5,13 @@ using System.Windows.Forms;
 using System.Linq;
 using LiteMonitor.src.Core;
 using LiteMonitor.src.Core.Actions;
+using LiteMonitor.src.Core.Scenarios;
 using LiteMonitor.src.UI.Controls;
 using LiteMonitor.src.WebServer;
 using System.Diagnostics;
 using LiteMonitor.src.SystemServices;
 using LiteMonitor.Rendering.Configuration;
+using LiteMonitor.UI.Controls;
 
 namespace LiteMonitor.src.UI.SettingsPage
 {
@@ -17,6 +19,10 @@ namespace LiteMonitor.src.UI.SettingsPage
     {
         private Panel _container;
         private bool _isLoaded = false;
+        private readonly System.Windows.Forms.Timer _effectStatusTimer = new() { Interval = 1000 };
+        private FullWidthDetailRow? _effectStatusRow;
+        private LiteSettingsGroup? _gpuRouteGroup;
+        private LiteCheck? _liveBackgroundToggle;
 
         // ★ GPU 材质渲染卡已迁回本页（渲染路线交互优化）：主题选择即渲染意图，
         //   卡片紧随「外观」卡；路线诊断卡在「系统与硬件」页（聚合见 RenderingRouteStatusView）。
@@ -24,15 +30,17 @@ namespace LiteMonitor.src.UI.SettingsPage
         /// <summary>GPU 开关被显式打开后请求一次启动重试（Apply 时由 SettingsForm 消费）。</summary>
         public bool GpuStartupRetryRequested { get; private set; }
 
+        public Action<string>? NavigateRequested { get; set; }
+        public Action? OpenThemeStudioRequested { get; set; }
+
         public void AcknowledgeGpuStartupRetryRequest() => GpuStartupRetryRequested = false;
 
-        /// <summary>【S06】启动守卫重试按钮（仅守卫保守时创建；见 CreateGpuRouteCard）。</summary>
+        /// <summary>启动守卫重试按钮（仅守卫保守时创建）。</summary>
         private LiteButton? _gpuRetryButton;
 
-        private bool Chinese => (Config.Language ?? string.Empty)
+        private bool Chinese => (Config?.Language ?? LanguageManager.CurrentLang ?? string.Empty)
             .StartsWith("zh", StringComparison.OrdinalIgnoreCase);
 
-        // 迁移自「渲染路线」页的内联双语取词（zh/en 二选一，不经语言文件）。
         private string GetText(string zh, string en) => Chinese ? zh : en;
 
         public MainPanelPage()
@@ -42,24 +50,66 @@ namespace LiteMonitor.src.UI.SettingsPage
             this.Padding = new Padding(0);
             _container = new BufferedPanel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(20) };
             this.Controls.Add(_container);
+            _effectStatusTimer.Tick += (_, _) => RefreshEffectStatus();
         }
 
         public override void OnShow()
         {
             base.OnShow();
-            if (Config == null || _isLoaded) return;
+            if (Config == null) return;
+            if (_isLoaded)
+            {
+                RefreshEffectStatus();
+                if (Parent is not null) _effectStatusTimer.Start();
+                return;
+            }
 
             _container.SuspendLayout();
             ClearAndDispose(_container.Controls);
 
-            CreateBehaviorCard();
             CreateAppearanceCard();
+            CreateBehaviorCard();
             CreateGpuRouteCard();
             CreateHorizontalModeGroup();
             CreateWebCard();
+            CreateWebReverseProxyCard();
 
-            _container.ResumeLayout();
+            _container.ResumeLayout(true);
             _isLoaded = true;
+            RefreshEffectStatus();
+            if (Parent is not null) _effectStatusTimer.Start();
+        }
+
+        public override void OnHide()
+        {
+            _effectStatusTimer.Stop();
+            base.OnHide();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _effectStatusTimer.Dispose();
+            base.Dispose(disposing);
+        }
+
+        private void RefreshEffectStatus()
+        {
+            if (_effectStatusRow is null) return;
+            string summary = RenderingRouteStatusView.ComposeStatusSummary(Config, UI, MainForm, Chinese);
+            if (_effectStatusRow.DetailText == summary) return;
+            _effectStatusRow.DetailText = summary;
+            _gpuRouteGroup?.SetHeaderSummary(summary);
+        }
+
+        private void OpenEffectSettings()
+        {
+            _gpuRouteGroup?.SetExpanded(true);
+            Control? target = UI?.IsGpuPresentationActive == true
+                ? (Control?)_liveBackgroundToggle
+                : (_gpuRetryButton ?? (Control?)_liveBackgroundToggle);
+            if (target is null) return;
+            _container.ScrollControlIntoView(target);
+            target.Focus();
         }
 
         private void CreateBehaviorCard()
@@ -96,17 +146,12 @@ namespace LiteMonitor.src.UI.SettingsPage
             AddGroupToPage(group);
         }
 
-        /// <summary>主题条目的路线后缀：GPU 主题在本机不可用时直接标注（预探测事实源）。</summary>
+        /// <summary>主题条目的可用性后缀：本机不可用时直接标注（预探测事实源）。</summary>
         private static string ThemeRouteSuffix(string name)
         {
-            if (!ThemeManager.IsGpuTheme(name))
-            {
-                return LanguageManager.T("Menu.RouteSuffixGdi");
-            }
-
             return Rendering.Gpu.Device.GpuCapabilityProbe.Probe().Availability
                 != Rendering.Gpu.Device.GpuAvailability.Unavailable
-                ? LanguageManager.T("Menu.RouteSuffixGpu")
+                ? string.Empty
                 : LanguageManager.T("Menu.RouteSuffixGpuUnavailable");
         }
 
@@ -114,8 +159,15 @@ namespace LiteMonitor.src.UI.SettingsPage
         {
             var group = new LiteSettingsGroup(LanguageManager.T("Menu.Appearance"));
 
-            // 1. Theme —— 下拉项带渲染路线后缀（R3 §4.2）：每项显示"{主题}{（GPU 材质）/（GDI+）}"，
-            //    Value 仍是纯主题名（写回配置不变）。AddComboPair 第二参是**已本地化文本**。
+            var btnMarket = new LiteHeaderBtn(LanguageManager.T("Menu.ThemeMarket"));
+            btnMarket.Click += (_, _) => NavigateRequested?.Invoke("ThemeMarket");
+            group.AddHeaderAction(btnMarket);
+
+            var btnStudio = new LiteHeaderBtn(LanguageManager.T("Menu.ThemeStudio"));
+            btnStudio.Click += (_, _) => OpenThemeStudioRequested?.Invoke();
+            group.AddHeaderAction(btnStudio);
+
+            // 1. Theme —— 下拉项带渲染路线后缀，Value 仍是纯主题名
             group.AddComboPair(this, LanguageManager.T("Menu.Theme"),
                 ThemeManager.GetAvailableThemes().Select(n => (object)new
                 {
@@ -123,9 +175,20 @@ namespace LiteMonitor.src.UI.SettingsPage
                     Value = n
                 }),
                 () => Config.Skin,
-                v => Config.Skin = v ?? "");
-            // E05：设置窗体明暗主题（与悬浮窗 Skin 分离）——选择即写草稿并即时预览，
-            // 保存经 ApplySettings 落定（SyncFromSettings 提交），取消/关闭由 FormClosing 还原。
+                v =>
+                {
+                    string nextSkin = v ?? "";
+                    Config.Skin = nextSkin;
+                    if (!IsWriteBackSuppressed)
+                    {
+                        LiteMonitor.UI.Helpers.ThemeLiveCaptureConsentHelper.EnsureConsentForLiveTheme(FindForm(), Config, nextSkin);
+                    }
+                });
+            group.AddLink(LanguageManager.T("Menu.ThemeEffectStatus.Label"),
+                LanguageManager.T("Menu.OpenThemeEffectSettings"), OpenEffectSettings);
+            _effectStatusRow = new FullWidthDetailRow(string.Empty);
+            group.AddFullItem(_effectStatusRow);
+            // 设置窗体明暗主题（与悬浮窗皮肤分离）：选择即写入草稿并即时预览
             group.AddComboIndex(this, "Menu.SettingsThemeMode",
                 new[]
                 {
@@ -145,84 +208,76 @@ namespace LiteMonitor.src.UI.SettingsPage
                 });
 
             // 2. Orientation
-            group.AddComboIndex(this, "Menu.DisplayMode", 
+            group.AddComboIndex(this, "Menu.DisplayMode",
                 new[] { LanguageManager.T("Menu.Vertical"), LanguageManager.T("Menu.Horizontal") },
-                () => Config.HorizontalMode ? 1 : 0, 
+                () => Config.HorizontalMode ? 1 : 0,
                 idx => Config.HorizontalMode = (idx == 1));
 
-            // 3. Width
-            int[] widths = { 180, 200, 220, 240, 260, 280, 300, 360, 420, 480, 540, 600, 660, 720, 780, 840, 900, 960, 1020, 1080, 1140, 1200 };
-            group.AddCombo(this, "Menu.Width", 
-                widths.Select(w => w + " px"), 
-                () => Config.PanelWidth + " px",
-                s => Config.PanelWidth = MetricUtils.ParseInt(s));
+            // 2.5 V3 面板网格布局与指标视觉样式
+            group.AddComboPair(this, LanguageManager.T("Menu.PanelLayoutMode"),
+                new object[]
+                {
+                    new { Label = LanguageManager.T("Menu.PanelLayoutSingleColumn"), Value = "SingleColumn" },
+                    new { Label = LanguageManager.T("Menu.PanelLayoutBentoGrid"), Value = "BentoGrid" }
+                },
+                () => string.IsNullOrWhiteSpace(Config.PanelLayoutMode) ? "SingleColumn" : Config.PanelLayoutMode,
+                v => Config.PanelLayoutMode = string.IsNullOrWhiteSpace(v) ? "SingleColumn" : v);
 
-            // 4. Opacity
-            double[] opacities = { 1.0, 0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.6, 0.5, 0.4, 0.3 };
-            group.AddCombo(this, "Menu.Opacity",
-                opacities.Select(o => Math.Round(o * 100) + "%"),
-                () => Math.Round(Config.Opacity * 100) + "%",
-                s => Config.Opacity = MetricUtils.ParseDouble(s) / 100.0);
+            group.AddComboPair(this, LanguageManager.T("Menu.MetricCardStyle"),
+                new object[]
+                {
+                    new { Label = LanguageManager.T("Menu.MetricCardStyleAuto"), Value = "Auto" },
+                    new { Label = LanguageManager.T("Menu.MetricCardStyleBar"), Value = "Bar" },
+                    new { Label = LanguageManager.T("Menu.MetricCardStyleRingGauge"), Value = "RingGauge" },
+                    new { Label = LanguageManager.T("Menu.MetricCardStyleSparklineCard"), Value = "SparklineCard" }
+                },
+                () => string.IsNullOrWhiteSpace(Config.MetricCardStyle) ? "Auto" : Config.MetricCardStyle,
+                v => Config.MetricCardStyle = string.IsNullOrWhiteSpace(v) ? "Auto" : v);
 
-            // 5. Scale
-            double[] scales = { 2.0, 1.75, 1.5, 1.25, 1.0, 0.9, 0.85, 0.8, 0.75, 0.7, 0.6, 0.5 };
-            group.AddCombo(this, "Menu.Scale",
-                scales.Select(s => (s * 100) + "%"),
-                () => (Config.UIScale * 100) + "%",
-                s => Config.UIScale = MetricUtils.ParseDouble(s) / 100.0);
+            // 3. Width / Opacity / Scale sliders
+            group.AddFullSlider(this, "Menu.Width",
+                min: 180, max: 1200, step: 10,
+                () => Config.PanelWidth,
+                v => Config.PanelWidth = v,
+                v => $"{v} px",
+                width: 260);
 
-            // ★ 旧「实时玻璃」开关已随 R3 改动三移除（2026-10-24 步 0 实测 GPU 实时背景
-            //   在默认配置下可达，GPU 路线的「实时桌面背景」为替代功能，见「渲染路线」页）。
-            //   配置值由 SettingsHelper 每次加载强制置 false；UIController 的玻璃机器保留
-            //   （GDI+ 兜底路径 + 句柄代次消费方，LiveGlassRebuildWiringTests 护栏不因本次改动放宽）。
+            group.AddFullSlider(this, "Menu.Opacity",
+                min: 30, max: 100, step: 5,
+                () => (int)Math.Round(Config.Opacity * 100),
+                v => Config.Opacity = Math.Round(v / 100.0, 2),
+                v => $"{v}%",
+                width: 260);
 
-            // ★ 渲染路线状态行已迁入下方「渲染路线（GPU · DirectX 11）」卡的顶部 ——
-            //   路线状态必须与它的开关同处一张卡：状态在外观卡、开关在另一张卡会让人
-            //   以为"渲染路线页没迁过来"。完整诊断（原因码、守卫状态）在「系统与硬件」页。
+            group.AddFullSlider(this, "Menu.Scale",
+                min: 50, max: 200, step: 5,
+                () => (int)Math.Round(Config.UIScale * 100),
+                v => Config.UIScale = Math.Round(v / 100.0, 2),
+                v => $"{v}%",
+                width: 260);
 
             AddGroupToPage(group);
-
         }
 
-        // ================================================================
-        // GPU 材质渲染卡（自「渲染路线」页迁回，行为不变；WDA 首次政策弹窗与
-        // GpuStartupRetryRequested 重试申请随迁 —— 渲染路线交互优化）
-        // ================================================================
         private void CreateGpuRouteCard()
         {
-            var group = new LiteSettingsGroup(GetText("渲染路线（GPU · DirectX 11）", "Rendering route (GPU · DirectX 11)"));
+            bool expanded = true;
+            string initialSummary = RenderingRouteStatusView.ComposeStatusSummary(Config, UI, MainForm, Chinese);
+            var group = new LiteSettingsGroup(
+                LanguageManager.T("Menu.GpuEffectsCardTitle"),
+                collapsible: true,
+                expanded: expanded,
+                summary: initialSummary);
 
-            // ★ 当前生效路线（只读摘要）：与开关同卡 ⇒ 一眼看清"这个主题走哪条路线"。
-            //   跟随主题切换与 GPU 运行态刷新；完整诊断在「系统与硬件」页。
-            Label routeStatusLabel = RenderingRouteStatusView.MakeValueLabel();
-            routeStatusLabel.Text = RenderingRouteStatusView.ComposeStatusSummary(Config, UI, MainForm, Chinese);
-            group.AddFullItem(new LiteSettingsItem(
-                GetText("当前路线", "Current route"), routeStatusLabel));
-            RegisterRefresh(() => routeStatusLabel.Text =
-                RenderingRouteStatusView.ComposeStatusSummary(Config, UI, MainForm, Chinese));
-            group.AddHint(GetText(
-                "完整诊断（实际生效路线与原因码）在「系统与硬件」页。",
-                "Full diagnostics (effective route and reason codes) are on the System & Hardware page."));
+            _gpuRouteGroup = group;
+            group.AddLink(
+                LanguageManager.T("Menu.RenderingRoute"),
+                LanguageManager.T("Menu.OpenRenderingRouteDetails"),
+                () => NavigateRequested?.Invoke("Rendering"));
 
-            group.AddToggle(
-                this,
-                GetText("GPU 材质渲染", "GPU material rendering"),
-                () => Config.GpuThemeEffectsEnabled,
-                value =>
-                {
-                    Config.GpuThemeEffectsEnabled = value;
-                    if (value)
-                    {
-                        GpuStartupRetryRequested = true;
-                    }
-                });
-            group.AddHint(GetText(
-                "只对带有 rendering.backend=gpu 的 GPU 主题生效（关闭时显示不可用占位提示）；经典主题始终使用 GDI+ 路径。",
-                "Only affects GPU themes with rendering.backend=gpu (shows an unavailable placeholder when off); classic themes always use the GDI+ path."));
-
-            var liveBackground = new LiteCheck(
+            var liveBackground = _liveBackgroundToggle = new LiteCheck(
                 Config.GpuLiveBackgroundEnabled,
-                GetText("启用", "Enable"));
+                LanguageManager.T("Menu.Enable"));
             liveBackground.CheckedChanged += (_, _) =>
             {
                 if (IsWriteBackSuppressed)
@@ -235,10 +290,8 @@ namespace LiteMonitor.src.UI.SettingsPage
                 {
                     DialogResult accepted = MessageBox.Show(
                         FindForm(),
-                        GetText(
-                            "实时玻璃需要使用 Desktop Duplication，并通过 WDA_EXCLUDEFROMCAPTURE 排除整个顶层窗口。\n\n开启后，受支持的系统截图和录屏会看不到 LiteMonitor++。旧主题和固定输入模式不受影响。\n\n是否接受并开启实时背景？",
-                            "Live glass uses Desktop Duplication and excludes the entire top-level window with WDA_EXCLUDEFROMCAPTURE.\n\nWhile active, supported screenshots and recordings will not show LiteMonitor++. Legacy themes and fixed-input mode are unaffected.\n\nAccept and enable live background?"),
-                        GetText("实时玻璃捕获说明", "Live glass capture policy"),
+                        LanguageManager.T("Menu.LiveBackgroundConsentBody"),
+                        LanguageManager.T("Menu.LiveBackgroundConsentTitle"),
                         MessageBoxButtons.OKCancel,
                         MessageBoxIcon.Warning);
                     if (accepted != DialogResult.OK)
@@ -260,10 +313,8 @@ namespace LiteMonitor.src.UI.SettingsPage
                 }
             };
             group.AddItem(new LiteSettingsItem(
-                GetText("实时桌面背景", "Live desktop background"),
+                LanguageManager.T("Menu.LiveBackgroundLabel"),
                 liveBackground));
-            // ★ 程序化刷新必须包在抑制域内：LiteCheck.Checked 赋值会触发 CheckedChanged，
-            //   不抑制时「取消更改」等回填场景（值由 true 回落 false）会误弹 WDA 确认框。
             RegisterRefresh(() =>
             {
                 using (BeginSuppressWriteBack())
@@ -271,30 +322,59 @@ namespace LiteMonitor.src.UI.SettingsPage
                     liveBackground.Checked = Config.GpuLiveBackgroundEnabled;
                 }
             });
-            group.AddHint(GetText(
-                "实时背景与旧 LiveGlassEnabled 完全独立；赛博朋克主题始终为零抓屏。",
-                "Live background is independent from legacy LiveGlassEnabled; cyberpunk always performs zero desktop capture."));
+            group.AddHint(LanguageManager.T("Menu.LiveBackgroundHint"));
 
-            // ──【S06】启动守卫状态与有界手动重试 ──
-            // 守卫保守（上次尝试未确认首帧 / 守卫存储不可用）时提供显式重试入口：
-            // 复用 GpuStartupRetryRequested + 既有 Apply 编排（SettingsForm 消费 →
-            // AllowGpuStartupRetryAfterExplicitSettingsApply → AllowExplicitManualRetry）。
-            // 一次申请一次尝试；页面刷新（RegisterRefresh）只恢复按钮可用性，不自动重试。
-            if (GpuStartupGuard.Shared.ConservativeForThisProcess)
+            // V3 能效模式与全屏自动降档 / 场景切换
+            group.AddComboPair(this, LanguageManager.T("Menu.PowerMode"),
+                new object[]
+                {
+                    new { Label = LanguageManager.T("Menu.PowerModeAuto"), Value = "Auto" },
+                    new { Label = LanguageManager.T("Menu.PowerModeOff"), Value = "Off" },
+                    new { Label = LanguageManager.T("Menu.PowerModeEco"), Value = "Eco" }
+                },
+                () => string.IsNullOrWhiteSpace(Config.PowerMode) ? "Auto" : Config.PowerMode,
+                v => Config.PowerMode = string.IsNullOrWhiteSpace(v) ? "Auto" : v);
+
+            group.AddToggle(this, "Menu.AutoEcoOnFullscreen",
+                () => Config.AutoEcoOnFullscreen,
+                v => Config.AutoEcoOnFullscreen = v);
+
+            var scenarioItems = new System.Collections.Generic.List<object>
             {
-                _gpuRetryButton = new LiteButton(GetText("重试 GPU 渲染", "Retry GPU rendering"));
-                _gpuRetryButton.Click += (_, _) => OnGpuRetryClicked();
-                group.AddItem(new LiteSettingsItem(
-                    GetText("GPU 启动重试", "GPU startup retry"),
-                    _gpuRetryButton));
-                group.AddHint(GetText(
-                    "上次 GPU 尝试未正常收尾（见「渲染路线」状态行）。重试按当前已保存的 GPU 与捕获权限执行，不会开启抓屏，也不会提交其他未保存的更改。",
-                    "The previous GPU attempt did not finish cleanly (see the rendering route status). Retry uses the currently saved GPU and capture permissions, enables no capture, and submits no other pending changes."));
+                new { Label = LanguageManager.T("Menu.None"), Value = "" }
+            };
+            try
+            {
+                foreach (var sc in new ScenarioProfileStore().LoadAll())
+                {
+                    if (!string.IsNullOrWhiteSpace(sc.Id))
+                    {
+                        scenarioItems.Add(new { Label = string.IsNullOrWhiteSpace(sc.Name) ? sc.Id : sc.Name, Value = sc.Id });
+                    }
+                }
+            }
+            catch
+            {
+                // 场景目录不可用时保持仅「无」选项，避免阻塞设置页打开。
             }
 
-            group.AddHint(GetText(
-                "此处的重试只作用于主面板的 GPU 启动守卫；主题工作室预览有独立的启动守卫，需要在工作室中单独恢复。",
-                "The retry here applies to the main panel GPU guard only; the theme studio preview has its own startup guard and is recovered separately in the studio."));
+            group.AddComboPair(this, LanguageManager.T("Menu.FullscreenAutoScenario"),
+                scenarioItems,
+                () => Config.FullscreenAutoScenarioId ?? "",
+                v => Config.FullscreenAutoScenarioId = v ?? "");
+
+            group.AddHint(LanguageManager.T("Menu.PowerModeHint"));
+
+            if (GpuStartupGuard.Shared.ConservativeForThisProcess)
+            {
+                _gpuRetryButton = new LiteButton(LanguageManager.T("Menu.GpuRetryButton"));
+                _gpuRetryButton.Click += (_, _) => OnGpuRetryClicked();
+                group.AddItem(new LiteSettingsItem(
+                    LanguageManager.T("Menu.GpuRetryLabel"),
+                    _gpuRetryButton));
+                group.AddHint(LanguageManager.T("Menu.GpuRetryHint"));
+                group.AddHint(LanguageManager.T("Menu.GpuRetryStudioHint"));
+            }
 
             RegisterRefresh(() =>
             {
@@ -305,20 +385,14 @@ namespace LiteMonitor.src.UI.SettingsPage
 
                 if (!GpuStartupRetryRequested)
                 {
-                    // 尝试失败后允许再次手动申请（S06 §8.2.6）；成功路径下守卫已清，
-                    // 按钮同样恢复，但卡片只在进页时保守才创建。
                     _gpuRetryButton.Enabled = true;
-                    _gpuRetryButton.Text = GetText("重试 GPU 渲染", "Retry GPU rendering");
+                    _gpuRetryButton.Text = LanguageManager.T("Menu.GpuRetryButton");
                 }
             });
 
             AddGroupToPage(group);
         }
 
-        /// <summary>
-        /// 【S06】「重试 GPU」点击：确认按已保存权限执行后置位重试申请，
-        /// 由 SettingsForm 在 Apply 时消费（一次申请一次尝试）。
-        /// </summary>
         private void OnGpuRetryClicked()
         {
             if (_gpuRetryButton is null)
@@ -328,10 +402,8 @@ namespace LiteMonitor.src.UI.SettingsPage
 
             DialogResult accepted = MessageBox.Show(
                 FindForm(),
-                GetText(
-                    "将按当前已保存的 GPU 与捕获权限重试 GPU 渲染；不会开启抓屏，也不会提交其他未保存的更改。\n\n申请后请点击设置窗口的「应用」生效。",
-                    "GPU rendering will be retried using the currently saved GPU and capture permissions; no capture is enabled and no other pending changes are submitted.\n\nClick Apply in the settings window to take effect."),
-                GetText("重试 GPU 渲染", "Retry GPU rendering"),
+                LanguageManager.T("Menu.GpuRetryConfirmBody"),
+                LanguageManager.T("Menu.GpuRetryConfirmTitle"),
                 MessageBoxButtons.OKCancel,
                 MessageBoxIcon.Question);
             if (accepted != DialogResult.OK)
@@ -341,27 +413,25 @@ namespace LiteMonitor.src.UI.SettingsPage
 
             GpuStartupRetryRequested = true;
             _gpuRetryButton.Enabled = false;
-            _gpuRetryButton.Text = GetText("已申请：点击应用生效", "Requested: click Apply");
+            _gpuRetryButton.Text = LanguageManager.T("Menu.GpuRetryRequested");
         }
 
         private void CreateHorizontalModeGroup()
         {
-            // --- Group: Horizontal Mode ---
-            var groupHorz = new LiteSettingsGroup(LanguageManager.T("Menu.Horizontal"));
+            string BuildSummary() => Config.HorizontalMode
+                ? LanguageManager.T("Menu.GroupStateEnabled")
+                : LanguageManager.T("Menu.HorizontalCollapsedSummary");
 
-          
+            var groupHorz = new LiteSettingsGroup(
+                LanguageManager.T("Menu.Horizontal"),
+                collapsible: true,
+                expanded: Config.HorizontalMode,
+                summary: BuildSummary());
 
-            // 1. Follow Taskbar
-            groupHorz.AddToggle(this, "Menu.HorizontalFollowsTaskbar", 
-                () => Config.HorizontalFollowsTaskbar, 
-                v => Config.HorizontalFollowsTaskbar = v);
-                
-            // 2. Single Line
             groupHorz.AddToggle(this, "Menu.TaskbarSingleLine",
                 () => Config.HorizontalSingleLine,
                 v => Config.HorizontalSingleLine = v);
 
-            // 3. Spacing
             groupHorz.AddInt(this, "Menu.TaskbarItemSpacing", "px",
                 () => Config.HorizontalItemSpacing,
                 v => Config.HorizontalItemSpacing = v);
@@ -369,47 +439,59 @@ namespace LiteMonitor.src.UI.SettingsPage
             groupHorz.AddInt(this, "Menu.TaskbarInnerSpacing", "px",
                 () => Config.HorizontalInnerSpacing,
                 v => Config.HorizontalInnerSpacing = v);
-            
+
+            groupHorz.AddLink(
+                LanguageManager.T("Menu.HorizontalItemsLinkTitle"),
+                LanguageManager.T("Menu.HorizontalItemsLinkText"),
+                () => NavigateRequested?.Invoke("Monitor"));
+
+            RegisterRefresh(() => groupHorz.SetHeaderSummary(BuildSummary()));
+
             AddGroupToPage(groupHorz);
         }
 
         private void CreateWebCard()
         {
-            var group = new LiteSettingsGroup(LanguageManager.T("Menu.WebServer")); 
+            string BuildSummary() => Config.WebServerEnabled
+                ? $"{LanguageManager.T("Menu.GroupStateEnabled")} · :{Config.WebServerPort}"
+                : LanguageManager.T("Menu.GroupStateDisabled");
 
-            // A. Header with Action Button
-            group.AddButton(LanguageManager.T("Menu.WebServerTip"), LanguageManager.T("Menu.OpenWeb"), () => 
+            var group = new LiteSettingsGroup(
+                LanguageManager.T("Menu.WebServer"),
+                collapsible: true,
+                expanded: Config.WebServerEnabled,
+                summary: BuildSummary());
+
+            group.AddButton(LanguageManager.T("Menu.WebServerTip"), LanguageManager.T("Menu.OpenWeb"), () =>
             {
                 OpenRunningWebMonitor();
             });
 
-            // B. Settings
-            group.AddToggle(this, "Menu.WebServer", 
-                () => Config.WebServerEnabled, 
+            group.AddToggle(this, "Menu.WebServer",
+                () => Config.WebServerEnabled,
                 v => Config.WebServerEnabled = v
             );
 
-            // ★ 网页版帧率开关 (默认关闭)
-            //   帧率需要额外的外部采集服务，开启会带来额外的采集开销，
-            //   所以默认不勾选，由用户显式决定是否让网页端显示 FPS。
             group.AddToggle(this, "Menu.WebServerFps",
                 () => Config.WebFpsEnabled,
                 v => Config.WebFpsEnabled = v
             );
             group.AddHint(LanguageManager.T("Menu.WebServerFpsTip"));
 
-            group.AddInt(this, "Menu.WebServerPort", "", 
-                () => Config.WebServerPort, 
+            group.AddToggle(this, "Menu.WebServerRemoteControl",
+                () => Config.WebServerRemoteControlEnabled,
+                v => Config.WebServerRemoteControlEnabled = v
+            );
+            group.AddHint(LanguageManager.T("Menu.WebServerRemoteControlHint"));
+
+            group.AddInt(this, "Menu.WebServerPort", "",
+                () => Config.WebServerPort,
                 v => Config.WebServerPort = v,
                 60
             );
 
-            bool isChinese = !string.IsNullOrEmpty(Config.Language) && 
-                                     Config.Language.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
+            bool isChinese = Chinese;
 
-            // ★ 监听范围（SEC-001 / 契约 W12）
-            //   新安装默认「仅本机」；存量配置（WebServerEnabled=true 且旧版本没有该字段）
-            //   会被保留为「局域网」，并在下面提示用户收敛。
             group.AddComboIndex(this,
                 isChinese ? "监听范围" : "Bind scope",
                 isChinese
@@ -418,7 +500,6 @@ namespace LiteMonitor.src.UI.SettingsPage
                 () => Config.WebServerBindMode == WebServerBindMode.Lan ? 1 : 0,
                 idx => Config.WebServerBindMode = idx == 1 ? WebServerBindMode.Lan : WebServerBindMode.Loopback);
 
-            // ★ 局域网模式下额外允许的主机名 / IP（进入 Host / Origin 白名单）
             group.AddInput(this,
                 isChinese ? "允许的局域网地址" : "Allowed LAN addresses",
                 () => Config.WebServerLanAddresses,
@@ -426,59 +507,27 @@ namespace LiteMonitor.src.UI.SettingsPage
                 isChinese ? "例如 192.168.1.20；留空表示只允许本机访问" : "e.g. 192.168.1.20 (empty = loopback only)",
                 160);
 
-            // ★ 明文传输告警（契约 W11）：局域网模式下 HTTP / WebSocket 都是明文。
             group.AddHint(isChinese
-                ? "⚠ 局域网模式下 HTTP 与 WebSocket 均为**明文传输**，局域网内可被嗅探：请自行部署反向代理提供 TLS，或只在可信网络中使用。"
-                : "⚠ In LAN mode both HTTP and WebSocket are transported in **clear text** and can be sniffed on the LAN: deploy a TLS reverse proxy yourself, or use it on a trusted network only.");
+                ? "注意：局域网模式下 HTTP 与 WebSocket 均为明文传输，局域网内可被嗅探；如需公网或不可信网络访问，请在下方配置反向代理提供 TLS。"
+                : "Notice: In LAN mode both HTTP and WebSocket use unencrypted traffic on the LAN; configure a TLS reverse proxy below or limit use to a trusted network.");
 
-            // ================================================================
-            // ★ [F02] 反向代理 / 外部访问（#580）
-            // ================================================================
-
-            // 允许的外部地址（外部 authority 白名单）
-            group.AddInput(this, "Menu.WebServerAllowedHosts",
-                () => Config.WebServerAllowedHosts,
-                v => Config.WebServerAllowedHosts = v,
-                LanguageManager.T("Menu.WebServerAllowedHostsTip"),
-                220);
-
-            // 可信代理（精确 IP）
-            group.AddInput(this, "Menu.WebServerTrustedProxies",
-                () => Config.WebServerTrustedProxies,
-                v => Config.WebServerTrustedProxies = v,
-                LanguageManager.T("Menu.WebServerTrustedProxiesTip"),
-                220);
-
-            // 信任转发头开关
-            group.AddToggle(this, "Menu.WebServerTrustProxyHeaders",
-                () => Config.WebServerTrustProxyHeaders,
-                v => Config.WebServerTrustProxyHeaders = v);
-
-            group.AddHint(LanguageManager.T("Menu.WebServerTrustProxyHeadersTip"));
-
-            // 范例与错误原因
-            group.AddHint(LanguageManager.T("Menu.WebServerReverseProxyExamples"));
-
-            group.AddHint(LanguageManager.T("Menu.WebServerReverseProxyErrors"));
-
-            // ★ 实际监听地址与端口（契约 W11：设置界面必须显示实际监听地址）
             var listenInfo = new LiteLink("", () => { });
             group.AddAction(isChinese ? "实际监听地址" : "Listening address", listenInfo);
             listenInfo.Text = BuildListenAddressText(isChinese);
-            RegisterRefresh(() => listenInfo.Text = BuildListenAddressText(isChinese));
+            RegisterRefresh(() =>
+            {
+                listenInfo.Text = BuildListenAddressText(Chinese);
+                group.SetHeaderSummary(BuildSummary());
+            });
 
-            // Password
             group.AddInput(this, "Menu.WebServerPassword",
                 () => Config.WebServerPassword,
                 v => Config.WebServerPassword = v,
                 LanguageManager.T("Menu.WebServerPasswordTip"),
                 100, HorizontalAlignment.Center);
 
-            group.AddHint(isChinese
-                ? "口令只以 PBKDF2 哈希 + 盐保存（不再回显明文，也不会写进 settings.json）；留空表示不修改。局域网模式必须设置口令：没有口令时服务拒绝启动，运行中清除口令也会停止网页服务。"
-                : "The password is stored as a PBKDF2 hash + salt (never in clear text, never in settings.json); leave it empty to keep it unchanged. LAN mode requires a password: the service refuses to start without one, and clearing the password while running stops the web service.");
+            group.AddHint(LanguageManager.T("Menu.WebServerPasswordFriendlyHint"));
 
-            // ★ 清除口令：哈希与盐要一起清掉（只清明文字段是不够的）
             group.AddButton(
                 isChinese ? "清除访问口令" : "Clear access password",
                 isChinese ? "清除" : "Clear",
@@ -488,8 +537,6 @@ namespace LiteMonitor.src.UI.SettingsPage
                     Config.WebServerPasswordHash = "";
                     Config.WebServerPasswordSalt = "";
 
-                    // ★ 局域网模式必须设置口令（R03）：清除并保存后网页服务会被**停止**，
-                    //   绝不能变成"局域网里无凭据可访问"。这里先把后果讲清楚。
                     if (Config.WebServerBindMode == WebServerBindMode.Lan)
                     {
                         MessageBox.Show(
@@ -500,11 +547,9 @@ namespace LiteMonitor.src.UI.SettingsPage
                             MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     }
 
-                    OnShow();   // 立即刷新界面（口令框回到空）
+                    OnShow();
                 });
 
-            // ★ 存量配置提示：旧版本没有「监听范围」这一项，升级后仍保持旧的局域网行为，
-            //   这里明确告诉用户可以收敛到「仅本机」。
             if (Config.WebServerBindModeNeedsConvergence)
             {
                 group.AddHint(isChinese
@@ -512,14 +557,53 @@ namespace LiteMonitor.src.UI.SettingsPage
                     : "ℹ Upgraded from an older version: the bind scope stays on LAN so remote access does not break unexpectedly. Consider switching back to loopback once no other device needs access.");
             }
 
-            // C. API Link
-            //   ★ 旧的 "…/api/snapshot?pwd=123456" 链接已移除（契约 W13：口令不得进 URL）。
-            //     网页版现在走「登录 → 主会话 Cookie → 一次性票据」的协议。
             group.AddButton(isChinese ? "复制本机访问地址" : "Copy local access address",
                 isChinese ? "复制地址" : "Copy address", CopyRunningWebAddress);
             group.AddLink(isChinese ? "连接故障排查" : "Connection troubleshooting",
                 isChinese ? "打开防火墙设置与连接指引" : "Open firewall settings and connection guide",
                 () => ShowFirewallHelp(isChinese));
+
+            AddGroupToPage(group);
+        }
+
+        private void CreateWebReverseProxyCard()
+        {
+            bool HasProxyConfig() =>
+                !string.IsNullOrWhiteSpace(Config.WebServerAllowedHosts) ||
+                !string.IsNullOrWhiteSpace(Config.WebServerTrustedProxies) ||
+                Config.WebServerTrustProxyHeaders;
+
+            string BuildSummary() => HasProxyConfig()
+                ? LanguageManager.T("Menu.GroupStateConfigured")
+                : LanguageManager.T("Menu.GroupStateNotConfigured");
+
+            var group = new LiteSettingsGroup(
+                LanguageManager.T("Menu.WebServerReverseProxyCardTitle"),
+                collapsible: true,
+                expanded: HasProxyConfig(),
+                summary: BuildSummary());
+
+            group.AddInput(this, "Menu.WebServerAllowedHosts",
+                () => Config.WebServerAllowedHosts,
+                v => Config.WebServerAllowedHosts = v,
+                LanguageManager.T("Menu.WebServerAllowedHostsTip"),
+                220);
+
+            group.AddInput(this, "Menu.WebServerTrustedProxies",
+                () => Config.WebServerTrustedProxies,
+                v => Config.WebServerTrustedProxies = v,
+                LanguageManager.T("Menu.WebServerTrustedProxiesTip"),
+                220);
+
+            group.AddToggle(this, "Menu.WebServerTrustProxyHeaders",
+                () => Config.WebServerTrustProxyHeaders,
+                v => Config.WebServerTrustProxyHeaders = v);
+
+            group.AddHint(LanguageManager.T("Menu.WebServerTrustProxyHeadersTip"));
+            group.AddHint(LanguageManager.T("Menu.WebServerReverseProxyExamples"));
+            group.AddHint(LanguageManager.T("Menu.WebServerReverseProxyErrors"));
+
+            RegisterRefresh(() => group.SetHeaderSummary(BuildSummary()));
 
             AddGroupToPage(group);
         }
@@ -614,7 +698,13 @@ namespace LiteMonitor.src.UI.SettingsPage
 
         private void AddGroupToPage(LiteSettingsGroup group)
         {
-            var wrapper = new Panel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(0, 0, 0, 20) };
+            var wrapper = new Panel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(0, 0, 0, 20)
+            };
             wrapper.Controls.Add(group);
             _container.Controls.Add(wrapper);
             _container.Controls.SetChildIndex(wrapper, 0);

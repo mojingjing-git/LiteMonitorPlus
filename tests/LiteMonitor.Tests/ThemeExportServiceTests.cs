@@ -45,9 +45,15 @@ namespace LiteMonitor.Tests
         // 素材
         // ------------------------------------------------------------
 
-        private const string ClassicJson = @"{
-  ""version"": 3,
-  ""name"": ""经典蓝"",
+        private const string LiquidGpuJson = @"{
+  ""version"": 5,
+  ""name"": ""液态蓝"",
+  ""rendering"": {
+    ""version"": 1,
+    ""backend"": ""gpu"",
+    ""material"": ""liquid_glass"",
+    ""parameters"": { ""liveBackground"": false, ""cornerRadius"": 24 }
+  },
   ""layout"": { ""rowHeight"": 40, ""padding"": 12 },
   ""font"": { ""family"": ""Microsoft YaHei UI"", ""value"": 14.0, ""bold"": true },
   ""color"": { ""background"": ""#3C3C3C"", ""textTitle"": ""#FFFFFF"", ""futureKey"": { ""nested"": [1, 2, 3] } },
@@ -55,7 +61,7 @@ namespace LiteMonitor.Tests
 }";
 
         private const string GpuJson = @"{
-  ""version"": 3,
+  ""version"": 5,
   ""name"": ""赛博GPU"",
   ""rendering"": {
     ""version"": 1,
@@ -73,7 +79,7 @@ namespace LiteMonitor.Tests
 
         /// <summary>渲染参数越界（cornerRadius 999）⇒ rendering.Validate() 必须报错。</summary>
         private const string BadGpuJson = @"{
-  ""version"": 3,
+  ""version"": 5,
   ""name"": ""坏GPU"",
   ""rendering"": {
     ""version"": 1,
@@ -90,13 +96,30 @@ namespace LiteMonitor.Tests
 
         /// <summary>含远程引用（市场合同 F7 禁止主题包引用远程资源）。</summary>
         private const string RemoteRefJson = @"{
-  ""version"": 3,
+  ""version"": 5,
   ""name"": ""远程引用"",
+  ""rendering"": {
+    ""version"": 1,
+    ""backend"": ""gpu"",
+    ""material"": ""liquid_glass"",
+    ""parameters"": { ""liveBackground"": false }
+  },
   ""layout"": { ""rowHeight"": 40, ""padding"": 12 },
   ""font"": { ""family"": ""Microsoft YaHei UI"", ""value"": 14.0 },
   ""color"": { ""background"": ""#202020"", ""textTitle"": ""#FFFFFF"" },
   ""x-remote"": ""https://example.invalid/font.png""
 }";
+
+        private static ThemeExportService.GpuRenderAttempt MockGpuRender(
+            LiteMonitor.src.Core.Theme _, string targetPath, Size size, ThemeExportImageOrientation __)
+        {
+            string? dir = Path.GetDirectoryName(targetPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            using var bitmap = new Bitmap(size.Width, size.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(bitmap)) g.Clear(Color.FromArgb(24, 34, 48));
+            bitmap.Save(targetPath, System.Drawing.Imaging.ImageFormat.Png);
+            return new ThemeExportService.GpuRenderAttempt(Success: true, Error: null);
+        }
 
         // ------------------------------------------------------------
         // 辅助
@@ -173,7 +196,7 @@ namespace LiteMonitor.Tests
         [Fact]
         public void JSON导出_与BuildPayload字节一致()
         {
-            ThemeDocumentSession session = OpenSession("经典蓝", ClassicJson);
+            ThemeDocumentSession session = OpenSession("液态蓝", LiquidGpuJson);
             (byte[] payload, _) = session.BuildPayload();
 
             string outPath = Path.Combine(_outDir, "export.json");
@@ -191,7 +214,7 @@ namespace LiteMonitor.Tests
         [Fact]
         public void JSON导出_未知扩展键保留_缺省不被物化()
         {
-            ThemeDocumentSession session = OpenSession("经典蓝", ClassicJson);
+            ThemeDocumentSession session = OpenSession("液态蓝", LiquidGpuJson);
 
             string outPath = Path.Combine(_outDir, "export.json");
             Assert.True(ThemeExportService.ExportJson(session, outPath).Success);
@@ -202,14 +225,13 @@ namespace LiteMonitor.Tests
             Assert.Contains("\"futureKey\"", text);
             Assert.Contains("\"deep\": true", text);
             // 缺省不被物化：源里没有的块不允许被写出来
-            Assert.DoesNotContain("\"rendering\"", text);
             Assert.DoesNotContain("\"backdrop\"", text);
         }
 
         [Fact]
         public void JSON导出_未保存草稿也可导出_内容是补丁写回()
         {
-            ThemeDocumentSession session = OpenSession("经典蓝", ClassicJson);
+            ThemeDocumentSession session = OpenSession("液态蓝", LiquidGpuJson);
             session.ApplyEdit(new ThemeFieldEdit(
                 "color.background",
                 JsonValue.Create("#101010"),
@@ -230,7 +252,7 @@ namespace LiteMonitor.Tests
         [Fact]
         public void 导出到不存在的目录_自动创建()
         {
-            ThemeDocumentSession session = OpenSession("经典蓝", ClassicJson);
+            ThemeDocumentSession session = OpenSession("液态蓝", LiquidGpuJson);
 
             string nested = Path.Combine(_outDir, "a", "b", "c", "theme.json");
             ThemeExportResult result = ThemeExportService.ExportJson(session, nested);
@@ -244,52 +266,53 @@ namespace LiteMonitor.Tests
         // ============================================================
 
         [Fact]
-        public void 经典主题_效果图PNG非空且尺寸固定()
+        public void 任务栏形态_效果图PNG非空且尺寸固定()
         {
-            ThemeDocumentSession session = OpenSession("经典蓝", ClassicJson);
-            string png = Path.Combine(_outDir, "classic.png");
+            ThemeDocumentSession session = OpenSession("液态蓝", LiquidGpuJson);
+            string png = Path.Combine(_outDir, "taskbar.png");
 
             ThemeImageExportResult result = RunSta(() =>
-                ThemeExportService.ExportEffectImage(session, png, ImageRoutePreference.Auto));
+                ThemeExportService.ExportEffectImage(session, png, ImageRoutePreference.Auto, ThemeExportImageFormFactor.Taskbar));
 
             Assert.True(result.Success, result.Error);
             Assert.True(File.Exists(png));
             Assert.True(new FileInfo(png).Length > 0);
-            Assert.Equal(ThemeExportImageRoute.Classic, result.Route);
+            Assert.Equal(ThemeExportImageRoute.Taskbar, result.Route);
             Assert.Equal(Sha256(File.ReadAllBytes(png)), result.Sha256);
 
             using var bitmap = new Bitmap(png);
-            Assert.Equal(ThemeExportService.VerticalImageWidth, bitmap.Width);
-            Assert.Equal(ThemeExportService.VerticalImageHeight, bitmap.Height);
+            Assert.Equal(ThemeExportService.TaskbarImageWidth, bitmap.Width);
+            Assert.Equal(ThemeExportService.TaskbarImageHeight, bitmap.Height);
         }
 
         [Fact]
         public void 横向画幅_尺寸为400x120()
         {
-            ThemeDocumentSession session = OpenSession("经典蓝", ClassicJson);
-            string png = Path.Combine(_outDir, "classic-h.png");
+            ThemeDocumentSession session = OpenSession("液态蓝", LiquidGpuJson);
+            string png = Path.Combine(_outDir, "gpu-h.png");
 
             ThemeImageExportResult result = RunSta(() =>
                 ThemeExportService.ExportEffectImage(
-                    session, png, ImageRoutePreference.Auto, ThemeExportImageOrientation.Horizontal));
+                    session, png, ImageRoutePreference.Auto, ThemeExportImageOrientation.Horizontal, MockGpuRender));
 
             Assert.True(result.Success, result.Error);
+            Assert.Equal(ThemeExportImageRoute.Gpu, result.Route);
             using var bitmap = new Bitmap(png);
             Assert.Equal(ThemeExportService.HorizontalImageWidth, bitmap.Width);
             Assert.Equal(ThemeExportService.HorizontalImageHeight, bitmap.Height);
         }
 
         [Fact]
-        public void 经典主题_强制GPU路线_明确失败且不冒充GPU()
+        public void 任务栏形态_强制GPU路线_明确失败()
         {
-            ThemeDocumentSession session = OpenSession("经典蓝", ClassicJson);
-            string png = Path.Combine(_outDir, "classic-gpu.png");
+            ThemeDocumentSession session = OpenSession("液态蓝", LiquidGpuJson);
+            string png = Path.Combine(_outDir, "taskbar-gpu.png");
 
             ThemeImageExportResult result = RunSta(() =>
-                ThemeExportService.ExportEffectImage(session, png, ImageRoutePreference.Gpu));
+                ThemeExportService.ExportEffectImage(session, png, ImageRoutePreference.Gpu, ThemeExportImageFormFactor.Taskbar));
 
             Assert.False(result.Success);
-            Assert.NotEqual(ThemeExportImageRoute.Gpu, result.Route);
+            Assert.Equal(ThemeExportImageRoute.Taskbar, result.Route);
             Assert.False(string.IsNullOrWhiteSpace(result.Error));
         }
 
@@ -324,9 +347,10 @@ namespace LiteMonitor.Tests
             }
             else
             {
-                // GPU 不可用：强制 GPU 必须失败，且不得声称 GPU
+                // GPU 不可用：强制 GPU 必须失败且不产图
                 Console.WriteLine("[TE07] GPU 路线实际结果：不可用（" + strict.Error + "）");
-                Assert.NotEqual(ThemeExportImageRoute.Gpu, strict.Route);
+                Assert.False(strict.Success);
+                Assert.False(File.Exists(strictPath));
                 Assert.False(string.IsNullOrWhiteSpace(strict.Error));
 
                 // 自动路线同样明确失败：不产出冒充图，也不留半成品文件
@@ -355,10 +379,10 @@ namespace LiteMonitor.Tests
         [Fact]
         public void 投稿资料_目录结构齐全_摘要与themejson实际文件一致()
         {
-            ThemeDocumentSession session = OpenSession("经典蓝", ClassicJson);
+            ThemeDocumentSession session = OpenSession("液态蓝", LiquidGpuJson);
             string dir = Path.Combine(_outDir, "submission");
 
-            ThemeSubmissionResult result = ThemeExportService.PrepareSubmissionMaterials(session, dir);
+            ThemeSubmissionResult result = ThemeExportService.PrepareSubmissionMaterials(session, dir, metadata: null, MockGpuRender);
 
             Assert.True(result.Success, result.Error);
             Assert.True(File.Exists(Path.Combine(dir, "theme.json")));
@@ -371,9 +395,9 @@ namespace LiteMonitor.Tests
 
             Assert.Equal(Sha256(themeBytes), root.GetProperty("sha256").GetString());
             Assert.Equal(themeBytes.Length, root.GetProperty("byteCount").GetInt64());
-            Assert.Equal("经典蓝", root.GetProperty("name").GetString());
-            Assert.Equal("legacy", root.GetProperty("material").GetString());
-            Assert.Equal("legacy", root.GetProperty("route").GetString());
+            Assert.Equal("液态蓝", root.GetProperty("name").GetString());
+            Assert.Equal("liquid_glass", root.GetProperty("material").GetString());
+            Assert.Equal("gpu", root.GetProperty("route").GetString());
             Assert.True(root.TryGetProperty("author", out _));
             Assert.True(root.TryGetProperty("version", out _));
             Assert.True(root.TryGetProperty("capabilities", out JsonElement caps));
@@ -385,28 +409,28 @@ namespace LiteMonitor.Tests
         [Fact]
         public void 投稿资料_TM02元数据写入submission且发布版本与主题格式版本分离()
         {
-            ThemeDocumentSession session = OpenSession("经典蓝", ClassicJson);
+            ThemeDocumentSession session = OpenSession("液态蓝", LiquidGpuJson);
             string dir = Path.Combine(_outDir, "submission-meta");
             var metadata = new ThemeSubmissionMetadata
             {
-                Id = "classic-blue",
-                Name = "经典蓝",
-                NameEn = "Classic Blue",
-                Description = "经典蓝色外观",
-                DescriptionEn = "Classic blue appearance",
+                Id = "liquid-blue",
+                Name = "液态蓝",
+                NameEn = "Liquid Blue",
+                Description = "液态蓝色外观",
+                DescriptionEn = "Liquid blue appearance",
                 Author = "Tester",
                 MarketVersion = "2.3.4",
                 License = "MIT"
             };
 
-            ThemeSubmissionResult result = ThemeExportService.PrepareSubmissionMaterials(session, dir, metadata);
+            ThemeSubmissionResult result = ThemeExportService.PrepareSubmissionMaterials(session, dir, metadata, MockGpuRender);
 
             Assert.True(result.Success, result.Error);
             using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(dir, "submission.json")));
             JsonElement root = doc.RootElement;
-            Assert.Equal("classic-blue", root.GetProperty("id").GetString());
-            Assert.Equal("Classic Blue", root.GetProperty("name_en").GetString());
-            Assert.Equal("Classic blue appearance", root.GetProperty("description_en").GetString());
+            Assert.Equal("liquid-blue", root.GetProperty("id").GetString());
+            Assert.Equal("Liquid Blue", root.GetProperty("name_en").GetString());
+            Assert.Equal("Liquid blue appearance", root.GetProperty("description_en").GetString());
             Assert.Equal("2.3.4", root.GetProperty("market_version").GetString());
             Assert.Equal("MIT", root.GetProperty("license").GetString());
             Assert.Equal("Tester", root.GetProperty("author").GetString());
@@ -416,17 +440,17 @@ namespace LiteMonitor.Tests
         [Fact]
         public void 投稿资料_TM02非法投稿ID被拒绝()
         {
-            ThemeDocumentSession session = OpenSession("经典蓝", ClassicJson);
+            ThemeDocumentSession session = OpenSession("液态蓝", LiquidGpuJson);
             var metadata = new ThemeSubmissionMetadata
             {
                 Id = "Bad ID",
-                Name = "经典蓝",
+                Name = "液态蓝",
                 MarketVersion = "1.0.0",
                 License = "MIT"
             };
 
             ThemeSubmissionResult result = ThemeExportService.PrepareSubmissionMaterials(
-                session, Path.Combine(_outDir, "submission-bad-meta"), metadata);
+                session, Path.Combine(_outDir, "submission-bad-meta"), metadata, MockGpuRender);
 
             Assert.False(result.Success);
             Assert.Contains("投稿 ID", result.Error);
@@ -435,10 +459,10 @@ namespace LiteMonitor.Tests
         [Fact]
         public void 投稿资料_README说明投稿入口且不含发布结论()
         {
-            ThemeDocumentSession session = OpenSession("经典蓝", ClassicJson);
+            ThemeDocumentSession session = OpenSession("液态蓝", LiquidGpuJson);
             string dir = Path.Combine(_outDir, "submission");
 
-            Assert.True(ThemeExportService.PrepareSubmissionMaterials(session, dir).Success);
+            Assert.True(ThemeExportService.PrepareSubmissionMaterials(session, dir, metadata: null, MockGpuRender).Success);
 
             string readme = File.ReadAllText(Path.Combine(dir, "README.txt"));
             // 投稿入口三要素：人工提交 PR、市场 CI、维护者审核
@@ -457,7 +481,7 @@ namespace LiteMonitor.Tests
             ThemeDocumentSession session = OpenSession("坏GPU", BadGpuJson);
             string dir = Path.Combine(_outDir, "submission-bad");
 
-            ThemeSubmissionResult result = ThemeExportService.PrepareSubmissionMaterials(session, dir);
+            ThemeSubmissionResult result = ThemeExportService.PrepareSubmissionMaterials(session, dir, metadata: null, MockGpuRender);
 
             Assert.False(result.Success);
             Assert.Contains("cornerRadius", result.Error);
@@ -471,7 +495,7 @@ namespace LiteMonitor.Tests
             ThemeDocumentSession session = OpenSession("远程引用", RemoteRefJson);
             string dir = Path.Combine(_outDir, "submission-remote");
 
-            ThemeSubmissionResult result = ThemeExportService.PrepareSubmissionMaterials(session, dir);
+            ThemeSubmissionResult result = ThemeExportService.PrepareSubmissionMaterials(session, dir, metadata: null, MockGpuRender);
 
             Assert.True(result.Success, result.Error);
             Assert.Contains(result.ReviewRequired, item => item.Contains("远程引用需人工确认"));
@@ -480,10 +504,10 @@ namespace LiteMonitor.Tests
         [Fact]
         public void 投稿资料_目录不存在_自动创建()
         {
-            ThemeDocumentSession session = OpenSession("经典蓝", ClassicJson);
+            ThemeDocumentSession session = OpenSession("液态蓝", LiquidGpuJson);
             string dir = Path.Combine(_outDir, "deep", "nested", "submission");
 
-            ThemeSubmissionResult result = ThemeExportService.PrepareSubmissionMaterials(session, dir);
+            ThemeSubmissionResult result = ThemeExportService.PrepareSubmissionMaterials(session, dir, metadata: null, MockGpuRender);
 
             Assert.True(result.Success, result.Error);
             Assert.True(File.Exists(Path.Combine(dir, "theme.json")));
@@ -496,7 +520,7 @@ namespace LiteMonitor.Tests
         [Fact]
         public void 全部导出_不改会话身份脏状态与源文件()
         {
-            ThemeDocumentSession session = OpenSession("经典蓝", ClassicJson);
+            ThemeDocumentSession session = OpenSession("液态蓝", LiquidGpuJson);
             session.ApplyEdit(new ThemeFieldEdit(
                 "color.background",
                 JsonValue.Create("#101010"),
@@ -512,8 +536,8 @@ namespace LiteMonitor.Tests
             Assert.True(dirtyBefore);
 
             ThemeExportService.ExportJson(session, Path.Combine(_outDir, "a.json"));
-            RunSta(() => ThemeExportService.ExportEffectImage(session, Path.Combine(_outDir, "a.png"), ImageRoutePreference.Auto));
-            ThemeExportService.PrepareSubmissionMaterials(session, Path.Combine(_outDir, "sub"));
+            RunSta(() => ThemeExportService.ExportEffectImage(session, Path.Combine(_outDir, "a.png"), ImageRoutePreference.Auto, ThemeExportImageOrientation.Vertical, MockGpuRender));
+            ThemeExportService.PrepareSubmissionMaterials(session, Path.Combine(_outDir, "sub"), metadata: null, MockGpuRender);
 
             Assert.Equal(nameBefore, session.ThemeName);
             Assert.Equal(shaBefore, session.SourceSha256);

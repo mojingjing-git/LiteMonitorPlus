@@ -96,9 +96,6 @@ namespace LiteMonitor.ThemeEditor
         /// <summary>恢复副本标记：源文件摘要冲突时打开的副本，保存前必须另存为新名。</summary>
         public bool IsRecoveredCopy { get; internal set; }
 
-        /// <summary>经典主题误带 rendering 段的诊断码（保存时剥离该段）。</summary>
-        public const string ClassicRenderingBlockDiagnostic = "rendering_block_for_classic_theme";
-
         private ThemeDocumentSession(string themeName, string sourcePath, byte[] sourceBytes)
         {
             ThemeName = themeName;
@@ -106,31 +103,22 @@ namespace LiteMonitor.ThemeEditor
             _sourceBytes = sourceBytes;
             SourceSha256 = Sha256Of(sourceBytes);
             _sourceJson = ParseRoot(sourceBytes);
-            if (GateRenderingBlock(_sourceJson))
-            {
-                // 容错剥离走覆盖层：写回时删除 rendering 键，其余字节（含未知键）原样保留。
-                _overlay["rendering"] = null;
-            }
+            GateRenderingBlock(_sourceJson);
 
             Draft = ParseDraft(sourceBytes);
         }
 
         /// <summary>
-        /// 类型互斥闸：rendering 块存在 ⇒ backend 必须为 gpu。
-        /// <list type="bullet">
-        /// <item>无块 / backend=gpu ⇒ 放行。</item>
-        /// <item>backend=legacy（存量 legacy/legacy 形态）⇒ 容错：挂覆盖层在保存时剥离该段
-        ///   （**未知键保留规则的唯一显式例外**），诊断码随下次保存上报。</item>
-        /// <item>其余 backend（未知值 / 缺失 / 类型错误）⇒ 拒绝打开，原始数据不改动。</item>
-        /// </list>
+        /// GPU 主题准入闸：必须存在 <c>rendering</c> 块且 <c>backend == "gpu"</c>；
+        /// 非 GPU 主题（缺少 rendering 块或 backend 非 gpu）拒绝打开，原始数据不改动。
         /// </summary>
-        private static bool GateRenderingBlock(JsonObject root)
+        private static void GateRenderingBlock(JsonObject root)
         {
-            // 键定位大小写不敏感，与 ThemeKindClassifier / 主题解析器同口径。
             if (!ThemeKindClassifier.TryGetProperty(root, "rendering", out JsonNode? renderingNode) ||
                 renderingNode is not JsonObject rendering)
             {
-                return false;
+                throw new InvalidDataException(
+                    "仅支持 GPU 主题（缺少 rendering 配置段）。");
             }
 
             string? backend = ThemeKindClassifier.TryGetProperty(rendering, "backend", out JsonNode? backendNode) &&
@@ -140,23 +128,12 @@ namespace LiteMonitor.ThemeEditor
                 ? raw?.Trim()
                 : null;
 
-            if (string.Equals(backend, ThemeRenderingConfig.GpuBackend, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(backend, ThemeRenderingConfig.GpuBackend, StringComparison.OrdinalIgnoreCase))
             {
-                return false;
+                throw new InvalidDataException(
+                    "仅支持 GPU 主题（rendering.backend 必须为 gpu）。");
             }
-
-            if (string.Equals(backend, ThemeRenderingConfig.LegacyBackend, StringComparison.OrdinalIgnoreCase))
-            {
-                return true; // 存量 legacy/legacy 形态：按经典容错，保存时剥离。
-            }
-
-            throw new InvalidDataException(
-                "rendering 块只允许 GPU 主题（backend=gpu）；经典主题请删除 rendering 段。");
         }
-
-        /// <summary>本次会话是否携带"经典主题容错 rendering 段"的剥离覆盖层。</summary>
-        public bool HasClassicRenderingStrip =>
-            _overlay.TryGetValue("rendering", out JsonNode? node) && node is null;
 
 
         // ------------------------------------------------------------
@@ -539,29 +516,25 @@ namespace LiteMonitor.ThemeEditor
 
             (byte[] payload, IReadOnlyList<string> diagnostics) = BuildPayload();
 
+            Theme parsed;
             try
             {
-                _ = ParseConfigOnly(payload);
+                parsed = ParseConfigOnly(payload);
             }
             catch (Exception ex)
             {
                 return ThemeSaveResult.Fail("配置验证失败：" + ex.Message);
             }
 
-            // 容错剥离路径下 rendering 段整体不落盘，不再校验即将删除的内容
-            // （否则"能打开、存不下"，报错还指向一段马上要消失的字段）。
-            if (Draft.Rendering is not null && !HasClassicRenderingStrip)
+            if (parsed.Rendering is null || !parsed.Rendering.IsGpuRequested)
             {
-                IReadOnlyList<string> errors = Draft.Rendering.Validate();
-                if (errors.Count > 0)
-                {
-                    return ThemeSaveResult.Fail("配置验证失败：" + string.Join(" ", errors));
-                }
+                return ThemeSaveResult.Fail("配置验证失败：仅支持 GPU 主题（rendering.backend 必须为 gpu）。");
             }
 
-            if (HasClassicRenderingStrip)
+            IReadOnlyList<string> errors = parsed.Rendering.Validate();
+            if (errors.Count > 0)
             {
-                diagnostics = diagnostics.Append(ClassicRenderingBlockDiagnostic).ToArray();
+                return ThemeSaveResult.Fail("配置验证失败：" + string.Join(" ", errors));
             }
 
             try
@@ -602,27 +575,25 @@ namespace LiteMonitor.ThemeEditor
             _history.CloseOpenTransaction();
             (byte[] payload, IReadOnlyList<string> diagnostics) = BuildPayload();
 
+            Theme parsed;
             try
             {
-                _ = ParseConfigOnly(payload);
+                parsed = ParseConfigOnly(payload);
             }
             catch (Exception ex)
             {
                 return ThemeSaveResult.Fail("配置验证失败：" + ex.Message);
             }
 
-            if (Draft.Rendering is not null && !HasClassicRenderingStrip)
+            if (parsed.Rendering is null || !parsed.Rendering.IsGpuRequested)
             {
-                IReadOnlyList<string> errors = Draft.Rendering.Validate();
-                if (errors.Count > 0)
-                {
-                    return ThemeSaveResult.Fail("配置验证失败：" + string.Join(" ", errors));
-                }
+                return ThemeSaveResult.Fail("配置验证失败：仅支持 GPU 主题（rendering.backend 必须为 gpu）。");
             }
 
-            if (HasClassicRenderingStrip)
+            IReadOnlyList<string> errors = parsed.Rendering.Validate();
+            if (errors.Count > 0)
             {
-                diagnostics = diagnostics.Append(ClassicRenderingBlockDiagnostic).ToArray();
+                return ThemeSaveResult.Fail("配置验证失败：" + string.Join(" ", errors));
             }
 
             try

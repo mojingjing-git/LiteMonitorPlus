@@ -418,7 +418,8 @@ namespace LiteMonitor.AppearanceSettingsProbe
             Add("MonitorPage 复选框有抑制守卫", chkBlock.Contains("IsWriteBackSuppressed"),
                 chkBlock.Contains("IsWriteBackSuppressed") ? "CheckedChanged 已守门" : "CheckedChanged 缺守卫");
 
-            string saveBlock = ExtractBlock(monitor, "public override void Save()");
+            string saveBlock = ExtractBlock(monitor, "public override void Save()")
+                + "\n" + ExtractBlock(monitor, "private void CommitMonitorEdits()");
             Add("MonitorPage.Save 用 _linkHorizontalEdited 决定提交值",
                 saveBlock.Contains("_linkHorizontalEdited"),
                 saveBlock.Contains("_linkHorizontalEdited") ? "已按『用户是否真改过』提交" : "Save 未使用 _linkHorizontalEdited");
@@ -439,7 +440,7 @@ namespace LiteMonitor.AppearanceSettingsProbe
             var wrongBinding = new List<string>();
             foreach (string field in deviceDropdowns)
             {
-                string? line = hardware.Split('\n').FirstOrDefault(l => l.Contains(field + " ="));
+                string? line = hardware.Split('\n').FirstOrDefault(l => l.Contains(field + " =") && !l.Contains("= null!"));
                 if (line == null) { wrongBinding.Add(field + "(未找到)"); continue; }
                 if (!line.Contains("AddComboPair")) wrongBinding.Add(field);
             }

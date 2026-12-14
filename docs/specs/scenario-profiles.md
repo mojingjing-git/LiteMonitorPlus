@@ -168,7 +168,7 @@ ScenarioProfileStore（只触碰文件系统）
 | 插件与市场 | `PluginInstances` |
 | 启动与更新 | `AutoStart`、`AutoCheckUpdate` |
 | 采集探针策略 | `DiskProbeMode`、`ControllerProbeMode`、`UseWinPerCounters`、`IgnoreSmbTraffic` |
-| GPU 渲染策略与授权 | `GpuThemeEffectsEnabled`、`GpuLiveBackgroundEnabled`、`GpuWdaCapturePolicyAccepted` |
+| GPU 渲染策略与授权 | `GpuLiveBackgroundEnabled`、`GpuWdaCapturePolicyAccepted` |
 | 托盘图标可见性 | `HideTrayIcon` |
 | 语言与设置页主题 | `Language`、`SettingThemeMode` |
 | 告警 | `AlertRules`、`AlertMuteAll` |

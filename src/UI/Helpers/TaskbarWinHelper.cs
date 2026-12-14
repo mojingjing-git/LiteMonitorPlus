@@ -65,6 +65,7 @@ namespace LiteMonitor.src.UI.Helpers
         public const int WS_VISIBLE = 0x10000000;
         public const int WS_CLIPSIBLINGS = 0x04000000;
         public const int WS_EX_LAYERED = 0x80000;
+        public const int WS_EX_NOREDIRECTIONBITMAP = 0x00200000;
         public const int WS_EX_TOOLWINDOW = 0x00000080;
         public const uint LWA_COLORKEY = 0x00000001;
         public const uint SWP_NOSIZE = 0x0001;
@@ -169,20 +170,37 @@ namespace LiteMonitor.src.UI.Helpers
         // =================================================================
         // 样式与图层
         // =================================================================
+        public void ApplyClickThrough(bool clickThrough)
+        {
+            if (!_form.IsHandleCreated) return;
+            int exStyle = GetWindowLong(_form.Handle, GWL_EXSTYLE);
+            int target = clickThrough ? (exStyle | WS_EX_TRANSPARENT) : (exStyle & ~WS_EX_TRANSPARENT);
+            if (target != exStyle)
+            {
+                SetWindowLong(_form.Handle, GWL_EXSTYLE, target);
+            }
+        }
+
         public void ApplyLayeredStyle(Color transparentKey, bool clickThrough)
         {
+            if (_form.IsHandleCreated)
+            {
+                int currentEx = GetWindowLong(_form.Handle, GWL_EXSTYLE);
+                if ((currentEx & WS_EX_NOREDIRECTIONBITMAP) != 0)
+                {
+                    ApplyClickThrough(clickThrough);
+                    return;
+                }
+            }
+
             _form.BackColor = transparentKey;
             
             if (_form.IsHandleCreated)
             {
                 uint colorKey = (uint)(transparentKey.R | (transparentKey.G << 8) | (transparentKey.B << 16));
                 SetLayeredWindowAttributes(_form.Handle, colorKey, 0, LWA_COLORKEY);
+                ApplyClickThrough(clickThrough);
             }
-
-            int exStyle = GetWindowLong(_form.Handle, GWL_EXSTYLE);
-            if (clickThrough) exStyle |= WS_EX_TRANSPARENT; 
-            else exStyle &= ~WS_EX_TRANSPARENT; 
-            SetWindowLong(_form.Handle, GWL_EXSTYLE, exStyle);
             
             _form.Invalidate();
         }
@@ -462,7 +480,7 @@ namespace LiteMonitor.src.UI.Helpers
 
             // 4. 任务栏设置（参与缓存键）
             bool centerAligned = IsCenterAligned();
-            int widgetsWidth = GetWidgetsWidth();
+            int widgetsWidth = GetWidgetsWidth((int)taskbarDpi);
 
             var key = new TaskbarGeometryKey(
                 hTaskbar,
@@ -553,16 +571,48 @@ namespace LiteMonitor.src.UI.Helpers
             return false;
         }
 
+        private static readonly object _settingsCacheLock = new();
+        private const long TaskbarSettingsCacheTtlMs = 5000;
+        private static long _centerAlignedCacheTick = long.MinValue;
+        private static bool _cachedCenterAligned;
+        private static long _widgetsEnabledCacheTick = long.MinValue;
+        private static bool _cachedWidgetsEnabled;
+
+        public static void InvalidateTaskbarSettingsCache()
+        {
+            lock (_settingsCacheLock)
+            {
+                _centerAlignedCacheTick = long.MinValue;
+                _widgetsEnabledCacheTick = long.MinValue;
+            }
+        }
+
         public static bool IsCenterAligned()
         {
-            if (Environment.OSVersion.Version.Major < 10 || Environment.OSVersion.Version.Build < 22000) 
+            if (Environment.OSVersion.Version.Major < 10 || Environment.OSVersion.Version.Build < 22000)
                 return false;
+
+            long now = Environment.TickCount64;
+            lock (_settingsCacheLock)
+            {
+                if (_centerAlignedCacheTick != long.MinValue && unchecked(now - _centerAlignedCacheTick) < TaskbarSettingsCacheTtlMs)
+                    return _cachedCenterAligned;
+            }
+
+            bool aligned = false;
             try
             {
                 using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced");
-                return ((int)(key?.GetValue("TaskbarAl", 1) ?? 1)) == 1;
+                aligned = ((int)(key?.GetValue("TaskbarAl", 1) ?? 1)) == 1;
             }
-            catch { return false; }
+            catch { aligned = false; }
+
+            lock (_settingsCacheLock)
+            {
+                _cachedCenterAligned = aligned;
+                _centerAlignedCacheTick = now;
+            }
+            return aligned;
         }
 
         public static int GetTaskbarDpi()
@@ -575,25 +625,49 @@ namespace LiteMonitor.src.UI.Helpers
             return 96;
         }
 
-        public static int GetWidgetsWidth()
+        public static int GetWidgetsWidth() => GetWidgetsWidth(null);
+
+        public static int GetWidgetsWidth(int? knownDpi)
         {
-            int dpi = GetTaskbarDpi();
-            if (_isWin11)
+            if (!_isWin11) return 0;
+
+            bool widgetsEnabled;
+            long now = Environment.TickCount64;
+            lock (_settingsCacheLock)
             {
-                string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                string pkg = Path.Combine(local, "Packages");
-                bool hasWidgetPkg = false;
-                try { hasWidgetPkg = Directory.GetDirectories(pkg, "MicrosoftWindows.Client.WebExperience*").Any(); } catch {}
-                
-                if (!hasWidgetPkg) return 0;
-
-                using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced");
-                if (key == null) return 0;
-
-                object? val = key.GetValue("TaskbarDa");
-                if (val is int i && i != 0) return 150 * dpi / 96;
+                if (_widgetsEnabledCacheTick != long.MinValue && unchecked(now - _widgetsEnabledCacheTick) < TaskbarSettingsCacheTtlMs)
+                {
+                    widgetsEnabled = _cachedWidgetsEnabled;
+                }
+                else
+                {
+                    widgetsEnabled = QueryWidgetsEnabledUncached();
+                    _cachedWidgetsEnabled = widgetsEnabled;
+                    _widgetsEnabledCacheTick = now;
+                }
             }
-            return 0;
+
+            if (!widgetsEnabled) return 0;
+            int dpi = knownDpi is > 0 ? knownDpi.Value : GetTaskbarDpi();
+            return 150 * dpi / 96;
+        }
+
+        private static bool QueryWidgetsEnabledUncached()
+        {
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string pkg = Path.Combine(local, "Packages");
+            bool hasWidgetPkg = false;
+            try { hasWidgetPkg = Directory.GetDirectories(pkg, "MicrosoftWindows.Client.WebExperience*").Any(); } catch { }
+            if (!hasWidgetPkg) return false;
+
+            try
+            {
+                using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced");
+                if (key == null) return false;
+                object? val = key.GetValue("TaskbarDa");
+                return val is int i && i != 0;
+            }
+            catch { return false; }
         }
 
         public static void ActivateWindow(IntPtr handle) => SetForegroundWindow(handle);

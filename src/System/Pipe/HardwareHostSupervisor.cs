@@ -58,11 +58,13 @@ public sealed class HardwareHostSupervisor : IDisposable
     private volatile bool _isolationFailed;
     private Task? _loopTask;
     private CancellationTokenSource _loopCts = new();
+    private readonly CancellationTokenSource _stopCts = new();
 
     // 当前会话（仅监督循环线程写；其他线程只读快照字段）：
     private ConnectedHost? _connection;
     private Process? _hostProcess;
     private PipeServerEndpoint? _endpoint;
+    private Task? _outputDrainTask;
     private volatile string _sessionToken = "";
     private volatile HardwareState _state = HardwareState.Stopped;
     private string? _stateReason;
@@ -134,6 +136,9 @@ public sealed class HardwareHostSupervisor : IDisposable
 
     private async Task RunAsync(CancellationToken ct)
     {
+        using var stopLinked = CancellationTokenSource.CreateLinkedTokenSource(ct, _stopCts.Token);
+        CancellationToken stopAwareCt = stopLinked.Token;
+
         while (!ct.IsCancellationRequested && !_stopping)
         {
             if (_paused)
@@ -143,10 +148,10 @@ public sealed class HardwareHostSupervisor : IDisposable
             }
 
             SessionOutcome outcome;
-            await _lifecycleLock.WaitAsync(ct).ConfigureAwait(false);
+            await _lifecycleLock.WaitAsync(stopAwareCt).ConfigureAwait(false);
             try
             {
-                outcome = await RunSingleSessionAsync(ct).ConfigureAwait(false);
+                outcome = await RunSingleSessionAsync(ct, stopAwareCt).ConfigureAwait(false);
             }
             finally
             {
@@ -173,7 +178,7 @@ public sealed class HardwareHostSupervisor : IDisposable
             TimeSpan delay = _options.BackoffSequence[
                 Math.Min(_consecutiveFailures - 1, _options.BackoffSequence.Count - 1)];
             SetState(HardwareState.Degraded, $"backoff-{(int)delay.TotalSeconds}s:{outcome.Reason}");
-            try { await Task.Delay(delay, ct).ConfigureAwait(false); }
+            try { await Task.Delay(delay, stopAwareCt).ConfigureAwait(false); }
             catch (OperationCanceledException) { break; }
         }
         if (_stopping || ct.IsCancellationRequested) SetState(HardwareState.Stopped, "stopped");
@@ -185,7 +190,7 @@ public sealed class HardwareHostSupervisor : IDisposable
         public bool HealthyLongEnough { get; init; }
     }
 
-    private async Task<SessionOutcome> RunSingleSessionAsync(CancellationToken ct)
+    private async Task<SessionOutcome> RunSingleSessionAsync(CancellationToken ct, CancellationToken stopAwareCt)
     {
         SetState(HardwareState.Starting, "spawn");
         // R2：endpoint 创建/SpawnHost/会话全程都在收口范围内——启动失败（缺文件/权限）与
@@ -203,7 +208,7 @@ public sealed class HardwareHostSupervisor : IDisposable
             _hostProcess = process;
             _spawnCount++;
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested || _stopping)
         {
             return new SessionOutcome { Reason = "cancelled", HealthyLongEnough = false };
         }
@@ -215,7 +220,7 @@ public sealed class HardwareHostSupervisor : IDisposable
         {
             _job!.TryAssign(process);
 
-            ConnectedHost? connected = await endpoint.WaitForHostAsync(process.Id, _options.HandshakeTimeout, ct)
+            ConnectedHost? connected = await endpoint.WaitForHostAsync(process.Id, _options.HandshakeTimeout, stopAwareCt)
                 .ConfigureAwait(false);
             if (connected is null)
             {
@@ -232,7 +237,7 @@ public sealed class HardwareHostSupervisor : IDisposable
             SessionOpened?.Invoke(connected, endpoint.SessionToken, process.Id);
 
             var vitals = new Vitals();
-            var readCts = new CancellationTokenSource();
+            using var readCts = new CancellationTokenSource();
             Task readTask = Task.Run(() => ReadLoopAsync(connected, vitals, readCts.Token), CancellationToken.None);
             string? violation = null;
 
@@ -243,11 +248,15 @@ public sealed class HardwareHostSupervisor : IDisposable
                 long initMs = (long)(_options.InitializationTimeout.TotalMilliseconds);
                 while (violation is null && !_stopping && !ct.IsCancellationRequested && !readTask.IsCompleted)
                 {
-                    await Task.Delay(200, CancellationToken.None).ConfigureAwait(false);
+                    try { await Task.Delay(200, stopAwareCt).ConfigureAwait(false); }
+                    catch (OperationCanceledException) when (_stopping) { break; }
+                    if (_stopping || ct.IsCancellationRequested || readTask.IsCompleted) break;
+
                     long now = Environment.TickCount64;
                     // 心跳失联只看心跳时戳（快照照发也不能证明控制通道活着，§6.1）。
                     if (now - vitals.LastHeartbeatTick > heartbeatMissMs)
-                        violation = $"heartbeat-missed-{_options.HeartbeatMissLimit}x{(long)_options.HeartbeatInterval.TotalMilliseconds}ms";                    else if (now - vitals.LastProgressTick > samplingMs)
+                        violation = $"heartbeat-missed-{_options.HeartbeatMissLimit}x{(long)_options.HeartbeatInterval.TotalMilliseconds}ms";
+                    else if (now - vitals.LastProgressTick > samplingMs)
                         violation = "sampling-stalled";
                     else if (!vitals.FirstSnapshotSeen && now - vitals.SessionStartTick > initMs)
                         violation = "init-timeout";
@@ -255,7 +264,28 @@ public sealed class HardwareHostSupervisor : IDisposable
             }
             finally
             {
-                readCts.Cancel();
+                // 正常停机时先留着读通道配合完成 shutdown 应答，其余路径先停读循环。
+                if (!_stopping) readCts.Cancel();
+            }
+
+            if (_stopping && !process.HasExited)
+            {
+                try
+                {
+                    using var sendCts = new CancellationTokenSource(500);
+                    await SendCoreAsync(new IpcEnvelope(
+                        new IpcHeader(IpcProtocol.MajorVersion, IpcProtocol.MinorVersion,
+                            IpcProtocol.TypeCommand, endpoint.SessionToken, 0, 1),
+                        new IpcCommandMessage(IpcProtocol.OpShutdown, null)), sendCts.Token).ConfigureAwait(false);
+                }
+                catch { /* 发送失败走宽限等待或强杀 */ }
+
+                try
+                {
+                    using var exitCts = new CancellationTokenSource(_options.ShutdownTimeout);
+                    await process.WaitForExitAsync(exitCts.Token).ConfigureAwait(false);
+                }
+                catch { /* 超时交由下方强杀与隔离标记处理 */ }
             }
 
             if (violation is null && !_stopping)
@@ -266,19 +296,29 @@ public sealed class HardwareHostSupervisor : IDisposable
             }
             readCts.Cancel();
             connected.Dispose();
+            try { await readTask.ConfigureAwait(false); } catch { }
 
             bool healthyLongEnough = vitals.FirstSnapshotSeen
                 && Environment.TickCount64 - vitals.SessionStartTick >= (long)_options.HealthySessionResetInterval.TotalMilliseconds;
             bool hostExited = process.HasExited;
             if (!hostExited)
-                TerminateHost(process, violation);
+            {
+                TerminateHost(process, _stopping ? "shutdown-timeout" : violation);
+                if (_stopping && !process.WaitForExit(3000))
+                {
+                    _isolationFailed = true; // §6.1：无法退出 → 标记隔离失败，禁止启动重复采集器
+                    SetState(HardwareState.Degraded, "isolation-failed:cannot-terminate");
+                }
+            }
             else
+            {
                 process.WaitForExit(2000);
+            }
 
             SessionClosed?.Invoke(violation);
             return new SessionOutcome { Reason = violation, HealthyLongEnough = healthyLongEnough };
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested || _stopping)
         {
             return new SessionOutcome { Reason = "cancelled", HealthyLongEnough = false };
         }
@@ -353,15 +393,34 @@ public sealed class HardwareHostSupervisor : IDisposable
 
         Process process = Process.Start(psi)
             ?? throw new InvalidOperationException($"无法启动 HardwareHost：{exe}");
-        // 重定向输出落临时文件（可诊断性；不阻塞：丢弃消费避免写满缓冲）。
+        // 重定向输出落临时文件（可诊断性；不阻塞：丢弃消费避免写满缓冲，并在退出后显式释放管道句柄）。
+        StreamReader stdout = process.StandardOutput;
+        StreamReader stderr = process.StandardError;
         string logPath = Path.Combine(Path.GetTempPath(), $"LiteMonitor.HardwareHost.{endpoint.SessionToken[..8]}.log");
-        _ = Task.Run(async () =>
+        _outputDrainTask = Task.Run(async () =>
         {
-            var sb = new StringBuilder();
-            await Task.WhenAll(
-                ConsumeAsync(process.StandardOutput, sb),
-                ConsumeAsync(process.StandardError, sb));
-            try { await File.WriteAllTextAsync(logPath, sb.ToString()); } catch { }
+            try
+            {
+                var sbOut = new StringBuilder();
+                var sbErr = new StringBuilder();
+                await Task.WhenAll(
+                    ConsumeAsync(stdout, sbOut),
+                    ConsumeAsync(stderr, sbErr)).ConfigureAwait(false);
+                if (sbErr.Length > 0)
+                {
+                    if (sbOut.Length > 0) sbOut.AppendLine();
+                    sbOut.Append(sbErr);
+                }
+                if (sbOut.Length > 0)
+                {
+                    try { await File.WriteAllTextAsync(logPath, sbOut.ToString()).ConfigureAwait(false); } catch { }
+                }
+            }
+            finally
+            {
+                try { stdout.Dispose(); } catch { }
+                try { stderr.Dispose(); } catch { }
+            }
         });
         return process;
     }
@@ -442,40 +501,35 @@ public sealed class HardwareHostSupervisor : IDisposable
         }
     }
 
-    /// <summary>受控停止：shutdown 命令 → 退出宽限 → 终止 → 校验退出；无法终止则标记隔离失败。</summary>
+    /// <summary>受控停止：先通过 _stopCts 唤醒会话循环执行会话内优雅 shutdown，再做有界收尾。</summary>
     public async Task StopAsync(CancellationToken cancellationToken = default)
     {
         if (_stopping) return;
         _stopping = true;
         SetState(HardwareState.Stopping, "stop-requested");
+        try { _stopCts.Cancel(); } catch { }
+
+        Task? loopTask = _loopTask;
+        if (loopTask != null)
+        {
+            TimeSpan boundedWait = _options.ShutdownTimeout + TimeSpan.FromSeconds(5);
+            try { await loopTask.WaitAsync(boundedWait, cancellationToken).ConfigureAwait(false); }
+            catch (TimeoutException) { }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch { }
+        }
 
         await _lifecycleLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            ConnectedHost? connection = _connection;
             Process? process = _hostProcess;
-            if (connection != null && process != null && !process.HasExited)
-            {
-                try
-                {
-                    await SendCoreAsync(new IpcEnvelope(
-                        new IpcHeader(IpcProtocol.MajorVersion, IpcProtocol.MinorVersion,
-                            IpcProtocol.TypeCommand, "stop", 0, 1),
-                        new IpcCommandMessage(IpcProtocol.OpShutdown, null)), cancellationToken).ConfigureAwait(false);
-                }
-                catch { /* 发送失败走强杀 */ }
-            }
-
             if (process != null && !process.HasExited)
             {
-                if (!process.WaitForExit((int)_options.ShutdownTimeout.TotalMilliseconds))
+                TerminateHost(process, "shutdown-timeout");
+                if (!process.WaitForExit(3000))
                 {
-                    TerminateHost(process, "shutdown-timeout");
-                    if (!process.WaitForExit(3000))
-                    {
-                        _isolationFailed = true; // §6.1：无法退出 → 标记隔离失败，禁止启动重复采集器
-                        SetState(HardwareState.Degraded, "isolation-failed:cannot-terminate");
-                    }
+                    _isolationFailed = true; // §6.1：无法退出 → 标记隔离失败，禁止启动重复采集器
+                    SetState(HardwareState.Degraded, "isolation-failed:cannot-terminate");
                 }
             }
         }
@@ -484,8 +538,6 @@ public sealed class HardwareHostSupervisor : IDisposable
             _lifecycleLock.Release();
         }
 
-        try { if (_loopTask != null) await _loopTask.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
-        catch (TimeoutException) { }
         SetState(_isolationFailed ? HardwareState.Degraded : HardwareState.Stopped, "stopped");
     }
 
@@ -508,6 +560,12 @@ public sealed class HardwareHostSupervisor : IDisposable
     {
         try { _connection?.Dispose(); } catch { }
         try { endpoint.Dispose(); } catch { }
+        Task? drainTask = _outputDrainTask;
+        _outputDrainTask = null;
+        if (drainTask is not null)
+        {
+            try { drainTask.Wait(TimeSpan.FromSeconds(1)); } catch { }
+        }
         try { process.Dispose(); } catch { }
         _connection = null;
         _endpoint = null;
@@ -535,8 +593,14 @@ public sealed class HardwareHostSupervisor : IDisposable
         {
             try { StopAsync(CancellationToken.None).GetAwaiter().GetResult(); } catch { }
         }
+        else if (_loopTask is { IsCompleted: false } runningLoop)
+        {
+            try { runningLoop.Wait(TimeSpan.FromSeconds(5)); } catch { }
+        }
         try { _loopCts.Cancel(); } catch { }
         try { _loopCts.Dispose(); } catch { }
+        try { _stopCts.Cancel(); } catch { }
+        try { _stopCts.Dispose(); } catch { }
         _lifecycleLock.Dispose();
         _sendLock.Dispose();
         _job?.Dispose(); // 关闭作业句柄：若 Host 仍在（异常路径），kill-on-close 兜底回收

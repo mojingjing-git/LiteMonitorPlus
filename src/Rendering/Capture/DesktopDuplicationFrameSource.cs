@@ -96,6 +96,9 @@ public sealed class DesktopDuplicationFrameSource : IBackgroundFrameSource
     private double? _lastFrameAgeMilliseconds;
     private bool _hasValidFrameTimestamp;
     private bool _hasFrame;
+    private bool _supportsHdrDuplication;
+    private bool _isHdrFrame;
+    private float _sdrWhiteScale = 1.0f;
     private bool _disposed;
     private CaptureLifecycleState _state = CaptureLifecycleState.Disabled;
     private RenderGenerations _generations;
@@ -126,10 +129,12 @@ public sealed class DesktopDuplicationFrameSource : IBackgroundFrameSource
         Available: _state is CaptureLifecycleState.Running or CaptureLifecycleState.AccessLost,
         SupportsWindowExclusion: true,
         SupportsTimestamp: _hasValidFrameTimestamp,
-        SupportsHdr: false,
+        SupportsHdr: _supportsHdrDuplication,
         ExclusionPolicy: WindowCapturePolicy.WdaExcludeFromCapture,
-        BackendId: "dxgi-desktop-duplication",
-        Limitation: "SDR BGRA8 output only; HDR and cross-adapter timestamping are not verified.");
+        BackendId: _supportsHdrDuplication ? "dxgi-desktop-duplication-hdr" : "dxgi-desktop-duplication",
+        Limitation: _supportsHdrDuplication
+            ? "Supports SDR BGRA8 and HDR FP16 scRGB (normalized by SDR white level); cross-adapter timestamping is not verified."
+            : "SDR BGRA8 output only; cross-adapter timestamping is not verified.");
 
     public CaptureLifecycleState State => _state;
 
@@ -142,6 +147,48 @@ public sealed class DesktopDuplicationFrameSource : IBackgroundFrameSource
     public ID3D11Texture2D? CurrentTexture => _frameTexture?.Value;
 
     public ID3D11ShaderResourceView? CurrentShaderResourceView => _frameView?.Value;
+
+    public bool HasFrame
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _hasFrame;
+            }
+        }
+    }
+
+    public bool IsHdrFrame
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _isHdrFrame;
+            }
+        }
+    }
+
+    public float SdrWhiteScale
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _sdrWhiteScale;
+            }
+        }
+    }
+
+    public void RefreshHdrMetadata()
+    {
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _sdrWhiteScale = DisplayConfigHdrHelper.GetSdrWhiteScale(_output.Description.DeviceName);
+        }
+    }
 
     private Rectangle OutputBounds { get; set; }
 
@@ -293,16 +340,33 @@ public sealed class DesktopDuplicationFrameSource : IBackgroundFrameSource
                 return Result(DesktopCaptureResult.Failed, _lastErrorCode, _lastErrorMessage);
             }
 
+            if (_hasFrame && frameInfo.LastPresentTime == 0 && frameInfo.AccumulatedFrames == 0)
+            {
+                desktopResource?.Dispose();
+                _duplication.ReleaseFrame().CheckError();
+                return RetainedOrEmpty("capture_cursor_only");
+            }
+
             try
             {
                 using ID3D11Texture2D sourceTexture =
                     desktopResource.QueryInterface<ID3D11Texture2D>();
-                if (sourceTexture.Description.Format != Format.B8G8R8A8_UNorm)
+                Format srcFormat = sourceTexture.Description.Format;
+                if (srcFormat is not Format.B8G8R8A8_UNorm and not Format.R16G16B16A16_Float)
                 {
                     _lastErrorCode = "capture_format_unsupported";
                     _lastErrorMessage =
-                        $"Desktop Duplication returned {sourceTexture.Description.Format}; only B8G8R8A8_UNorm is supported.";
+                        $"Desktop Duplication returned {srcFormat}; only B8G8R8A8_UNorm and R16G16B16A16_Float are supported.";
                     return Result(DesktopCaptureResult.Failed, _lastErrorCode, _lastErrorMessage);
+                }
+
+                bool nextHdr = srcFormat == Format.R16G16B16A16_Float;
+                if (nextHdr != _isHdrFrame)
+                {
+                    _isHdrFrame = nextHdr;
+                    _sdrWhiteScale = nextHdr
+                        ? DisplayConfigHdrHelper.GetSdrWhiteScale(_output.Description.DeviceName)
+                        : 1.0f;
                 }
 
                 EnsureFrameTexture(sourceTexture.Description);
@@ -391,9 +455,29 @@ public sealed class DesktopDuplicationFrameSource : IBackgroundFrameSource
         try
         {
             _duplication?.Dispose();
-            _duplication = _output.DuplicateOutput(_deviceService.Device);
+            _duplication = null;
+            _supportsHdrDuplication = false;
+
+            // 优先经 IDXGIOutput5.DuplicateOutput1 同时支持 FP16 scRGB HDR 与 BGRA8 SDR；
+            // 在非 PerMonitorV2 测试宿主、远程桌面或混合显卡驱动拒绝 DuplicateOutput1 时，自动回退 DuplicateOutput。
+            try
+            {
+                using IDXGIOutput5 output5 = _output.QueryInterface<IDXGIOutput5>();
+                Format[] supportedFormats = [Format.R16G16B16A16_Float, Format.B8G8R8A8_UNorm];
+                _duplication = output5.DuplicateOutput1(_deviceService.Device, supportedFormats);
+                _supportsHdrDuplication = true;
+            }
+            catch (Exception hdrEx) when (hdrEx is SharpGenException or COMException or InvalidOperationException)
+            {
+                _duplication?.Dispose();
+                _duplication = _output.DuplicateOutput(_deviceService.Device);
+                _supportsHdrDuplication = false;
+            }
+
             OutputBounds = _output.Description.DesktopCoordinates;
             Rotation = _duplication.Description.Rotation;
+            _sdrWhiteScale = DisplayConfigHdrHelper.GetSdrWhiteScale(_output.Description.DeviceName);
+            _isHdrFrame = false;
             _hasFrame = false;
 
             _lastErrorCode = null;
@@ -407,6 +491,7 @@ public sealed class DesktopDuplicationFrameSource : IBackgroundFrameSource
         {
             _duplication?.Dispose();
             _duplication = null;
+            _supportsHdrDuplication = false;
             _lastErrorCode = "desktop_capture_initialize_failed";
             _lastErrorMessage = exception.Message;
             return false;
@@ -416,10 +501,11 @@ public sealed class DesktopDuplicationFrameSource : IBackgroundFrameSource
     private void EnsureFrameTexture(Texture2DDescription description)
     {
         // Portrait outputs still supply an unrotated surface. Allocate from
-        // the acquired texture, not the display-space desktop rectangle.
+        // the acquired texture, and reallocate if Windows toggles SDR <-> HDR at the same resolution.
         if (_frameTexture is not null &&
             _frameTexture.Value.Description.Width == description.Width &&
-            _frameTexture.Value.Description.Height == description.Height)
+            _frameTexture.Value.Description.Height == description.Height &&
+            _frameTexture.Value.Description.Format == description.Format)
             return;
 
         GpuOwnedResource<ID3D11Texture2D>? texture = null;
@@ -494,8 +580,8 @@ public sealed class DesktopDuplicationFrameSource : IBackgroundFrameSource
             AdapterLuid: _adapterLuid,
             Width: _frameTexture.Value.Description.Width,
             Height: _frameTexture.Value.Description.Height,
-            PixelFormat: "B8G8R8A8_UNorm",
-            ColorSpace: "sRGB",
+            PixelFormat: _isHdrFrame ? "R16G16B16A16_Float" : "B8G8R8A8_UNorm",
+            ColorSpace: _isHdrFrame ? "scRGB-Linear" : "sRGB",
             PresentationTimestampMicroseconds:
                 QpcToMicroseconds(_lastPresentTimestampQpc),
             ContentRectangle: new LogicalRect(

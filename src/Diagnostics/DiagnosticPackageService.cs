@@ -48,6 +48,8 @@ public sealed class DiagnosticPackageService
         "good", "stale", "missing", "error", "maxSampleAgeMs",
         "sharedRequests", "skippedRequests", "collectionRounds", "failedCollections",
         "operation", "diagnosticReason",
+        "themeUsesGpuMaterial", "presentationActive", "liveBackgroundActive",
+        "liveBackgroundRequested", "windowIsLayered", "routeLines", "failureOrFallbackCode",
     };
 
     private static readonly JsonSerializerOptions JsonOptions = new()

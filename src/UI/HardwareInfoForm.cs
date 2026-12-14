@@ -10,6 +10,8 @@ using LiteMonitor.src.SystemServices;
 using LiteMonitor.SystemServices;     // B2：HardwareClientAdapter（默认组装用，见构造函数注释）
 using LiteMonitor.src.Core;
 using LiteMonitor.src.UI.Controls;
+using LiteMonitor.src.UI.SettingsPage;
+using LiteMonitor.UI.Helpers;
 
 namespace LiteMonitor.src.UI
 {
@@ -111,6 +113,14 @@ namespace LiteMonitor.src.UI
             _refreshTimer = new System.Windows.Forms.Timer { Interval = 1000 };
             _refreshTimer.Tick += (s, e) => { _ = LoadCatalogAsync(rebuild: false); UpdateVisibleNodesSmart(); };
             _refreshTimer.Start();
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            SettingsThemeManager.Initialize(_settings.SettingThemeMode);
+            var palette = SettingsThemeManager.CurrentPalette;
+            DwmWindowChromeHelper.ApplyToForm(this, palette.IsDark, palette.MainBg, palette.Border, palette.TextMain);
         }
 
         private async Task LoadCatalogAsync(bool rebuild)

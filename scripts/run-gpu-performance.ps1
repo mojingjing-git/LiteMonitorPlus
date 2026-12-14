@@ -317,14 +317,6 @@ function Invoke-ProbeRun {
             $visibilityAudit = $diagnostics.visibilityAudit
             $windowPolicy = $diagnostics.windowPolicy
         }
-        elseif ($Mode -eq 'legacy-glass' -and $null -ne $diagnostics) {
-            $presentP95 = $diagnostics.presentIntervals.P95Milliseconds
-            $presentP99 = $diagnostics.presentIntervals.P99Milliseconds
-            $renderDurationP95 =
-                $diagnostics.renderDurations.P95Milliseconds
-            $visibilityAudit = $diagnostics.visibilityAudit
-            $windowPolicy = $diagnostics.windowPolicy
-        }
 
         $record = [ordered]@{
             task = 'R22-paired-render-sample'
@@ -454,7 +446,7 @@ $environment = [ordered]@{
         physicalWidth = $PhysicalWidth
         physicalHeight = $PhysicalHeight
         screenIndex = $ScreenIndex
-        order = 'alternating legacy/gpu and gpu/legacy'
+        order = 'alternating cyber/glass and glass/cyber'
         cpuCounter = 'Process.TotalProcessorTime delta / wall time'
         gpuCounter = 'sum of Windows GPU Engine process instances; diagnostic only'
         gpuPassCounter = 'D3D11 timestamp queries around Direct2D foreground plus material draw'
@@ -471,9 +463,9 @@ $environment |
 $runs = [System.Collections.Generic.List[object]]::new()
 for ($round = 1; $round -le $Rounds; $round++) {
     $modes = if ($round % 2 -eq 1) {
-        @('legacy-glass', 'glass')
+        @('cyber', 'glass')
     } else {
-        @('glass', 'legacy-glass')
+        @('glass', 'cyber')
     }
     for ($order = 0; $order -lt $modes.Count; $order++) {
         $record = Invoke-ProbeRun `
@@ -492,37 +484,37 @@ for ($round = 1; $round -le $Rounds; $round++) {
 }
 
 $pairs = for ($round = 1; $round -le $Rounds; $round++) {
-    $legacy = $runs | Where-Object {
-        $_.round -eq $round -and $_.mode -eq 'legacy-glass'
+    $cyber = $runs | Where-Object {
+        $_.round -eq $round -and $_.mode -eq 'cyber'
     } | Select-Object -First 1
-    $gpu = $runs | Where-Object {
+    $glass = $runs | Where-Object {
         $_.round -eq $round -and $_.mode -eq 'glass'
     } | Select-Object -First 1
     [ordered]@{
         round = $round
-        legacyWidth = $legacy.clientWidth
-        legacyHeight = $legacy.clientHeight
-        legacyDpi = $legacy.deviceDpi
-        gpuWidth = $gpu.clientWidth
-        gpuHeight = $gpu.clientHeight
-        gpuDpi = $gpu.deviceDpi
-        legacyCpuMillisecondsPerSecond = $legacy.cpuMillisecondsPerSecond
-        gpuCpuMillisecondsPerSecond = $gpu.cpuMillisecondsPerSecond
+        cyberWidth = $cyber.clientWidth
+        cyberHeight = $cyber.clientHeight
+        cyberDpi = $cyber.deviceDpi
+        glassWidth = $glass.clientWidth
+        glassHeight = $glass.clientHeight
+        glassDpi = $glass.deviceDpi
+        cyberCpuMillisecondsPerSecond = $cyber.cpuMillisecondsPerSecond
+        glassCpuMillisecondsPerSecond = $glass.cpuMillisecondsPerSecond
         cpuDeltaMillisecondsPerSecond =
             [Math]::Round(
-                $gpu.cpuMillisecondsPerSecond -
-                $legacy.cpuMillisecondsPerSecond,
+                $glass.cpuMillisecondsPerSecond -
+                $cyber.cpuMillisecondsPerSecond,
                 3)
-        gpuPresentP95Milliseconds =
-            $gpu.presentIntervalP95Milliseconds
-        gpuPassP95Milliseconds =
-            $gpu.gpuPassP95Milliseconds
+        glassPresentP95Milliseconds =
+            $glass.presentIntervalP95Milliseconds
+        glassPassP95Milliseconds =
+            $glass.gpuPassP95Milliseconds
         compositorAgeP95Milliseconds =
-            $gpu.compositorFrameAgeP95Milliseconds
+            $glass.compositorFrameAgeP95Milliseconds
     }
 }
 
-$gpuRuns = @($runs | Where-Object mode -eq 'glass')
+$gpuRuns = @($runs)
 $checks = [ordered]@{
     pairedGeometryMatchesRequested = @(
         $runs | Where-Object {
@@ -532,10 +524,10 @@ $checks = [ordered]@{
         }).Count -eq 0
     pairedGeometryAndDpiUsable = @(
         $pairs | Where-Object {
-            $_.legacyWidth -ne $_.gpuWidth -or
-            $_.legacyHeight -ne $_.gpuHeight -or
-            $_.legacyDpi -le 0 -or
-            $_.legacyDpi -ne $_.gpuDpi
+            $_.cyberWidth -ne $_.glassWidth -or
+            $_.cyberHeight -ne $_.glassHeight -or
+            $_.cyberDpi -le 0 -or
+            $_.cyberDpi -ne $_.glassDpi
         }
     ).Count -eq 0
     pairedScreenMatchesConfigured = @(

@@ -29,28 +29,26 @@ namespace LiteMonitor.Tests
         };
 
         [Fact]
-        public void AbsentConfigurationFallsBackToLegacyWithCode()
+        public void AbsentConfigurationYieldsGpuUnavailableWithCode()
         {
             var decision = RenderingRoutePolicy.Decide(new(
                 Configuration: null,
-                GpuEffectsEnabled: true,
                 LiveBackgroundEnabled: true,
                 WdaCapturePolicyAccepted: true,
                 SafeMode: false));
 
-            Assert.Equal(RenderingRoute.Legacy, decision.Route);
+            Assert.Equal(RenderingRoute.GpuUnavailable, decision.Route);
+            Assert.Equal(RenderBackendKind.None, decision.EffectiveBackend);
             Assert.Equal("rendering_configuration_absent", decision.FallbackCode);
         }
 
         [Fact]
         public void InvalidGpuConfigurationYieldsPlaceholderWithCode()
         {
-            // material 不在支持清单 ⇒ Validate 至少产出一条错误 ⇒ GPU 主题占位（不派生经典外观）。
             var invalid = GpuConfig(material: "definitely_not_a_material");
 
             var decision = RenderingRoutePolicy.Decide(new(
                 Configuration: invalid,
-                GpuEffectsEnabled: true,
                 LiveBackgroundEnabled: true,
                 WdaCapturePolicyAccepted: true,
                 SafeMode: false));
@@ -61,23 +59,22 @@ namespace LiteMonitor.Tests
         }
 
         [Fact]
-        public void InvalidClassicRenderingKeepsLegacyRouteWithCode()
+        public void LegacyBackendIsRejectedAsInvalidWithCode()
         {
-            // 经典主题（backend=legacy）配置非法 ⇒ 仍走 legacy 渲染 + 诊断码。
             var invalid = new ThemeRenderingConfig
             {
-                Backend = ThemeRenderingConfig.LegacyBackend,
-                Material = "definitely_not_a_material"
+                Backend = "legacy",
+                Material = "legacy"
             };
 
             var decision = RenderingRoutePolicy.Decide(new(
                 Configuration: invalid,
-                GpuEffectsEnabled: true,
                 LiveBackgroundEnabled: true,
                 WdaCapturePolicyAccepted: true,
                 SafeMode: false));
 
-            Assert.Equal(RenderingRoute.Legacy, decision.Route);
+            Assert.Equal(RenderingRoute.GpuUnavailable, decision.Route);
+            Assert.Equal(RenderBackendKind.None, decision.EffectiveBackend);
             Assert.Equal("rendering_configuration_invalid", decision.FallbackCode);
         }
 
@@ -88,7 +85,6 @@ namespace LiteMonitor.Tests
         {
             var decision = RenderingRoutePolicy.Decide(new(
                 Configuration: GpuConfig(),
-                GpuEffectsEnabled: true,
                 LiveBackgroundEnabled: true,
                 WdaCapturePolicyAccepted: wdaAccepted,
                 SafeMode: true));
@@ -99,26 +95,10 @@ namespace LiteMonitor.Tests
         }
 
         [Fact]
-        public void GpuEffectsNotOptedInReportsCode()
-        {
-            var decision = RenderingRoutePolicy.Decide(new(
-                Configuration: GpuConfig(),
-                GpuEffectsEnabled: false,
-                LiveBackgroundEnabled: true,
-                WdaCapturePolicyAccepted: true,
-                SafeMode: false));
-
-            Assert.Equal(RenderingRoute.GpuUnavailable, decision.Route);
-            Assert.Equal("gpu_effects_opt_in_required", decision.FallbackCode);
-            Assert.False(decision.GpuPresentationRequested);
-        }
-
-        [Fact]
         public void WdaPolicyNotAcceptedFallsToFixedInputWithCode()
         {
             var decision = RenderingRoutePolicy.Decide(new(
                 Configuration: GpuConfig(),
-                GpuEffectsEnabled: true,
                 LiveBackgroundEnabled: true,
                 WdaCapturePolicyAccepted: false,
                 SafeMode: false));
@@ -131,11 +111,8 @@ namespace LiteMonitor.Tests
         [Fact]
         public void LayeredWindowCodeIsRetiredAndNeverProduced()
         {
-            // 方案 A（2026-10-24 步 0）：分层窗口**不得**再产生该原因码；
-            // 分层事实走 Errors 的 diagnostic_window_is_layered（见 RenderingTransitionStateTests）。
             var decision = RenderingRoutePolicy.Decide(new(
                 Configuration: GpuConfig(),
-                GpuEffectsEnabled: true,
                 LiveBackgroundEnabled: true,
                 WdaCapturePolicyAccepted: true,
                 SafeMode: false,
@@ -166,7 +143,6 @@ namespace LiteMonitor.Tests
 
             var decision = RenderingRoutePolicy.Decide(new(
                 Configuration: configuration,
-                GpuEffectsEnabled: true,
                 LiveBackgroundEnabled: true,
                 WdaCapturePolicyAccepted: true,
                 SafeMode: false));
@@ -188,7 +164,6 @@ namespace LiteMonitor.Tests
         {
             var decision = RenderingRoutePolicy.Decide(new(
                 Configuration: GpuConfig(),
-                GpuEffectsEnabled: true,
                 LiveBackgroundEnabled: true,
                 WdaCapturePolicyAccepted: true,
                 SafeMode: false));

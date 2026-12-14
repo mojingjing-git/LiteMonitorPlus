@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using LiteMonitor.Contracts;
 
 namespace LiteMonitor.Core;
@@ -11,34 +12,54 @@ namespace LiteMonitor.Core;
 /// </summary>
 internal sealed class HardwareSnapshotValueIndex
 {
-    private readonly Dictionary<string, List<MetricSample>> _samplesByKey;
+    private static readonly ConditionalWeakTable<HardwareSnapshot, HardwareSnapshotValueIndex> s_cache = new();
+
+    private readonly Dictionary<string, MetricSample> _firstSampleByKey;
+    private readonly Dictionary<string, List<MetricSample>>? _overflowByKey;
+
+    public static HardwareSnapshotValueIndex ForSnapshot(HardwareSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        return s_cache.GetValue(snapshot, static s => new HardwareSnapshotValueIndex(s));
+    }
 
     public HardwareSnapshotValueIndex(HardwareSnapshot snapshot)
     {
         Snapshot = snapshot ?? throw new ArgumentNullException(nameof(snapshot));
-        var samplesByKey = new Dictionary<string, List<MetricSample>>(StringComparer.OrdinalIgnoreCase);
-        var duplicateKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        IReadOnlyList<MetricSample> rawSamples = snapshot.Samples ?? Array.Empty<MetricSample>();
+        var firstSampleByKey = new Dictionary<string, MetricSample>(rawSamples.Count, StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, List<MetricSample>>? overflowByKey = null;
+        HashSet<string>? duplicateKeys = null;
 
-        foreach (MetricSample sample in snapshot.Samples ?? Array.Empty<MetricSample>())
+        for (int i = 0; i < rawSamples.Count; i++)
         {
+            MetricSample sample = rawSamples[i];
             if (sample is null || string.IsNullOrWhiteSpace(sample.Key)) continue;
 
-            if (!samplesByKey.TryGetValue(sample.Key, out List<MetricSample>? samples))
+            if (!firstSampleByKey.TryAdd(sample.Key, sample))
             {
-                samples = new List<MetricSample>(1);
-                samplesByKey.Add(sample.Key, samples);
-            }
-            else
-            {
+                duplicateKeys ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 duplicateKeys.Add(sample.Key);
-            }
 
-            samples.Add(sample);
+                overflowByKey ??= new Dictionary<string, List<MetricSample>>(StringComparer.OrdinalIgnoreCase);
+                if (!overflowByKey.TryGetValue(sample.Key, out List<MetricSample>? list))
+                {
+                    list = new List<MetricSample>(2) { firstSampleByKey[sample.Key], sample };
+                    overflowByKey[sample.Key] = list;
+                }
+                else
+                {
+                    list.Add(sample);
+                }
+            }
         }
 
-        _samplesByKey = samplesByKey;
-        AmbiguousKeys = new ReadOnlyCollection<string>(new List<string>(duplicateKeys));
-        GpuCount = CountGpus(snapshot.Samples ?? Array.Empty<MetricSample>());
+        _firstSampleByKey = firstSampleByKey;
+        _overflowByKey = overflowByKey;
+        AmbiguousKeys = duplicateKeys is { Count: > 0 }
+            ? new ReadOnlyCollection<string>(new List<string>(duplicateKeys))
+            : Array.Empty<string>();
+        GpuCount = CountGpus(rawSamples);
     }
 
     public HardwareSnapshot Snapshot { get; }
@@ -56,14 +77,26 @@ internal sealed class HardwareSnapshotValueIndex
     {
         sample = null;
         if (string.IsNullOrWhiteSpace(key) ||
-            !_samplesByKey.TryGetValue(key, out List<MetricSample>? samples) ||
-            samples.Count == 0)
+            !_firstSampleByKey.TryGetValue(key, out MetricSample? first))
         {
             return false;
         }
 
-        sample = samples[0];
+        sample = first;
         return true;
+    }
+
+    public IEnumerable<MetricSample> GetSamples(string key)
+    {
+        if (_overflowByKey?.TryGetValue(key, out List<MetricSample>? samples) == true)
+        {
+            foreach (MetricSample sample in samples)
+                yield return sample;
+        }
+        else if (_firstSampleByKey.TryGetValue(key, out MetricSample? sample))
+        {
+            yield return sample;
+        }
     }
 
     /// <summary>Returns the first sample matching both key and stable device identity.</summary>
@@ -71,23 +104,27 @@ internal sealed class HardwareSnapshotValueIndex
     {
         sample = null;
         if (string.IsNullOrWhiteSpace(key) ||
-            !_samplesByKey.TryGetValue(key, out List<MetricSample>? samples))
+            !_firstSampleByKey.TryGetValue(key, out MetricSample? first))
         {
             return false;
         }
 
-        if (stableDeviceId is null)
+        if (stableDeviceId is null || string.Equals(first.StableDeviceId, stableDeviceId, StringComparison.Ordinal))
         {
-            sample = samples.Count > 0 ? samples[0] : null;
-            return sample is not null;
+            sample = first;
+            return true;
         }
 
-        foreach (MetricSample candidate in samples)
+        if (_overflowByKey != null && _overflowByKey.TryGetValue(key, out List<MetricSample>? samples))
         {
-            if (string.Equals(candidate.StableDeviceId, stableDeviceId, StringComparison.Ordinal))
+            for (int i = 1; i < samples.Count; i++)
             {
-                sample = candidate;
-                return true;
+                MetricSample candidate = samples[i];
+                if (string.Equals(candidate.StableDeviceId, stableDeviceId, StringComparison.Ordinal))
+                {
+                    sample = candidate;
+                    return true;
+                }
             }
         }
 
@@ -139,8 +176,9 @@ internal sealed class HardwareSnapshotValueIndex
         int maxIndex = -1;
         bool hasUsableLegacyGpu = false;
 
-        foreach (MetricSample sample in samples)
+        for (int i = 0; i < samples.Count; i++)
         {
+            MetricSample sample = samples[i];
             if (sample is null || string.IsNullOrWhiteSpace(sample.Key)) continue;
 
             if (TryParseIndexedGpuKey(sample.Key, out int index))

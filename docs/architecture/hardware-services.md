@@ -9,16 +9,18 @@
 ## 1. 分层
 
 ```
-HardwareMonitor (主控，父目录)
-  └─ HardwareSamplingCoordinator   采样节拍与代次
-       └─ DemandRegistry            消费者需求登记
-  └─ HardwareValueProvider         对上层的取值入口
-       ├─ SensorMap → HardwareRules / SensorMatcher / FanMapper / ComponentProcessor
-       ├─ NetworkManager → NetworkAdapterSource / NetworkAddressCache / NetworkChangeSource / NetworkSampleFreshness
-       ├─ DiskManager
-       ├─ BatteryService
-       ├─ FpsCounter
-       └─ PerformanceCounterManager
+ApplicationHardwareRuntime (启动组合根，按模式选择进程内或 Host 硬件源，并提供独立本机 IP 查询)
+  └─ HardwareClientAdapter (进程内 IHardwareClient 实现)
+       └─ HardwareMonitor (主控，父目录)
+            ├─ HardwareSamplingCoordinator   采样节拍与代次
+            │    └─ DemandRegistry           消费者需求登记
+            └─ HardwareValueProvider         对上层的取值入口
+                 ├─ SensorMap → HardwareRules / SensorMatcher / FanMapper / ComponentProcessor
+                 ├─ NetworkManager → NetworkAdapterSource / NetworkAddressCache / NetworkChangeSource / NetworkSampleFreshness
+                 ├─ DiskManager
+                 ├─ BatteryService
+                 ├─ FpsCounter
+                 └─ PerformanceCounterManager
 ```
 
 ---
@@ -27,19 +29,20 @@ HardwareMonitor (主控，父目录)
 
 | 组件 | 职责 |
 |---|---|
+| `ApplicationHardwareRuntime` | 启动期组合根。确定唯一硬件源（默认模式构造 `HardwareMonitor` + `HardwareClientAdapter`，Host 模式仅构造 `PipeHardwareClient`），并提供带 15 秒 TTL 与 `NetworkAddressChanged` 失效的独立本机 IP 查询。 |
 | `HardwareMonitor` | 采集系统入口与总指挥。初始化 `Computer` 对象、管理 `Update` 循环、协调各子服务的生命周期（启动、暂停、重载、释放）。 |
-| `IHardwareCollector` | 采集层的就绪契约：是否已完成初始化、是否可以进行真实采集。 |
+| `IHardwareCollector` | 采集层的就绪与目录值刷新契约：暴露初始化状态、采集入口、传感器窗口需求通知（`SetSensorWindowDemand`）及按需目录实时值刷新（`RefreshCatalogValues`）。 |
 | `HardwareSamplingCoordinator` | 采样节拍与**采集代次**的推进者。代次只在发生真实采集后才递增；采样异常必须向上传播，由协调器计入失败集合。 |
 | `DemandRegistry` | 消费者需求登记。传感器的开启窗口由消费方显式登记与释放，不由界面遍历触发库更新。 |
 | `HardwareValueProvider` | 对上层提供统一的 `GetValue(key)` 入口。它不直接读取硬件，而是按 Key 的类型（`NET.`、`DISK.`、`CPU.` 等）分发到对应管理器，并处理缓存。 |
-| `HardwareClientAdapter` | 进程内模式的兼容桥：把旧式单桶需求调用适配到按消费者分桶的新需求模型。 |
+| `HardwareClientAdapter` | 进程内模式的 `IHardwareClient` 完整实现：桥接多消费者需求登记、同步传感器窗口需求到采集器，并在 `GetCatalogAsync` 时按需触发目录值刷新。 |
 
 ## 3. 快照与发布
 
 | 组件 | 职责 |
 |---|---|
 | `SnapshotPublisher` | 发布不可变快照批次。批次内一旦形成即不再变化；采集尚未完成第一次真实采集时返回空批次，缺失原因为 `initializing`，不伪造成功批次。 |
-| `CatalogPublisher` | 发布硬件目录。目录整体替换，读者不会看到半截状态。 |
+| `CatalogPublisher` | 发布硬件目录。目录整体替换，读者不会看到半截状态；目录传感器实时值仅在传感器窗口存在需求时按秒刷新，否则在读取目录时按需即时刷新。 |
 | `CommittedMemoryPublisher` | 发布已提交内存状态，带所属的采集代次。 |
 | `CommittedMemoryReader` | 读取已提交内存的原始数据源。 |
 

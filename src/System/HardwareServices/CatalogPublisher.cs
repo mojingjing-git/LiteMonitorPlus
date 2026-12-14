@@ -76,6 +76,18 @@ namespace LiteMonitor.SystemServices
             }
         }
 
+        public bool PublishSameVersionOwned(long version, HardwareCatalogEntry[] ownedEntries)
+        {
+            if (ownedEntries == null) throw new ArgumentNullException(nameof(ownedEntries));
+            lock (_gate)
+            {
+                if (version < _version) return false;
+                if (version == 0) return false;
+                Volatile.Write(ref _current, new HardwareCatalog(version, ownedEntries));
+                return true;
+            }
+        }
+
         /// <summary>
         /// 结构签名：只包含**结构**字段（不含值 / 峰值）。
         /// <para>★ 值变化不得让版本递增——否则每秒刷新都会把目录版本顶上去。</para>

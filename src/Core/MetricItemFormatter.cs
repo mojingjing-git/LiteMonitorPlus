@@ -21,7 +21,7 @@ namespace LiteMonitor.Core
         Func<string, double, double> GetProgressValue);
 
     /// <summary>格式化缓存全量快照（纯数据；UI 拥有并持有，P-B4 §4.3 的 ViewState 数据面）。</summary>
-    public sealed record MetricFormatterState(
+    public readonly record struct MetricFormatterState(
         float CachedDisplayValue = -99999f,
         (bool Ac, bool Charging) CachedPowerState = default,
         string CachedNormalText = "",
@@ -30,10 +30,13 @@ namespace LiteMonitor.Core
         string CachedUnitText = "",
         bool HasCustomUnit = false,
         int CachedColorState = 0,
-        double CachedPercent = 0.0);
+        double CachedPercent = 0.0)
+    {
+        public MetricFormatterState() : this(-99999f) { }
+    }
 
     /// <summary>一次格式化的产出：新缓存状态 + 当前上下文文本。</summary>
-    public sealed record MetricFormatterResult(MetricFormatterState State, string Text);
+    public readonly record struct MetricFormatterResult(MetricFormatterState State, string Text);
 
     /// <summary>
     /// B4-1 纯规则编排器（Plan B §4.3）：决定"何时刷新缓存、文本如何组装、颜色状态取谁"。
@@ -55,7 +58,8 @@ namespace LiteMonitor.Core
             int? pluginColorOverride,   // 插件项：解析后的状态值（无覆盖=0）；非插件项：null
             (bool Ac, bool Charging) currentPower,
             MetricFormatterState prev,
-            MetricFormatResolvers r)
+            MetricFormatResolvers r,
+            double? pluginPercentOverride = null)
         {
             if (r == null) throw new ArgumentNullException(nameof(r));
             key ??= "";
@@ -65,7 +69,7 @@ namespace LiteMonitor.Core
             string? userFormat = isHorizontal ? userFormatTaskbar : userFormatPanel;
             bool hasCustomUnit = !string.IsNullOrEmpty(userFormat);
 
-            // ── TextValue 路径（插件/仪表盘项）：不做缓存数值刷新，只补单位 ─────────────
+            // ── TextValue 路径（插件/仪表盘项）：不做缓存数值刷新，只补单位与插件进度 ───────
             if (textValue != null)
             {
                 var ctx = isHorizontal ? MetricFormatContext.Taskbar : MetricFormatContext.Panel;
@@ -77,9 +81,12 @@ namespace LiteMonitor.Core
                     : textValue;
 
                 // 插件项颜色由 override 决定（无覆盖=0）；非插件项颜色保持原值
-                // （与既有行为一致：该路径不触碰非插件颜色）。其余缓存原样保留。
+                // （与既有行为一致：该路径不触碰非插件颜色）。插件显式声明可视化比例时同步更新 CachedPercent。
                 int color = pluginColorOverride ?? prev.CachedColorState;
-                var kept = prev with { HasCustomUnit = hasCustomUnit, CachedColorState = color };
+                double pct = pluginPercentOverride.HasValue && double.IsFinite(pluginPercentOverride.Value)
+                    ? Math.Clamp(pluginPercentOverride.Value, 0.0, 1.0)
+                    : prev.CachedPercent;
+                var kept = prev with { HasCustomUnit = hasCustomUnit, CachedColorState = color, CachedPercent = pct };
                 return new MetricFormatterResult(kept, text);
             }
 

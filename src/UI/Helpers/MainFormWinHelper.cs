@@ -137,31 +137,8 @@ namespace LiteMonitor.src.UI.Helpers
         /// <para>★ 用途：置顶恢复的<b>抑制</b>条件 —— 用户正在看全屏内容时，
         /// 看门狗不得把悬浮窗插到全屏窗口上面（规格：尊重全屏行为、不压安全桌面）。</para>
         /// </summary>
-        public static bool IsForegroundCoveringMonitor(IntPtr ourHandle)
-        {
-            if (ourHandle == IntPtr.Zero) return false;
-
-            try
-            {
-                IntPtr foreground = GetForegroundWindow();
-                if (foreground == IntPtr.Zero || foreground == ourHandle) return false;
-
-                if (!GetWindowRect(foreground, out RECT fg)) return false;
-
-                Screen? screen = Screen.FromHandle(ourHandle);
-                if (screen == null) return false;
-
-                Rectangle bounds = screen.Bounds;
-                return fg.left <= bounds.Left &&
-                       fg.top <= bounds.Top &&
-                       fg.right >= bounds.Right &&
-                       fg.bottom >= bounds.Bottom;
-            }
-            catch
-            {
-                return false;
-            }
-        }
+        public static bool IsForegroundCoveringMonitor(IntPtr ourHandle) =>
+            LiteMonitor.UI.Helpers.Win32FullscreenActivityDetector.IsWindowCoveredByFullscreen(ourHandle);
 
         /// <summary>
         /// 应用 / 摘除置顶。
@@ -209,11 +186,14 @@ namespace LiteMonitor.src.UI.Helpers
                     while (current < targetOpacity)
                     {
                         await Task.Delay(16).ConfigureAwait(false);
-                        _form.BeginInvoke(new Action(() => 
+                        _form.BeginInvoke(new Action(() =>
                         {
                             current += 0.05;
                             if (current > targetOpacity) current = targetOpacity;
-                            _form.Opacity = current;
+                            if (_form is MainForm mf)
+                                mf.SetWindowOpacity(current);
+                            else
+                                _form.Opacity = current;
                         }));
                         if (current >= targetOpacity) break;
                     }
@@ -229,11 +209,20 @@ namespace LiteMonitor.src.UI.Helpers
         {
             try
             {
+                if (_form.IsDisposed || !_form.IsHandleCreated) return;
                 int ex = GetWindowLong(_form.Handle, GWL_EXSTYLE);
+                bool isNoRedirection = _form is MainForm mf && mf.HasNoRedirectionBitmapStyle;
                 if (enable)
+                {
                     SetWindowLong(_form.Handle, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT | WS_EX_LAYERED);
+                }
                 else
-                    SetWindowLong(_form.Handle, GWL_EXSTYLE, ex & ~WS_EX_TRANSPARENT);
+                {
+                    int cleared = (isNoRedirection || _form.Opacity >= 0.999)
+                        ? ex & ~(WS_EX_TRANSPARENT | WS_EX_LAYERED)
+                        : ex & ~WS_EX_TRANSPARENT;
+                    SetWindowLong(_form.Handle, GWL_EXSTYLE, cleared);
+                }
             }
             catch { }
         }
@@ -243,25 +232,9 @@ namespace LiteMonitor.src.UI.Helpers
         // =================================================================
 
         /// <summary>
-        /// 当前窗口是否处于**分层窗口**状态（<c>WS_EX_LAYERED</c>）。
-        /// <para>★ <b>不要再按"分层 ⇒ 降级为 <c>GpuFixedInput</c>"来改这里。</b>
-        /// 那条硬闸来自 T02 合同 §10 GPU-003，其前提"<c>WS_EX_LAYERED</c> 与
-        /// <c>WDA_EXCLUDEFROMCAPTURE</c> 互斥"已被 2026-10-24 步 0 实机实验<b>证伪</b>：
-        /// legacy 路线在同一块分层窗口（<c>Opacity=0.85</c>）上成功抓到实时背景，
-        /// 亲和性全程保持 <c>0x11</c>。按<b>方案 A</b>，分层判定已被降级为
-        /// <b>纯诊断</b>——<c>RenderingRoutePolicy.Decide</c> 不再因分层改变路由，
-        /// 只追加诊断条目 <c>diagnostic_window_is_layered</c>
-        /// （见 <c>src/Rendering/Configuration/RenderingRoutePolicy.cs:122-131</c>）。
-        /// 原因码 <c>wda_capture_policy_unsupported_on_layered_window</c> 已随之作废，
-        /// 全仓仅剩 <c>docs/</c> 的历史记录，生产代码不再产生该码。</para>
-        /// <para>★ 本方法**只读**，绝不修改 ex-style（合同 §1.3 明确否决"顺手清 WS_EX_LAYERED"）。</para>
-        /// <para>★ 期望状态 = <c>Opacity &lt; 1 || ClickThrough</c>（合同 §4 步 7 / GPU-003）：
-        /// 重建后新 HWND 的 <c>WS_EX_LAYERED</c> 由 <c>CreateParams</c> 按配置决定 ⇒ 旧残留**不继承**。</para>
-        /// <para>★ 消费方：<c>RenderingRouteRequest.WindowIsLayered</c>（路由诊断）与
-        /// <c>src/UI/Settings/RenderingRouteStatusView.cs</c>（设置页状态行，经
-        /// MainPanelPage 摘要行 / SystemHardwarPage 诊断卡消费）。
-        /// 注意：<c>RenderingRouteDecision.Errors</c> 目前<b>没有生产消费者</b>，
-        /// 状态行走的是本方法这条独立路径。</para>
+        /// 只读检测主窗体当前是否带有 <c>WS_EX_LAYERED</c> 扩展样式（纯诊断读数，不改变 GPU 路由）。
+        /// DirectComposition 模式使用 <c>WS_EX_NOREDIRECTIONBITMAP</c> 与着色器透明度；
+        /// 仅点击穿透或非 DComp 占位模式透明度 &lt; 100% 时会带有该样式位。
         /// </summary>
         public bool IsWindowLayered()
         {

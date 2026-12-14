@@ -118,20 +118,83 @@ public static class SceneMaterialLayoutBuilder
             throw new ArgumentOutOfRangeException(nameof(physicalWidth));
         }
 
-        SceneGroup[] groups = scene.Groups
-            .OrderBy(group => group.Order)
-            .Take(MaximumGroups)
-            .ToArray();
+        int groupCount = scene.Groups.Length;
         float scale = scene.Dpi / 96.0f;
         Vector4[] panels = new Vector4[MaximumGroups];
-        for (int index = 0; index < groups.Length; index++)
+        int selectedCount = 0;
+
+        bool mergeOverflowHorizontalStrip =
+            groupCount > MaximumGroups &&
+            IsHorizontalColumnGroups(scene.Groups);
+
+        if (mergeOverflowHorizontalStrip)
         {
-            SceneGroup group = groups[index];
-            panels[index] = new Vector4(
-                (float)group.Bounds.X * scale + 1,
-                (float)group.Bounds.Y * scale + 1,
-                Math.Max(0, (float)group.Bounds.Width * scale - 2),
-                Math.Max(0, (float)group.Bounds.Height * scale - 2));
+            // 横屏列数超过着色器 12 槽位上限时，保持 464B 常量缓冲契约不变，
+            // 在 CPU 侧将全部横排列合并为 1 块连续外包横条卡片，避免第 13 列起缺失材质底板。
+            double minX = double.PositiveInfinity;
+            double minY = double.PositiveInfinity;
+            double maxRight = double.NegativeInfinity;
+            double maxBottom = double.NegativeInfinity;
+            for (int i = 0; i < groupCount; i++)
+            {
+                LogicalRect b = scene.Groups[i].Bounds;
+                if (b.Width <= 0 || b.Height <= 0) continue;
+                minX = Math.Min(minX, b.X);
+                minY = Math.Min(minY, b.Y);
+                maxRight = Math.Max(maxRight, b.X + b.Width);
+                maxBottom = Math.Max(maxBottom, b.Y + b.Height);
+            }
+
+            if (double.IsFinite(minX) && maxRight > minX && maxBottom > minY)
+            {
+                panels[0] = new Vector4(
+                    (float)minX * scale + 1,
+                    (float)minY * scale + 1,
+                    Math.Max(0, (float)(maxRight - minX) * scale - 2),
+                    Math.Max(0, (float)(maxBottom - minY) * scale - 2));
+                selectedCount = 1;
+            }
+        }
+        else
+        {
+            Span<int> selectedIndices = stackalloc int[MaximumGroups];
+            for (int i = 0; i < groupCount; i++)
+            {
+                int order = scene.Groups[i].Order;
+                if (selectedCount == MaximumGroups &&
+                    order >= scene.Groups[selectedIndices[selectedCount - 1]].Order)
+                {
+                    continue;
+                }
+
+                int insertAt = selectedCount < MaximumGroups ? selectedCount : MaximumGroups - 1;
+                while (insertAt > 0 && order < scene.Groups[selectedIndices[insertAt - 1]].Order)
+                {
+                    insertAt--;
+                }
+
+                int limit = Math.Min(selectedCount, MaximumGroups - 1);
+                for (int move = limit; move > insertAt; move--)
+                {
+                    selectedIndices[move] = selectedIndices[move - 1];
+                }
+
+                selectedIndices[insertAt] = i;
+                if (selectedCount < MaximumGroups)
+                {
+                    selectedCount++;
+                }
+            }
+
+            for (int index = 0; index < selectedCount; index++)
+            {
+                SceneGroup group = scene.Groups[selectedIndices[index]];
+                panels[index] = new Vector4(
+                    (float)group.Bounds.X * scale + 1,
+                    (float)group.Bounds.Y * scale + 1,
+                    Math.Max(0, (float)group.Bounds.Width * scale - 2),
+                    Math.Max(0, (float)group.Bounds.Height * scale - 2));
+            }
         }
 
         MaterialRuntimeSettings settings =
@@ -259,7 +322,7 @@ public static class SceneMaterialLayoutBuilder
                 contentRectangle.Height),
             State = new Vector4(
                 (float)backgroundMode,
-                groups.Length,
+                selectedCount,
                 scale,
                 0),
             // PresetStyle.x = GpuVisualPreset 数值（shader 按字面量 1/2/3 分支，两侧需同步）；
@@ -279,10 +342,29 @@ public static class SceneMaterialLayoutBuilder
             PaletteBorder = ToVector4(settings.PaletteBorder),
             PaletteAccent = ToVector4(settings.PaletteAccent)
         };
-        return new SceneMaterialLayout(constants, groups.Length)
+        return new SceneMaterialLayout(constants, selectedCount)
         {
             BackgroundMode = backgroundMode
         };
+    }
+
+    private static bool IsHorizontalColumnGroups(
+        System.Collections.Immutable.ImmutableArray<SceneGroup> groups)
+    {
+        if (groups.Length == 0)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < groups.Length; i++)
+        {
+            if (!groups[i].StableId.StartsWith("hx:", StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static Vector4 ToVector4(RgbaColor color) =>

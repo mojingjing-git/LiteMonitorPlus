@@ -123,9 +123,10 @@ namespace LiteMonitor.Tests
             //     测试宿主里以 ThemeManager 的发现性检查替代"应用"断言
             //     （IsGpuTheme 读盘判别路线声明，无全局副作用）。
             var themeIndex = await ThemeMarket.FetchIndexAsync();
-            if (themeIndex.Themes.Count > 0)
+            var themeEntry = themeIndex.Themes.FirstOrDefault(t =>
+                string.Equals(t.Route, "gpu", StringComparison.OrdinalIgnoreCase));
+            if (themeEntry != null)
             {
-                var themeEntry = themeIndex.Themes[0];
                 Console.WriteLine($"[13] 目标主题：{themeEntry.Id} v{themeEntry.Version} route={themeEntry.Route}");
                 string themeFile = Path.Combine(ThemeMarket.ThemesDir, themeEntry.Id + ".json");
                 if (File.Exists(themeFile)) File.Delete(themeFile);
@@ -133,16 +134,14 @@ namespace LiteMonitor.Tests
                 await ThemeMarket.InstallAsync(themeEntry);
                 Assert.True(File.Exists(themeFile), "主题安装后未落盘");
                 Assert.NotNull(ThemeMarketState.Find(themeEntry.Id));
-                Assert.Equal(
-                    string.Equals(themeEntry.Route, "gpu", StringComparison.OrdinalIgnoreCase),
-                    ThemeManager.IsGpuTheme(themeEntry.Id));
+                Assert.True(ThemeManager.IsGpuTheme(themeEntry.Id));
                 Console.WriteLine("[13] 主题安装成功且被 ThemeManager 发现（路线判别一致）");
 
                 // 卸载（守卫：恰为当前主题时先切出厂默认再删）
                 var cfg = Settings.Load();
                 bool themeOk = ThemeMarket.TryUninstall(themeEntry, () =>
                 {
-                    cfg.Skin = "DarkFlat_Classic";
+                    cfg.Skin = ThemeManager.DefaultSkin;
                     cfg.Save();
                 }, out var themeReason);
                 Assert.True(themeOk, "主题卸载失败: " + themeReason);

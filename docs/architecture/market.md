@@ -2,7 +2,7 @@
 
 本文描述 LiteMonitor++ 插件市场与主题市场的架构：两个市场共用的远端索引契约、下载源的信任边界与地址校验规则、内容完整性的判定口径、安装与卸载的落盘事务与崩溃恢复、路径安全约束、主题包形态与主题校验错误码、卸载守卫、市场页的两层现场渲染，以及外部插件仓库的目录与贡献规范。
 
-适用范围是 `src/Plugins`（`PluginMarket`、`ThemeMarket`、`ThemeMarketValidator`、`PluginMarketInstallCore`、`PluginMarketUninstallCore`、`MarketFileIo`、`PluginMarketState`、`ThemeMarketState`）、`src/UI/Settings`（`PluginMarketPage`、`ThemePreviewService`、`MarketPageCache`）、`src/ThemeEditor`（`ThemePreviewControl`、`GpuThemePreviewControl`、`PreviewFrameSource`）、`src/Core/ThemeManager.cs` 的主题发现逻辑，以及 `src/Cli/Program.cs` 提供的校验命令。插件的声明式执行模型与沙箱配额、主题文件的字段语义与渲染参数取值域，均不在本文范围。
+适用范围是 `src/Plugins`（`PluginMarket`、`ThemeMarket`、`ThemeMarketValidator`、`PluginMarketInstallCore`、`PluginMarketUninstallCore`、`MarketFileIo`、`PluginMarketState`、`ThemeMarketState`）、`src/UI/Settings`（`PluginMarketPage`、`ThemePreviewService`、`MarketPageCache`）、`src/ThemeEditor`（`ThemePreviewControl`、`GpuThemePreviewControl`）、`src/Core/ThemeManager.cs` 的主题发现逻辑，以及 `src/Cli/Program.cs` 提供的校验命令。插件的声明式执行模型与沙箱配额、主题文件的字段语义与渲染参数取值域，均不在本文范围。
 
 ---
 
@@ -17,7 +17,7 @@
 - 两类资产共用同一套下载源白名单、同一套摘要口径、同一套安装事务与崩溃恢复机制。
 - 差异只体现在三处：落盘目录、落盘文件名规则、内容校验规则。
 
-⇒ 主题市场不是插件市场的特例分支，而是同一套市场机制在「资产类型」维度上的一个取值。
+⇒ 主题市场与插件市场共用同一套市场基础设施，通过资产类型区分落盘目录、文件名规则与内容校验。
 
 ### 1.2 组件与职责
 
@@ -105,12 +105,13 @@
 | `download_url` / `page_url` | 载荷下载地址 / 目录页 |
 | `sha256` | 载荷原始字节的 SHA-256 |
 | `size` | 载荷字节数 |
-| `route` | 渲染路线声明，`gpu` / `legacy`，缺省 `legacy` |
-| `material` | 材质声明，`liquid_glass` / `cyber_punk` / `legacy`，缺省 `legacy` |
+| `route` | 渲染路线声明，仅支持 `gpu` |
+| `material` | 兼容材质声明，`liquid_glass` 或 `cyber_punk` |
+| `family` | 着色器家族声明（加法可选字段）：`liquid_glass` / `cyber_hud` / `vapor_synth` / `nixie_brass` / `crt_terminal` / `frosted_minimal` |
 | `status` | 缺省 `ok` |
 | `verified` | 是否经实机验证 |
 
-`route` 与 `material` 不是自由文本：它们必须与载荷内 `rendering.backend` / `rendering.material` 互验一致，不一致即拒绝安装。
+`route` 与 `material` 必须与载荷内 `rendering.backend` / `rendering.material` 互验一致，`family`（存在时）须与 `rendering.family` 一致，不一致即拒绝安装。
 
 ### 2.5 插件载荷清单格式
 
@@ -374,10 +375,10 @@
 | 6 | 根节点为对象 | `theme_root_not_object` |
 | 7 | 属性名与字符串值都不含 `http://` / `https://` | `theme_remote_reference` |
 | 8 | 已知颜色字段全部可解析 | `theme_color_invalid` |
-| 9 | 索引声明路线为 `gpu` 或 `legacy` | `theme_route_invalid` |
-| 10 | 索引声明材质为 `liquid_glass` / `cyber_punk` / `legacy` | `theme_material_invalid` |
-| 11 | `rendering` 段为对象或缺省 | `theme_rendering_invalid` |
-| 12 | `rendering.backend` 存在且为字符串 | `theme_rendering_backend_missing` |
+| 9 | 索引声明路线为 `gpu` | `theme_route_invalid` |
+| 10 | 索引声明材质为 `liquid_glass` 或 `cyber_punk` | `theme_material_invalid` |
+| 11 | `rendering` 段存在且为对象 | `theme_rendering_required` / `theme_rendering_invalid` |
+| 12 | `rendering.backend` 存在且为字符串 `"gpu"` | `theme_rendering_backend_missing` / `theme_route_mismatch` |
 | 13 | `rendering.backend` 与索引路线一致 | `theme_route_mismatch` |
 | 14 | `rendering.material` 与索引材质一致 | `theme_material_mismatch` |
 | 15 | `rendering` 段通过渲染配置校验 | `theme_rendering_invalid` |
@@ -387,8 +388,7 @@
 
 关键口径：
 
-- `rendering` 段缺省或为 `null` 时，按纯 legacy 主题解释，此时索引声明的路线与材质必须都是 `legacy`，否则报 `theme_route_mismatch`。
-- 路线只有 `gpu` 与 `legacy` 两个取值：`route` 声明为其它值（含 `fallback`）一律 `theme_route_invalid`。一条 `route` 描述的是主题类型，不是"某种情况下的替代呈现"。
+- 主面板仅接受 GPU 主题：缺失 `rendering` 段或 `rendering` 为 `null` 时一律报 `theme_rendering_required`；索引 `route` 声明非 `gpu`（含 `legacy`、`fallback`）一律报 `theme_route_invalid`；`material` 仅允许 `liquid_glass` 与 `cyber_punk`。
 - 第 15 条复用 `ThemeRenderingConfig.Validate()` 的全规则集，不另立弱口径。
 - 颜色检查只在主程序侧参与；命令行与市场校验器共用的共享编译配置不执行该检查，其余规则完全一致。校验对象是 `color` 与 `backdrop` 两段内的已知颜色字段，`rendering` 段里的任何键都不按颜色解析。
 
@@ -397,7 +397,7 @@
 `src/Cli/Program.cs` 提供一条命令：
 
 ```
-theme-validate --path=<file> [--route=gpu|legacy] [--material=liquid_glass|cyber_punk|legacy] [--declared-size=<bytes>]
+theme-validate --path=<file> [--route=gpu] [--material=liquid_glass|cyber_punk] [--declared-size=<bytes>]
 ```
 
 - 标准输出恰好一个 JSON 对象，字段为 `ok`、`command`、`path`、`route`、`material`、`error_code`、`message`；标准错误一行人类可读摘要。
@@ -445,7 +445,7 @@ theme-validate --path=<file> [--route=gpu|legacy] [--material=liquid_glass|cyber
 - 调用方没有提供切换手段 ⇒ 卸载失败；
 - 切换过程中抛出异常 ⇒ 文件不删，安装记录保留。
 
-市场页注入的切换动作把 `Settings.Skin` 指向出厂默认主题 `RefinedDark`，经 `AppActions.ApplyThemeAndLayoutWithResult` 应用，并要求运行时主题模块的应用结果为成功，否则视为切换失败。
+市场页注入的切换动作把 `Settings.Skin` 指向出厂默认 GPU 主题 `LiquidGlass_GPU`（`ThemeManager.DefaultSkin`），经 `AppActions.ApplyThemeAndLayoutWithResult` 应用，并要求运行时主题模块的应用结果为成功，否则视为切换失败。
 
 卸载与切换的顺序保证：记录保持与文件删除必须同进同退——切换成功但卸载失败时，原文件与安装记录保留，当前画面可以保持备用主题，界面如实提示失败，不得报告整项成功。
 
@@ -463,17 +463,17 @@ theme-validate --path=<file> [--route=gpu|legacy] [--material=liquid_glass|cyber
 
 主题列表的每一行带一张卡片快照，由 `ThemePreviewService` 提供：
 
-- **磁盘缓存**：目录为 `%LocalAppData%\LiteMonitor++\theme-previews`，缓存文件名为**格式版本前缀 + 主题 id + 摘要前 12 位**（`v2-{id}-{sha前12}.png`），尺寸 360×200，总量上限 50 MB，超限时按写入时间从旧到新淘汰。摘要变化时键自动变化 ⇒ 版本更新会让旧快照失效；快照的**渲染语义**变化时递增版本前缀（`CacheFormatVersion`）⇒ 上一代产物整体失效，不会继续展示旧渲染路线的图。
+- **磁盘缓存**：目录为 `%LocalAppData%\LiteMonitor++\theme-previews`，缓存文件名为**格式版本前缀 + 主题 id + 摘要前 12 位**（`v3-{id}-{sha前12}.png`），尺寸 360×200，总量上限 50 MB，超限时按写入时间从旧到新淘汰。摘要变化时键自动变化，版本更新会让旧快照失效；快照的**渲染语义**变化时递增版本前缀（`CacheFormatVersion`），上一代产物整体失效，不会继续展示旧渲染路线的图。
 - **命中缓存**同步回调；未命中则入队，由串行泵处理：下载在后台线程，渲染回到 UI 线程；同一个主题 id 不重复排队。
-- **GPU 主题**走离屏渲染：隐藏宿主窗体 + `GpuThemePreviewControl.TryCaptureOnce`，同步渲一帧并从 GPU 帧缓冲回读 PNG。快照的 GPU 判据是 `rendering.backend == "gpu"` **且**该段整段通过校验；校验不过的条目按 legacy 通道出快照。离屏宿主使用一次性临时目录的启动守卫，不污染生产的持久状态，释放即删除该临时目录。
-- **legacy 主题**走 `ThemePreviewControl.RenderPreview`，用正式渲染管线画到内存位图。
-- **GPU 主题在本机不可用**（`GpuCapabilityProbe` 判定不是 `Available`，或进程处于安全模式）⇒ 回调 `null`，卡片显示占位，不产出任何示意图。**占位结果不落缓存**：本机 GPU 转为可用后，同一主题会重新走渲染并按需写入缓存。
+- **离屏 GPU 渲染**：隐藏宿主窗体 + `GpuThemePreviewControl.TryCaptureOnce`，同步渲一帧并从 GPU 帧缓冲回读 PNG。快照要求 `rendering.backend == "gpu"` **且**该段整段通过校验；非 GPU 或校验不通过的条目直接返回 `null` 占位且不落缓存。离屏宿主使用一次性临时目录的启动守卫，不污染生产的持久状态，释放即删除该临时目录。
+- **本机 GPU 不可用**（`GpuCapabilityProbe` 判定非 `Available`，或进程处于安全模式）⇒ 回调 `null`，卡片显示占位，不产出任何示意图。**占位结果不落缓存**：本机 GPU 转为可用后，同一主题会重新走渲染并按需写入缓存。
 - 快照生成失败（下载失败、载荷解析失败、渲染抛异常、回读产物校验失败）同样回调 `null` 且不落缓存，与「本机不可用」是同一张占位卡。
-- 卡片行的路线徽标显示条目声明的 `GPU · 材质` 或 `Legacy · 材质`；下载与安装与本机能力无关，不可用的只是缩略图。
+- 卡片行的路线徽标优先显示条目声明的 `GPU · 家族`（缺省 `family` 时回退显示 `GPU · 材质`）；索引中的非 GPU 主题在校验与安装时被拒绝。
+- 卡片快照由 `ThemePreviewService` 通过纯离屏 `OffscreenThemeRenderer` 生成并按内容摘要缓存。
 
 ### 8.3 选中层
 
-- 任一时刻市场页只保留**唯一活跃**的实时预览实例（`ThemePreviewControl`）。选中主题时先释放旧实例再建立新的。
+- 任一时刻市场页只保留**唯一活跃**的实时预览实例（`ThemePreviewControl`，内部托管 `GpuThemePreviewControl`）。选中主题时先释放旧实例再建立新的。
 - 载荷在后台线程下载，完成后回到 UI 线程写入预览。
 - **代次守卫**：写入前必须同时满足「页面代次未变」与「预览实例仍是当前实例」，否则丢弃该回调并计数。离开页面、切换类别即释放活跃预览，释放后到达的回调不得复活预览。
 - 卡片层与选中层互不干扰：预览宿主与列表数据解耦，列表重建不影响正在进行的选中层预览。
@@ -482,12 +482,11 @@ theme-validate --path=<file> [--route=gpu|legacy] [--material=liquid_glass|cyber
 
 预览**一律使用程序化背景与演示数据，绝不抓取真实桌面**：
 
-- legacy 预览由 `ThemePreviewControl` 的预览专用帧来源提供固定样例图，该帧来源不含任何抓屏调用；玻璃路线叠加「预览样例图（非实时桌面捕获）」提示。
-- GPU 预览由 `GpuThemePreviewControl` 承担，它不构造任何抓屏源，渲染输入固定，场景通知标记为「GPU PREVIEW / FIXED INPUT / CAPTURE 0」。
+- 卡片快照与选中层实时预览均由 `GpuThemePreviewControl` 承担，不构造任何抓屏源，渲染输入固定，场景通知标记为 `GPU PREVIEW / FIXED INPUT / CAPTURE 0`。
 - 演示分组由 `ThemePreviewControl.CreateMockGroups` 生成固定数值。
-- GPU 预览失败或本机不可用时，卡片层不改用另一种外观补位：回调 `null` 显示占位卡。GPU 主题的 GPU 呈现只发生在卡片快照的离屏渲染通道；选中层的实时预览由 `ThemePreviewControl` 按 GDI 同源管线绘制主题本体的 `color.*`，与生产面板的 GPU 材质效果不同。
+- GPU 预览失败或本机不可用时，卡片层与选中层均显示中性占位与原因码，不退回任何其他外观。
 
-⇒ 预览呈现的是主题在固定输入下的观感，**不承诺**真实桌面折射效果；界面上的提示文案与这一口径保持一致。
+⇒ 预览呈现的是主题在固定输入下的观感，不承诺真实桌面折射效果；界面上的提示文案与这一口径保持一致。
 
 ### 8.5 安装状态
 
@@ -545,7 +544,7 @@ awesome-litemonitor-plugins/
 
 - `index.json` 是**生成产物**，禁止手工编辑；`PLUGINS.md` 与 `THEMES.md` 同理。
 - 插件生成器校验目录名合法性、与内置名单冲突、目录重复、`plugin.json` 存在、`README.md` 存在、`id` 与目录名一致、`meta` 的 `name` / `description` / `author` / `version` 非空；双语字段缺失、`outputs[].label_en`、`outputs[].short_label_en`（原始值非空时）、`inputs[].label_en` 缺失产出**警告**；README 缺少 `## 功能说明`、`## 输出项`、`## 注意事项` 产出**错误**；`## 配置项` 在插件有 `inputs` 时是错误、无 `inputs` 时是警告；`## 使用说明` 缺失是警告。
-- 主题生成器校验目录名合法与唯一、`theme.json` 与 `README.md` 存在、严格 UTF-8、合法 JSON、顶层为对象、不含远程 `http(s)` 引用、体积 ≤ 256 KiB、`rendering.backend` 与 `rendering.material` 取值合法。
+- 主题生成器强制校验纯 GPU 路线：目录名合法与唯一、`theme.json` 与 `README.md` 存在、严格 UTF-8、合法 JSON、顶层为对象、不含远程 `http(s)` 引用、体积 ≤ 256 KiB、`rendering.version == 1`、`rendering.backend == "gpu"`、`rendering.family` 与 `rendering.material` 取值合法且互相匹配，并向索引写入加法字段 `family`。
 - 主题载荷里有两个互不相同的版本字段：顶层 `version` 是**主题格式版本**（整数），`market.version` 是**发布版本**（字符串）。索引的 `version` 取 `market.version`；两者不得互相猜测。
 - 索引条目的 URL 由固定仓库、固定分支、合法 id 与固定文件名**构造**，不采用投稿者给出的任意下载地址。`sha256` 与 `size` 由生成器对最终载荷字节计算。
 - `schema` 保持为 1（§2.2）；`total` 是插件条目数，`themes_total` 是主题条目数，两个计数互不覆盖。主题生成器只写顶层 `themes` 与 `themes_total` 附加段，插件段原样保留。

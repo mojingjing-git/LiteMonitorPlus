@@ -998,5 +998,55 @@ namespace LiteMonitor.Tests
         {
             Assert.Equal(1000, HardwareSamplingCoordinator.MinimumPeriodMs);
         }
+
+        [Fact]
+        public async Task 落定或完成回调首轮抛异常仍释放运行锁_后续采集正常推进()
+        {
+            var clock = new FakeTimeProvider();
+            int sampleCount = 0;
+            int settledRound = 0;
+            int completedRound = 0;
+            var errors = new List<Exception>();
+            var firstCompleted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var secondCompleted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            var coordinator = new HardwareSamplingCoordinator(
+                periodProvider: () => 1000,
+                sampler: ct =>
+                {
+                    Interlocked.Increment(ref sampleCount);
+                    return Task.CompletedTask;
+                },
+                timeProvider: clock,
+                onCollectionSettled: generation =>
+                {
+                    if (Interlocked.Increment(ref settledRound) == 1)
+                    {
+                        throw new InvalidOperationException("首轮落定回调异常");
+                    }
+                },
+                onCollectionCompleted: (generation, success) =>
+                {
+                    int n = Interlocked.Increment(ref completedRound);
+                    if (n == 1)
+                    {
+                        firstCompleted.TrySetResult(success);
+                        throw new InvalidOperationException("首轮完成回调异常");
+                    }
+                    secondCompleted.TrySetResult(success);
+                },
+                errorLogger: (source, ex) => { lock (errors) { errors.Add(ex); } });
+            coordinator.SetReady(true);
+
+            Assert.True(await coordinator.RequestCollectionAsync());
+            Assert.True(await firstCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+
+            clock.Advance(TimeSpan.FromSeconds(1));
+            Assert.True(await coordinator.RequestCollectionAsync());
+            Assert.True(await secondCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.Equal(2, sampleCount);
+            Assert.Equal(2, completedRound);
+            Assert.True(errors.Count >= 1);
+        }
     }
 }

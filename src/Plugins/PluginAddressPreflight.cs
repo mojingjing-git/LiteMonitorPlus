@@ -74,17 +74,23 @@ namespace LiteMonitor.src.Plugins
                     PluginSandboxReasons.TargetUnresolvable,
                     $"目标主机 {host} 未解析到任何地址，请求未发出。");
 
-            PluginAddressClass[] classes = addresses
-                .Select(PluginAddressPolicy.Classify)
-                .Distinct()
-                .ToArray();
+            bool hasLocalScope = false;
+            for (int i = 0; i < addresses.Length; i++)
+            {
+                PluginAddressClass cls = PluginAddressPolicy.Classify(addresses[i]);
+                if (PluginAddressPolicy.IsForbiddenAlways(cls))
+                {
+                    throw new PluginSandboxException(
+                        PluginSandboxReasons.AddressPolicyDenied,
+                        $"目标 {host} 解析到禁止访问的地址类别（云元数据/链路本地/未指定地址），请求未发出。");
+                }
+                if (PluginAddressPolicy.IsLocalScope(cls))
+                {
+                    hasLocalScope = true;
+                }
+            }
 
-            if (classes.Any(PluginAddressPolicy.IsForbiddenAlways))
-                throw new PluginSandboxException(
-                    PluginSandboxReasons.AddressPolicyDenied,
-                    $"目标 {host} 解析到禁止访问的地址类别（云元数据/链路本地/未指定地址），请求未发出。");
-
-            if (classes.Any(PluginAddressPolicy.IsLocalScope))
+            if (hasLocalScope)
             {
                 bool authorized;
                 if (LocalAuthOverrideForTests != null)

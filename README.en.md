@@ -60,9 +60,9 @@ Supports horizontal / vertical / taskbar / web display, theme switching, multipl
 
 | Feature | Description |
 |---|---|
-| Custom themes | Define colors, fonts, spacing, corner radius, and more through JSON; themes are extensible and reusable. Theme system v2 is easier to maintain. |
-| **Theme Studio** | Visually edit every theme property: color scheme, material parameters, layout, corner radius, refraction and blur strength — with live preview and theme package export. |
-| **Theme Market** | Browse a remote theme index and install or uninstall themes with one click; theme package integrity is validated before installation. |
+| Custom themes & open CLI | 6 dedicated GPU shader families (60 open parameters) with 10 built-in flagship themes; `LiteMonitor.Cli` enables AI/scripted schema export, scaffolding, validation, and headless GPU offscreen rendering. |
+| **Theme Studio** | Dynamically driven by `ThemeSchemaRegistry`: one-click 6-family switcher, full font & palette editing across all themes, Basic/Advanced optical toggle, 5 preview backdrops, and live GPU pass/latency readout. |
+| **Theme Market** | Browse the community pure-GPU theme index with shader family badges, live preview, and one-click install/uninstall with SHA-256 and schema verification. |
 | **Three-color alerts** | Monitoring items automatically switch the color of their progress bar / value based on thresholds, with customizable colors and independent thresholds for network / disk. |
 | **Rule-based alerts** | Besides the three-color thresholds, alerts can be defined by combining a "condition + duration + action"; actions include popups, sounds, and writing to the alert log. |
 | **Scenario modes** | Save a group of settings as a configuration profile, pre-check it and then apply it as a whole; ideal for one-click switching between "gaming", "office", and "power saving" scenarios. |
@@ -71,7 +71,7 @@ Supports horizontal / vertical / taskbar / web display, theme switching, multipl
 | Multilingual UI | Multiple languages are built in; all menus, short labels, and monitoring items are internationalized on the fly. |
 | Monitoring item management | Show or hide the CPU, GPU, VRAM, memory, disk, and network modules as needed. |
 | **Multi-GPU monitoring** | Monitor several independent GPUs at the same time; temperature, usage, power consumption, and VRAM metrics are shown per card and grouped by card. |
-| **Horizontal mode** | A brand-new horizontal bar layout with independent width per column, smart unit formatting, two-row display, and automatic panel width calculation. |
+| **Horizontal mode** | Redesigned GPU horizontal bar with per-column measured widths, card safe padding, dynamic label/value allocation, single/two-row modes, and screen-width auto-wrap. |
 | Panel width adjustment | Adjust the panel width instantly; the layout reflows automatically. |
 | **UI scaling** | Adaptive DPI plus user-defined scaling; the interface and fonts scale proportionally. |
 | **Smooth animations** | Value updates are animated smoothly, reducing the jumpiness of sudden changes; the speed is adjustable. |
@@ -86,19 +86,26 @@ Supports horizontal / vertical / taskbar / web display, theme switching, multipl
 | Configuration file storage | All settings are written to `settings.json` in real time, with migration and backup support. |
 
 
-## GPU Material Themes and Live Desktop Background
+## Modular GPU Rendering, 6 Shader Families & Dual-Extreme Architecture
 
-Some themes declare `rendering.backend = "gpu"` in their JSON and render the panel material directly through DirectX 11 (DXGI / D3D11) instead of the traditional GDI+ drawing. **Both** the theme declaration **and** the user switch must be satisfied to enter the GPU route; if either one is missing, the GDI+ appearance is kept.
+The LiteMonitor++ main panel (vertical and horizontal) runs on a multi-pass Direct3D 11 + Direct2D 1.1 + DirectComposition GPU render graph, while Taskbar mode uses its own lightweight independent renderer and Web monitoring runs independently. When DirectX 11 is unavailable, safe mode is active, or theme configuration is invalid, the main panel shows a neutral GPU-unavailable placeholder with reason codes while Taskbar and Web modes remain usable.
 
-### The three rendering routes
+- **6 Dedicated Shader Families (10 Built-In Flagship Themes)**: `liquid_glass` (3D convex meniscus Snell refraction, RGB dispersion, Dual Kawase linear blur, and adaptive contrast), `cyber_hud` (brushed armor & circuit traces), `vapor_synth` (sunset horizon & perspective laser grid), `nixie_brass` (brushed brass rivets, hex cathode mesh & warm tungsten bloom), `crt_terminal` (curved bezel & full-frame 3px scanlines/aperture grille), and `frosted_minimal` (ultra-low-GPU `Mat+Post` two-pass Swiss minimal).
+- **HDR-Aware Desktop Capture & Fullscreen Smart Eco**: On HDR displays, `IDXGIOutput5.DuplicateOutput1` (FP16 scRGB) combines with Windows CCD `SDRWhiteLevel` tone mapping to prevent washed-out glass; `Auto` power mode pauses capture or applies a transient fullscreen scenario during games/videos or battery operation and restores automatically without dirtying saved settings.
+- **Bento 2-Column Grid, Precision Ring Gauges & 90s Inline Trends**: Automatically switches to a balanced 2-column Bento grid at `>= 340 DIP`, supporting linear bars, 300° `RingGauge` dials, and `SparklineCard` layouts; pointer hover displays a zero-resize `↓MIN · ~AVG · ↑PEAK` badge and clicking expands a 90s inline waveform; declarative plugins natively support `bar`, `ring`, and `sparkline` outputs.
+- **Win11 Taskbar DirectComposition + Direct2D 1.1 & Native Window Chrome**: Hardware-composited true-alpha taskbar rendering on Windows 11+ with `Clean`, `GlassPill`, and `MiniSparkline` styles; resizable lazy-loaded Settings window with modern pill toggles, themed dropdowns, and Win11 DWM rounded dark/light title bars.
+- **Modern Embedded Web Dashboard & Opt-In Remote Control**: Strict zero-`'unsafe-inline'` CSP external asset architecture synchronized with all 6 theme families, featuring `Grid / Deck / Compact` views, a 60s live Canvas waveform, and opt-in CSRF-protected allowlisted theme/scenario switching (disabled by default).
+- **AI-Friendly CLI (`LiteMonitor.Cli`)**: `theme-schema`, `theme-init`, `theme-validate`, `theme-inspect`, `theme-list`, and headless GPU `theme-render`.
+
+### Rendering routes
 
 | Route | Preconditions | Result |
 |---|---|---|
-| **GDI+ route** (enum `Legacy`, automatic fallback) | The theme does not declare `rendering.backend = "gpu"`, the GPU does not support DirectX 11, or the app was started with `--safe` | Traditional GDI+ drawing; works in any environment |
-| **GPU fixed background** (enum `GpuFixedInput`) | GPU theme + "GPU material rendering" enabled | Real glass material (refraction / thickness / highlights) over a procedural background |
-| **GPU live desktop background** (enum `GpuLiveBackground`) | Everything above + "Live desktop background" enabled + the WDA policy accepted | A **live blurred desktop** behind the glass; verified to work on layered windows too (opacity < 100%) |
+| **GPU fixed background** (enum `GpuFixedInput`) | Valid GPU theme + DirectX 11 available + safe mode off | Renders all 6 GPU shader families (`liquid_glass`, `cyber_hud`, `vapor_synth`, `nixie_brass`, `crt_terminal`, `frosted_minimal`) over procedural or wallpaper/fixed textures |
+| **GPU live desktop background** (enum `GpuLiveBackground`) | Everything above + `liquid_glass` (live-capable) + "Live desktop background" enabled + WDA policy accepted | A **live blurred desktop** behind the glass (with HDR tone mapping); works with DirectComposition and layered windows |
+| **GPU unavailable placeholder** (enum `GpuUnavailable`) | `--safe` / `--disable-gpu` active, invalid theme rendering configuration, or DX11/device creation failure | Neutral placeholder panel displaying the reason code and guidance; Taskbar and Web modes remain usable |
 
-Settings → **Main panel**: the GPU route switches ("material rendering" / "live desktop background") sit right below the theme selector, and the route status line above them shows the theme's declared route and the route actually in effect in real time; the dedicated **"Rendering route"** page carries the full diagnostics (including the real reason codes, such as `safe_mode` / `gpu_effects_opt_in_required`). Theme entries in the theme drop-down and in the tray menu are labelled ` (GPU material)` / ` (GDI+)`.
+Settings → **Main panel**: the live desktop background switch and GPU retry control sit below the theme selector, and the route status line shows the active route and reason code in real time; the **System & Hardware** page includes adapter and presentation diagnostics.
 
 ### Support matrix
 
@@ -106,9 +113,8 @@ Settings → **Main panel**: the GPU route switches ("material rendering" / "liv
 |---|---|---|
 | Operating system | Windows 10 / 11 | Not supported |
 | Runtime | .NET 8 desktop runtime (the release package is framework-dependent) | Cannot start |
-| GPU | Provides a DXGI adapter and supports DirectX 11 | Automatically falls back to GDI+, the panel still displays normally |
-| Theme | The theme JSON declares `rendering.backend = "gpu"` | That theme keeps its GDI+ appearance |
-| User switch | Settings → Main panel → "GPU material rendering" | Without it the GPU route is not entered |
+| GPU | Provides a DXGI hardware adapter supporting DirectX 11 | Main panel shows the unavailable placeholder with a reason code (Taskbar and Web remain usable) |
+| Theme | The theme JSON declares `rendering.backend = "gpu"` and passes validation | Non-GPU themes are rejected by loader and validator; legacy saved skin names migrate automatically to `LiquidGlass_GPU` |
 | Multi-monitor / mixed DPI | Supported; the panel can be dragged to a secondary display (including a negative coordinate origin) | — |
 | Live desktop background | Requires DXGI Desktop Duplication and WDA support | On capture failure a readable fixed material is kept |
 
@@ -117,17 +123,16 @@ Settings → **Main panel**: the GPU route switches ("material rendering" / "liv
 With "Live desktop background" enabled, the app uses `WDA_EXCLUDEFROMCAPTURE` to exclude the **entire top-level window** from supported screen capture:
 
 - Supported screenshot and screen-recording tools **do not show LiteMonitor++**; that area shows the background itself
-- The GDI+ route and **fixed-input mode** (live background not enabled) are unaffected
-- The **CyberPunk** theme always performs **zero desktop capture** and never requests it
+- **Fixed-input mode** (live background not enabled) is unaffected
+- **Non-capture shader families (`cyber_hud`, `vapor_synth`, `nixie_brass`, `crt_terminal`, `frosted_minimal`) always perform zero desktop capture** and never request it
 - The first enable shows a "Live Glass Capture Notice" confirmation; declining keeps it off
 
-### Fallback behavior
+### Fallback and degradation behavior
 
-- Without the "GPU material rendering" switch, a theme is not activated even if it declares GPU
-- If the GPU does not support DXGI or the device fails to be created → falls back to the GDI+ route
+- When DirectX 11 is unsupported, safe mode is active, or device creation fails → the main panel enters the neutral unavailable placeholder with a reason code; Taskbar mode and Web monitoring remain usable
 - If live background capture fails → the **window-level capture exclusion is withdrawn** (the panel shows up in screenshots / recordings again) while the readable fixed GPU material is kept, so no "hole" is left behind
-- After a failed GPU start the app does not retry automatically; re-applying the settings once is required to try again
-- The `--safe` / `--safe-mode` / `--disable-gpu` launch arguments force the GDI+ route
+- After a failed GPU start the app does not retry automatically; use the retry action or re-apply settings to try again
+- The `--safe` / `--safe-mode` / `--disable-gpu` launch arguments disable GPU presentation (the main panel enters the unavailable placeholder for troubleshooting)
 
 ---
 
@@ -171,64 +176,67 @@ Want to write your own plugin? See [`resources/plugins/PLUGIN_DEV_GUIDE.md`](./r
 
 ## Theme System
 
-Theme files live in the `resources/themes/` directory. There are currently 20 built-in themes, 6 of which are GPU material themes.
+Theme files live in the `resources/themes/` directory. There are 10 built-in pure-GPU flagship themes spanning all 6 shader families (`LiquidGlass_GPU` default, plus `CosmicAurora_Nebula_GPU`, `CyberPunk_GPU`, `CyberHud_Crimson`, `VaporSynth_GPU`, `NixieTube_Brass_GPU`, `RetroCRT_Phosphor_GPU`, `RetroCRT_Amber`, `FrostedMinimal_Dark`, and `FrostedMinimal_Light`). Every theme must declare `rendering.backend = "gpu"` and pass rendering validation.
 
 Example:
 ```json
 {
-  "name": "DarkFlat_Classic",
-  "layout": { "rowHeight": 40, "cornerRadius": 10 },
+  "name": "LiquidGlass_GPU",
+  "layout": { "rowHeight": 40, "cornerRadius": 12 },
   "color": {
-    "background": "#202225",
-    "textPrimary": "#EAEAEA",
-    "barLow": "#00C853"
+    "background": "#0E1726",
+    "textPrimary": "#F7FBFF",
+    "barLow": "#58E5C2"
+  },
+  "rendering": {
+    "version": 1,
+    "backend": "gpu",
+    "material": "liquid_glass",
+    "parameters": { "liveBackground": false, "cornerRadius": 26, "refraction": 1.8 }
   }
 }
 ```
 
-> New in theme system v2:
-> - Leaner, unified layout fields
-> - Fonts and layout scale independently
-> - All layout is handled automatically by Theme.Scale
-> - Easier to build your own theme templates
+> Theme system highlights:
+> - Unified layout fields with independent font and layout scaling
+> - Automatic DPI and user scale handling via `Theme.Scale`
+> - Material optical parameters, named visual presets, and progress bar styling via `rendering.parameters`
 
-GPU material themes additionally declare `rendering.backend = "gpu"` and `rendering.parameters` (refraction, thickness, blur radius, glass style, etc.) in their JSON. See [docs/architecture/rendering.md](docs/architecture/rendering.md) for the parameter ranges and fallback rules.
+See [docs/architecture/rendering.md](docs/architecture/rendering.md) and [docs/specs/theme-system.md](docs/specs/theme-system.md) for parameter ranges and validation rules.
 
 ---
 
 ## Settings File (settings.json)
 
-The configuration file is written as `settings.json` in the **program directory** (portable layout, next to the executable). All persisted items are defined by the writable properties of `src/Core/Settings.cs`, 106 in total; the table below groups the common ones by meaning, and the remaining ones can keep their defaults.
+The configuration file is written as `settings.json` in the **program directory** (portable layout, next to the executable). All persisted items are defined by the serializable writable properties of `src/Core/Settings.cs`; the table below groups the common ones by meaning, and the remaining ones can keep their defaults.
 
 | Group | Common fields | Description |
 |---|---|---|
-| Appearance | `Skin` | Current theme name |
+| Appearance | `Skin` | Current theme name (defaults to `LiquidGlass_GPU`; legacy or missing skins migrate automatically on load) |
 | Appearance | `UIScale` | User interface scaling factor |
 | Appearance | `Opacity` | Opacity (0.1 ~ 1.0) |
 | Appearance | `HorizontalMode` | Horizontal / vertical display mode |
 | Appearance | `PanelWidth` | Panel width (shared by both modes) |
 | Appearance | `AnimationSpeed` | Value smoothing animation speed |
-| Appearance | `CornerRadius` / `ShadowEnabled` / `TransparentEnabled` | Rounded corners, shadows, and transparent window switches |
+| Appearance | `GpuLiveBackgroundEnabled` / `GpuWdaCapturePolicyAccepted` | GPU live desktop background switch and WDA capture exclusion consent |
 | Interaction | `TopMost` | Whether the window stays on top |
 | Interaction | `AutoHide` | Whether auto-hide near screen edges is enabled |
 | Interaction | `ClampToScreen` | Keep the window on screen after dragging |
 | Interaction | `ClickThrough` | Whether mouse click-through is enabled |
 | Interaction | `MonitorItems` | Per-item switches, ordering, group titles, and custom upper / lower limits (`MonitorItemConfig`) |
 | Collection | `RefreshMs` | Refresh interval (full presets supported) |
-| Collection | `PreferredNetwork` / `PreferredDisk` | Manual NIC / disk selection (empty = auto) |
+| Collection | `PreferredNetwork` / `PreferredDisk` / `PreferredGpu` | Manual NIC / disk / GPU selection (empty = auto) |
 | Collection | `DiskProbeMode` | Disk probing level (off / counters only / full) |
-| Collection | `LowPowerMode` | Low power mode (off / auto / power saving) |
+| Collection | `MonitoredGpuCount` | Number of monitored GPUs |
 | Alerts | `AlertRules` | Rule-based alert rule list |
-| Alerts | `NetworkThreshold` / `DiskThreshold` | Independent thresholds for network and disk |
-| Alerts | `AlertSoundEnabled` / `AlertPopupEnabled` | Alert sound and popup switches |
-| Scenarios | `ScenarioProfiles` | Scenario mode configuration profile list |
-| Trends | `TrendEnabled` / `TrendRetentionDays` | Trend statistics switch and history retention days |
-| Plugins | `InstalledPlugins` / `PluginSettings` | Installed plugins and each plugin's private configuration |
-| Security | `WebServerEnabled` / `WebServerBindMode` / `WebServerPassword` | Web panel switch, bind scope, and access password |
-| Security | `UpdateChannel` / `AutoCheckUpdate` | Update channel and automatic check switch |
+| Alerts | `Thresholds` | Three-color threshold set for load, temperature, disk, and network |
+| Alerts | `AlertTempEnabled` / `AlertTempThreshold` / `AlertMuteAll` | Temperature alert switch, threshold, and global mute |
+| Plugins | `PluginInstances` / `MarketPlugins` | Plugin instance configurations and market-installed plugin records |
+| Themes | `Themes` | Market-installed theme records |
+| Security | `WebServerEnabled` / `WebServerPort` / `WebServerBindMode` / `WebServerPassword` | Web panel switch, port, bind scope, and access password |
 | System | `Language` | Current language (auto-detected or switched manually) |
-| System | `AutoStart` | Whether to start on boot |
-| System | `Theme` / `WebPort` etc. | All remaining items can be changed in the settings UI and are written to disk in real time |
+| System | `AutoStart` / `AutoCheckUpdate` | Start on boot and automatic update check switches |
+| System | Remaining items | All remaining items can be changed in the settings UI and are written to disk in real time |
 
 > Passwords and plugin secrets are never stored in plain text: passwords are protected with DPAPI (CurrentUser), configuration writes use a "temporary file + atomic replace", and a failed write never leaves plain text on disk.
 
@@ -242,14 +250,12 @@ The source code lives under `src/`. `src/Contracts`, `src/HardwareHost`, and `sr
 |------|------|
 | `System/Program.cs` | Entry point: single-instance mutex, global exception capture, DPI initialization, driver pre-check |
 | `UI/MainForm_Transparent.cs` | Main form, dragging, tray menu, auto-hide, opacity, position persistence |
-| `UI/UIController.cs` | Theme loading, DPI/UIScale scaling, layout rebuild, rendering entry, timed refresh |
-| `UI/UIRenderer.cs` | Vertical renderer (groups, progress bars, title rendering) |
-| `UI/HorizontalRenderer.cs` | Horizontal renderer (two-row layout, smart labels and values) |
-| `UI/UILayout.cs` / `UI/HorizontalLayout.cs` | Dynamic vertical layout calculation / horizontal column width and total panel width calculation |
-| `UI/Decor/` | GDI+ decoration layer drawing (frame, progress bars, geometry, texture cache) |
-| `UI/Settings/` | Settings panel pages (main panel, rendering route, taskbar, monitor items, thresholds, system & hardware, plugins, plugin market, theme market, scenarios, diagnostics) |
-| `UI/LiveGlassController.cs` | Live desktop capture and presentation control for the GPU route |
-| `UI/RenderingTransitionCoordinator.cs` | State machine and resource handover for GPU ↔ GDI+ route switching |
+| `UI/UIController.cs` | Theme loading, DPI/UIScale scaling, layout rebuild, GPU presentation scheduling, unavailable placeholder, timed refresh |
+| `UI/TaskbarForm.cs` / `UI/TaskbarRenderer.cs` | Embedded taskbar form and lightweight renderer |
+| `UI/UILayout.cs` / `UI/HorizontalLayout.cs` | Dynamic vertical layout calculation / horizontal and taskbar column width calculation |
+| `UI/WindowAppearanceController.cs` | DWM corner preference and window clip region derived from the active GPU shader branch |
+| `UI/Settings/` | Settings panel pages (main panel, taskbar, monitor items, thresholds, system & hardware, plugins, plugin market, theme market, scenarios, diagnostics) |
+| `UI/RenderingTransitionCoordinator.cs` | State machine, controlled HWND recreation, and capture-policy cleanup handover for GPU presentation ↔ unavailable placeholder transitions |
 | `Core/Actions/` | Application action aggregation: program actions, settings switches, web-side actions |
 | `Core/Alerts/` | Rule-based alerts: model, evaluator, runtime, and legacy threshold migration |
 | `Core/Scenarios/` | Scenario modes: configuration profiles, pre-check, apply coordination, and projection |
@@ -266,20 +272,16 @@ The source code lives under `src/`. `src/Contracts`, `src/HardwareHost`, and `sr
 | `System/UpdateChecker.cs` | GitHub + domestic mirror version detection, update metadata signature verification |
 | `System/AutoStart.cs` | Manages scheduled tasks to implement auto-start on boot |
 | `System/InfoService/` | System information queries (battery, system summary, etc.) |
-| `System/Backdrop/` | Desktop background capture and blur chain for the GDI+ route |
-| `Rendering/` | GPU rendering route: contracts, configuration and route decisions, device and resource ledger, geometry, materials, scene, presentation, desktop duplication capture |
-| `Rendering/Capture/` | Live desktop frame source for the GPU route |
-| `Rendering/Power/` | Total system power derivation |
+| `Rendering/` | GPU rendering pipeline: contracts, configuration and route decisions, device and resource ledger, geometry, materials, scene, presentation, desktop duplication capture |
+| `Rendering/Capture/` | Live desktop frame source (DXGI Desktop Duplication) |
+| `Rendering/Power/` | Power-aware display and sampling cadence policies |
 | `Plugins/` | Plugin model, network sandbox (method set / host allow-list / redirect re-check / concurrency cap / SSRF address policies), executor, market install and uninstall transactions |
-| `ThemeEditor/` | Theme Studio: property editing, preview, and theme file read/write service |
+| `ThemeEditor/` | Theme Studio: GPU property editing, GPU / taskbar preview, and theme file read/write service |
 | `Diagnostics/` | Diagnostics center: event store, diagnostic hub, and diagnostic package collection (incl. extended providers) |
 | `Contracts/` | Cross-process contract library: IPC encoding/decoding, message types, sampling model (separate project) |
 | `HardwareHost/` | Hardware sampling subprocess: minimal sampling implementation and pipe session (separate project) |
 | `Cli/` | Command-line tooling: theme package validation (shares `ThemeMarketValidator` sources with the main app) (separate project) |
 | `LiteMonitor.Updater/` | Standalone updater: digest verification, transactional replacement, and rollback on failure |
-
-> ⚠️ **Two backdrop capture chains coexist**: `System/Backdrop/` (GDI+ route) and `Rendering/Capture/` (GPU route) each implement their own frame source, WDA exclusion, and cleanup logic, and share nothing with each other.
-> Before changing capture-related code, first confirm which chain you are on.
 
 Layer responsibilities, dependency direction, and contracts are detailed in [`docs/architecture/`](docs/architecture/):
 
@@ -288,8 +290,8 @@ Layer responsibilities, dependency direction, and contracts are detailed in [`do
 | [overview.md](docs/architecture/overview.md) | Assembly and process topology, layered dependency graph, cross-process data flow |
 | [layering.md](docs/architecture/layering.md) | Responsibility boundaries and dependency constraints of each layer |
 | [process-isolation.md](docs/architecture/process-isolation.md) | Hardware sampling process isolation and pipe protocol |
-| [rendering.md](docs/architecture/rendering.md) | The three rendering routes, the GPU rendering stack, and material parameters |
-| [rendering-transition.md](docs/architecture/rendering-transition.md) | The GPU ↔ GDI+ switching contract and error codes |
+| [rendering.md](docs/architecture/rendering.md) | GPU rendering routes, unavailable placeholder, rendering stack, and material parameters |
+| [rendering-transition.md](docs/architecture/rendering-transition.md) | GPU presentation ↔ unavailable placeholder transition contract, controlled HWND recreation, and error codes |
 | [plugin-sandbox.md](docs/architecture/plugin-sandbox.md) | The plugin sandbox and network access gates |
 | [market.md](docs/architecture/market.md) | Trust boundaries and install transactions of the plugin market and theme market |
 | [known-gaps.md](docs/architecture/known-gaps.md) | Known gaps and limitations |

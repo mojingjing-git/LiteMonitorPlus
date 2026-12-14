@@ -344,6 +344,10 @@ namespace LiteMonitor.src.Core
     /// </summary>
     public class Theme
     {
+        public const int MinSupportedVersion = ThemeSchemaRegistry.MinSupportedThemeVersion;
+        public const int MaxSupportedVersion = ThemeSchemaRegistry.MaxSupportedThemeVersion;
+        public const int CurrentVersion = ThemeSchemaRegistry.CurrentThemeVersion;
+
         public string Name { get; set; } = "Default";
         public int Version { get; set; } = 3;
 
@@ -445,7 +449,39 @@ namespace LiteMonitor.src.Core
         /// </summary>
         public static Font CaptionFontOrDefault => SystemFonts.CaptionFont ?? SystemFonts.DefaultFont;
 
-        public static Theme Current { get; private set; } = new Theme();
+        /// <summary>主面板默认 GPU 主题文件名（不含扩展名）。</summary>
+        public const string DefaultSkin = "LiquidGlass_GPU";
+
+        /// <summary>本地主题加载拒绝非 GPU 主题时返回的稳定原因码。</summary>
+        public const string GpuThemeRequiredError = "theme_gpu_required";
+
+        public static Theme Current { get; private set; } = CreateFallbackGpuTheme();
+
+        /// <summary>构造带合法默认 GPU 渲染配置的内存兜底主题，确保当前主题永不为经典空壳。</summary>
+        internal static Theme CreateFallbackGpuTheme()
+        {
+            var theme = new Theme
+            {
+                Name = "Liquid Glass GPU",
+                Version = 5,
+                Rendering = new ThemeRenderingConfig
+                {
+                    Version = ThemeRenderingConfig.CurrentVersion,
+                    Backend = ThemeRenderingConfig.GpuBackend,
+                    Material = ThemeRenderingConfig.LiquidGlassMaterial
+                }
+            };
+            theme.BuildFonts();
+            return theme;
+        }
+
+        /// <summary>校验配置中的皮肤名是否为有效 GPU 主题；无效或缺失时迁移至默认 GPU 主题。</summary>
+        public static string ResolveValidSkinOrDefault(string? skin)
+        {
+            return !string.IsNullOrWhiteSpace(skin) && IsGpuTheme(skin)
+                ? skin
+                : DefaultSkin;
+        }
 
         // [S04] 颜色缓存与解析迁移到 ThemeColorParser（统一校验器，成败分离缓存）。
 
@@ -460,8 +496,7 @@ namespace LiteMonitor.src.Core
         }
 
         /// <summary>
-        /// 列出可用主题文件名（不含扩展名）。GPU 主题组在前，经典主题组在后；
-        /// 组内按名称排序，避免两种渲染路线在设置页/托盘菜单中交错。
+        /// 列出可用 GPU 主题文件名（不含扩展名），按名称升序排序；非 GPU 或渲染配置非法的主题被过滤。
         /// </summary>
         public static IEnumerable<string> GetAvailableThemes()
         {
@@ -479,7 +514,7 @@ namespace LiteMonitor.src.Core
         }
 
         /// <summary>
-        /// 按渲染路线分组排序：GPU 主题在前，经典主题在后；组内按名称排序。
+        /// 仅保留有效 GPU 主题并按名称升序排序。
         /// </summary>
         public static IEnumerable<string> SortThemeNames(
             IEnumerable<string> names,
@@ -487,9 +522,8 @@ namespace LiteMonitor.src.Core
         {
             string dir = themeDir ?? ThemeDir;
             return names
-                .Where(name => !string.IsNullOrWhiteSpace(name))
-                .OrderByDescending(name => IsGpuTheme(dir, name))
-                .ThenBy(name => name, StringComparer.Ordinal);
+                .Where(name => !string.IsNullOrWhiteSpace(name) && IsGpuTheme(dir, name))
+                .OrderBy(name => name, StringComparer.Ordinal);
         }
 
         /// <summary>
@@ -511,24 +545,18 @@ namespace LiteMonitor.src.Core
         }
 
         /// <summary>
-        /// 轻量判定主题是否声明了 GPU 渲染路线（读 <c>rendering.backend</c>）。
-        /// <para>★ 刻意用 <see cref="JsonDocument"/> 只读 <c>rendering</c> 块，
-        /// **不走** <see cref="Load"/>（那会设 <see cref="Current"/>、构建字体、产生全局副作用
-        /// ——设置页/托盘逐主题标注绝不能换掉当前主题，R3 §4.2-2.1）。</para>
-        /// <para>★ 容错（R3 §4.2-2.2）：缺文件 / 坏 JSON / 缺 rendering 或 backend 键
-        /// 一律归类为 legacy（false），不得抛到 UI 层。</para>
-        /// <para>★ 结果按文件戳缓存：托盘每次重建菜单都要逐主题判定，
-        /// 全文件读取 + 解析只为读一个字段，主题多时菜单弹出前可见延迟。</para>
+        /// 判定主题文件是否为合法 GPU 主题（同时校验 <c>rendering.backend == "gpu"</c> 与参数合法性）。
+        /// 缺文件、坏 JSON 或校验失败一律返回 false，不修改 <see cref="Current"/>，不抛到 UI 层。
         /// </summary>
         public static bool IsGpuTheme(string name) => IsGpuTheme(ThemeDir, name);
+
+        internal static bool IsGpuThemeInDir(string themeDir, string name) => IsGpuTheme(themeDir, name);
 
         private static bool IsGpuTheme(string themeDir, string name)
         {
             if (string.IsNullOrWhiteSpace(name)) return false;
             try
             {
-                // 防御纵深：主题名来自本机 settings.json，可能被手工改成 "..\.." 这类
-                // 路径拼接形式；先消毒，非法名直接按 legacy 处理（走下方 catch）。
                 LiteMonitor.ThemeEditor.ThemeFileService.ValidateThemeName(name);
                 string path = Path.Combine(themeDir, $"{name}.json");
                 var info = new FileInfo(path);
@@ -545,10 +573,18 @@ namespace LiteMonitor.src.Core
                     }
                 }
 
-                // 类型判定唯一入口（与工作室/导出/市场快照同源）。
-                JsonNode? root = JsonNode.Parse(File.ReadAllText(path));
-                bool isGpu = LiteMonitor.Rendering.Configuration.ThemeKindClassifier.FromJsonNode(root)
-                    == LiteMonitor.Rendering.Configuration.ThemeKind.Gpu;
+                string json = File.ReadAllText(path);
+                JsonNode? root = JsonNode.Parse(json);
+                bool isGpu = false;
+                if (root is JsonObject obj &&
+                    ThemeKindClassifier.FromJsonNode(root) == ThemeKind.Gpu &&
+                    TryGetRenderingNode(obj, out JsonNode? renderingNode) &&
+                    renderingNode is JsonObject)
+                {
+                    var rendering = renderingNode.Deserialize<ThemeRenderingConfig>(CreateSerializerOptions(writeIndented: false));
+                    isGpu = rendering != null && rendering.IsGpuRequested && rendering.Validate().Count == 0;
+                }
+
                 lock (s_themeKindCacheLock)
                 {
                     s_themeKindCache[cacheKey] = (stamp, isGpu);
@@ -559,6 +595,21 @@ namespace LiteMonitor.src.Core
             {
                 return false;
             }
+        }
+
+        private static bool TryGetRenderingNode(JsonObject root, out JsonNode? renderingNode)
+        {
+            foreach (var kv in root)
+            {
+                if (string.Equals(kv.Key, "rendering", StringComparison.OrdinalIgnoreCase))
+                {
+                    renderingNode = kv.Value;
+                    return true;
+                }
+            }
+
+            renderingNode = null;
+            return false;
         }
 
         /// <summary>
@@ -624,6 +675,29 @@ namespace LiteMonitor.src.Core
                     return new ThemeLoadResult(name, path, hash, null, false, true, "Theme parse failed.");
                 }
 
+                if (!ThemeSchemaRegistry.IsSupportedThemeVersion(theme.Version))
+                {
+                    return new ThemeLoadResult(
+                        name,
+                        path,
+                        hash,
+                        null,
+                        false,
+                        true,
+                        $"Unsupported theme version {theme.Version} (supported: {Theme.MinSupportedVersion}..{Theme.MaxSupportedVersion}).");
+                }
+
+                if (theme.Rendering == null || !theme.Rendering.IsGpuRequested)
+                {
+                    return new ThemeLoadResult(name, path, hash, null, false, true, GpuThemeRequiredError);
+                }
+
+                IReadOnlyList<string> renderingErrors = theme.Rendering.Validate();
+                if (renderingErrors.Count > 0)
+                {
+                    return new ThemeLoadResult(name, path, hash, null, false, true, string.Join("; ", renderingErrors));
+                }
+
                 PruneExtensionDataConflicts(theme);
                 if (theme.Font != null)
                 {
@@ -642,22 +716,19 @@ namespace LiteMonitor.src.Core
             }
         }
 
-        /// <summary>加载并发布结果；保留旧 <see cref="Load"/> 的容错行为。</summary>
+        /// <summary>加载并发布结果；失败时回落至默认 GPU 主题并如实标记失败原因。</summary>
         public static ThemeLoadResult LoadWithResult(string name)
         {
             string path = Path.Combine(ThemeDir, $"{name}.json");
             try
             {
-                // 防御纵深：Skin 字段可能被手工改成路径拼接形式；加载的容错契约是
-                // 「失败回缺省主题不抛」，这里同样不抛、也绝不读任意路径的 JSON。
                 LiteMonitor.ThemeEditor.ThemeFileService.ValidateThemeName(name);
             }
             catch (ArgumentException)
             {
-                var invalidNameFallback = new Theme();
-                invalidNameFallback.BuildFonts();
+                var invalidNameFallback = LoadDefaultFallbackTheme(excludeName: name);
                 Current = invalidNameFallback;
-                LastLoad = new ThemeLoadResult(name, path, null, null, false, true, "invalid theme name");
+                LastLoad = new ThemeLoadResult(name, path, null, invalidNameFallback, false, true, "invalid theme name");
                 return LastLoad;
             }
 
@@ -671,18 +742,32 @@ namespace LiteMonitor.src.Core
             }
 
             Debug.WriteLine($"[ThemeManager] Load error: {inspected.Error}");
-            var fallback = new Theme();
-            fallback.BuildFonts();
+            var fallback = LoadDefaultFallbackTheme(excludeName: name);
             Current = fallback;
             LastLoad = inspected with { Theme = fallback, UsedDefault = true };
             return LastLoad;
         }
 
+        private static Theme LoadDefaultFallbackTheme(string? excludeName)
+        {
+            if (!string.Equals(excludeName, DefaultSkin, StringComparison.OrdinalIgnoreCase))
+            {
+                string defaultPath = Path.Combine(ThemeDir, $"{DefaultSkin}.json");
+                ThemeLoadResult defaultResult = Inspect(defaultPath, DefaultSkin);
+                if (defaultResult.Success && defaultResult.Theme != null)
+                {
+                    return defaultResult.Theme;
+                }
+            }
+
+            return CreateFallbackGpuTheme();
+        }
+
         /// <summary>
-        /// 加载指定主题：读取 JSON → 反序列化 → 构建字体 → 设置 Current。
-        /// 失败时返回缺省主题，保证程序可继续运行；需要知道失败原因用 <see cref="LoadWithResult"/>。
+        /// 加载指定主题：读取 JSON → 校验 GPU 渲染配置 → 构建字体 → 设置 Current。
+        /// 失败时返回默认 GPU 主题，保证程序可继续运行；需要知道失败原因用 <see cref="LoadWithResult"/>。
         /// </summary>
-        public static Theme Load(string name) => LoadWithResult(name).Theme ?? new Theme();
+        public static Theme Load(string name) => LoadWithResult(name).Theme ?? CreateFallbackGpuTheme();
 
         // ★★★ 修改：删除私有 Intern 方法 ★★★
         // private static string Intern(string str) ... (删除)
@@ -767,8 +852,7 @@ namespace LiteMonitor.src.Core
         public static void ClearCaches()
         {
             ThemeColorParser.ClearCache();
-            // ★★★ 新增：清理 UIUtils 的画刷缓存 (配合主题切换) ★★★
-            UIUtils.ClearBrushCache();
+            UIUtils.ClearFontCache();
         }
     }
 }

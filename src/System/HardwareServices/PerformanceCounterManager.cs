@@ -19,7 +19,6 @@ namespace LiteMonitor.src.SystemServices
         private PerformanceCounter? _diskReadCounter;     // 磁盘总读取速度
         private PerformanceCounter? _diskWriteCounter;    // 磁盘总写入速度
         private PerformanceCounter? _diskActiveCounter;   // 磁盘活动时间 (%)
-        private PerformanceCounter? _uptimeCounter;       // 系统运行时间
 
         // --- SMB 计数器 (用于忽略内网流量) ---
         // 经过探测发现，SMB Client Shares 经常缺失，而 Redirector (RDR) 和 Server 是更底层的组件
@@ -61,41 +60,40 @@ namespace LiteMonitor.src.SystemServices
                     // 2. 创建计数器实例
                     // 注意：CategoryName 即使在中文系统通常也支持英文，为了兼容性优先用英文
                     
+                    var categoryExistsCache = new System.Collections.Generic.Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
                     // CPU 负载：使用 Processor Information 类别 (Win8+ 推荐)，兼容性更好
                     // [Fix] 使用 "% Processor Utility" 而非 "% Processor Time"
                     // 任务管理器在 Win8+ 显示的是 "Utility" (考虑睿频)，而非 "Time"
-                    _cpuLoadCounter = CreateCounter("Processor Information", "% Processor Utility", "_Total");
+                    _cpuLoadCounter = CreateCounter("Processor Information", "% Processor Utility", "_Total", categoryExistsCache);
 
                     if (_cpuLoadCounter == null)
-                        _cpuLoadCounter = CreateCounter("Processor Information", "% Processor Time", "_Total"); // 回退1
+                        _cpuLoadCounter = CreateCounter("Processor Information", "% Processor Time", "_Total", categoryExistsCache); // 回退1
 
                     if (_cpuLoadCounter == null) 
-                        _cpuLoadCounter = CreateCounter("Processor", "% Processor Time", "_Total"); // 旧系统回退
+                        _cpuLoadCounter = CreateCounter("Processor", "% Processor Time", "_Total", categoryExistsCache); // 旧系统回退
 
                     // CPU 频率：读取性能百分比 (Performance Limit)，需配合基准频率计算
-                    _cpuFreqCounter = CreateCounter("Processor Information", "% Processor Performance", "_Total");
+                    _cpuFreqCounter = CreateCounter("Processor Information", "% Processor Performance", "_Total", categoryExistsCache);
                     if (_cpuFreqCounter == null) 
-                        _cpuFreqCounter = CreateCounter("Processor", "% Processor Performance", "_Total");
+                        _cpuFreqCounter = CreateCounter("Processor", "% Processor Performance", "_Total", categoryExistsCache);
 
                     // 内存：只读取"可用内存"，通过 (总内存 - 可用) 计算占用，比直接读占用率更准
-                    _ramAvailableCounter = CreateCounter("Memory", "Available MBytes");
+                    _ramAvailableCounter = CreateCounter("Memory", "Available MBytes", "", categoryExistsCache);
 
                     // 磁盘：读取物理磁盘总和 (_Total)
-                    _diskReadCounter = CreateCounter("PhysicalDisk", "Disk Read Bytes/sec", "_Total");
-                    _diskWriteCounter = CreateCounter("PhysicalDisk", "Disk Write Bytes/sec", "_Total");
-                    _diskActiveCounter = CreateCounter("PhysicalDisk", "% Disk Time", "_Total"); // 任务管理器里的磁盘%
-
-                    // 系统：运行时间
-                    _uptimeCounter = CreateCounter("System", "System Up Time");
+                    _diskReadCounter = CreateCounter("PhysicalDisk", "Disk Read Bytes/sec", "_Total", categoryExistsCache);
+                    _diskWriteCounter = CreateCounter("PhysicalDisk", "Disk Write Bytes/sec", "_Total", categoryExistsCache);
+                    _diskActiveCounter = CreateCounter("PhysicalDisk", "% Disk Time", "_Total", categoryExistsCache); // 任务管理器里的磁盘%
 
                     // SMB (内网流量)：使用 SMB Client/Server Shares 类别
                     // Client: Read/Write Bytes/sec
-                    _smbClientReadCounter = CreateCounter("SMB Client Shares", "Read Bytes/sec", "_Total");
-                    _smbClientWriteCounter = CreateCounter("SMB Client Shares", "Write Bytes/sec", "_Total");
+                    _smbClientReadCounter = CreateCounter("SMB Client Shares", "Read Bytes/sec", "_Total", categoryExistsCache);
+                    _smbClientWriteCounter = CreateCounter("SMB Client Shares", "Write Bytes/sec", "_Total", categoryExistsCache);
 
                     // Server: Received/Sent Bytes/sec
-                    _smbServerReadCounter = CreateCounter("SMB Server Shares", "Received Bytes/sec", "_Total");
-                    _smbServerWriteCounter = CreateCounter("SMB Server Shares", "Sent Bytes/sec", "_Total");
+                    _smbServerReadCounter = CreateCounter("SMB Server Shares", "Received Bytes/sec", "_Total", categoryExistsCache);
+                    _smbServerWriteCounter = CreateCounter("SMB Server Shares", "Sent Bytes/sec", "_Total", categoryExistsCache);
 
                     // 3. ★关键步骤★：预热 (Pre-warming)
                     // PerformanceCounter 的机制是计算两次采样的时间差。
@@ -109,7 +107,6 @@ namespace LiteMonitor.src.SystemServices
                     SafeRead(_diskReadCounter);
                     SafeRead(_diskWriteCounter);
                     SafeRead(_diskActiveCounter);
-                    SafeRead(_uptimeCounter);
                     
                     SafeRead(_smbClientReadCounter);
                     SafeRead(_smbClientWriteCounter);
@@ -129,11 +126,29 @@ namespace LiteMonitor.src.SystemServices
         /// <summary>
         /// 安全创建计数器的辅助方法
         /// </summary>
-        private PerformanceCounter? CreateCounter(string category, string counter, string instance = "")
+        private PerformanceCounter? CreateCounter(
+            string category,
+            string counter,
+            string instance = "",
+            System.Collections.Generic.Dictionary<string, bool>? categoryExistsCache = null)
         {
             try
             {
-                if (!PerformanceCounterCategory.Exists(category)) return null;
+                bool exists;
+                if (categoryExistsCache != null)
+                {
+                    if (!categoryExistsCache.TryGetValue(category, out exists))
+                    {
+                        exists = PerformanceCounterCategory.Exists(category);
+                        categoryExistsCache[category] = exists;
+                    }
+                }
+                else
+                {
+                    exists = PerformanceCounterCategory.Exists(category);
+                }
+
+                if (!exists) return null;
                 return string.IsNullOrEmpty(instance) 
                     ? new PerformanceCounter(category, counter) 
                     : new PerformanceCounter(category, counter, instance);
@@ -292,7 +307,6 @@ namespace LiteMonitor.src.SystemServices
             _diskReadCounter?.Dispose();
             _diskWriteCounter?.Dispose();
             _diskActiveCounter?.Dispose();
-            _uptimeCounter?.Dispose();
             
             // 释放 SMB 计数器
             _smbClientReadCounter?.Dispose();

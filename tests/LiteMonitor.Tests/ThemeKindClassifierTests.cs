@@ -15,10 +15,10 @@ public class ThemeKindClassifierTests
         JsonSerializer.Deserialize<Theme>(json, ThemeManager.CreateSerializerOptions(writeIndented: false))!;
 
     [Fact]
-    public void JsonWithoutRenderingBlockClassifiesAsClassic()
+    public void JsonWithoutRenderingBlockClassifiesAsUnsupported()
     {
         JsonNode root = Json("""{"name":"t","version":3}""");
-        Assert.Equal(ThemeKind.Classic, ThemeKindClassifier.FromJsonNode(root));
+        Assert.Equal(ThemeKind.Unsupported, ThemeKindClassifier.FromJsonNode(root));
     }
 
     [Theory]
@@ -26,9 +26,9 @@ public class ThemeKindClassifierTests
     [InlineData("""{"rendering":{"backend":"legacy","material":"legacy"}}""")]
     [InlineData("""{"rendering":{"material":"liquid_glass"}}""")]
     [InlineData("""{"rendering":{"backend":"gup","material":"liquid_glass"}}""")]
-    public void NonGpuBackendsClassifyAsClassic(string json)
+    public void NonGpuBackendsClassifyAsUnsupported(string json)
     {
-        Assert.Equal(ThemeKind.Classic, ThemeKindClassifier.FromJsonNode(Json(json)));
+        Assert.Equal(ThemeKind.Unsupported, ThemeKindClassifier.FromJsonNode(Json(json)));
     }
 
     [Theory]
@@ -57,11 +57,11 @@ public class ThemeKindClassifierTests
     }
 
     [Fact]
-    public void ThemeWithoutRenderingIsClassic()
+    public void ThemeWithoutRenderingIsUnsupported()
     {
         Theme theme = new();
         Assert.Null(theme.Rendering);
-        Assert.Equal(ThemeKind.Classic, ThemeKindClassifier.FromTheme(theme));
+        Assert.Equal(ThemeKind.Unsupported, ThemeKindClassifier.FromTheme(theme));
     }
     [Theory]
     [InlineData("\"Rendering\":{\"Backend\":\"gpu\",\"material\":\"liquid_glass\"}")]

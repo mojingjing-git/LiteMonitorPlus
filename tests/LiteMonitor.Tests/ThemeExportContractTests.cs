@@ -54,21 +54,6 @@ namespace LiteMonitor.Tests
         }
         """;
 
-        private const string ClassicThemeJson = """
-        {
-          "version": 3,
-          "name": "ContractClassic",
-          "color": {
-            "background": "#112233",
-            "groupBackground": "#223344",
-            "border": "#334455",
-            "textPrimary": "#FFFFFF",
-            "textSecondary": "#CCCCCC",
-            "textTitle": "#EEEEEE"
-          }
-        }
-        """;
-
         private readonly string _root;
 
         public ThemeExportContractTests()
@@ -87,22 +72,21 @@ namespace LiteMonitor.Tests
         {
             RunSta(() =>
             {
-                ThemeDocumentSession session = OpenClassicSession();
+                ThemeDocumentSession session = OpenSession();
                 try
                 {
-                    AssertExportSize(
+                    AssertMockGpuExportSize(
                         session,
-                        ThemeExportImageFormFactor.Vertical,
+                        ThemeExportImageOrientation.Vertical,
                         ThemeExportService.VerticalImageWidth,
                         ThemeExportService.VerticalImageHeight);
-                    AssertExportSize(
+                    AssertMockGpuExportSize(
                         session,
-                        ThemeExportImageFormFactor.Horizontal,
+                        ThemeExportImageOrientation.Horizontal,
                         ThemeExportService.HorizontalImageWidth,
                         ThemeExportService.HorizontalImageHeight);
-                    AssertExportSize(
+                    AssertTaskbarExportSize(
                         session,
-                        ThemeExportImageFormFactor.Taskbar,
                         ThemeExportService.TaskbarImageWidth,
                         ThemeExportService.TaskbarImageHeight);
                 }
@@ -118,31 +102,30 @@ namespace LiteMonitor.Tests
         {
             RunSta(() =>
             {
-                ThemeDocumentSession session = OpenClassicSession();
+                ThemeDocumentSession session = OpenSession();
                 string path = Path.Combine(_root, "overwrite.png");
                 try
                 {
                     WriteSentinelPng(
                         path,
                         new Size(
-                            ThemeExportService.HorizontalImageWidth,
-                            ThemeExportService.HorizontalImageHeight),
+                            ThemeExportService.TaskbarImageWidth,
+                            ThemeExportService.TaskbarImageHeight),
                         Color.Magenta);
                     string staleSha256 = Sha256File(path);
 
                     ThemeImageExportResult result = ThemeExportService.ExportEffectImage(
                         session,
                         path,
-                        ImageRoutePreference.Classic,
-                        ThemeExportImageFormFactor.Horizontal);
+                        ImageRoutePreference.Auto,
+                        ThemeExportImageFormFactor.Taskbar);
 
                     Assert.True(result.Success, result.Error);
                     using (var actual = new Bitmap(path))
                     {
-                        Assert.Equal(ThemeExportService.HorizontalImageWidth, actual.Width);
-                        Assert.Equal(ThemeExportService.HorizontalImageHeight, actual.Height);
-                        // 真实 PNG 判据：可解码且尺寸精确（覆盖旧哨兵文件）。
-                        Assert.Equal(ThemeExportImageRoute.Classic, result.Route);
+                        Assert.Equal(ThemeExportService.TaskbarImageWidth, actual.Width);
+                        Assert.Equal(ThemeExportService.TaskbarImageHeight, actual.Height);
+                        Assert.Equal(ThemeExportImageRoute.Taskbar, result.Route);
                     }
                     Assert.NotEqual(staleSha256, Sha256File(path));
 
@@ -151,11 +134,11 @@ namespace LiteMonitor.Tests
                         session,
                         path,
                         ImageRoutePreference.Auto,
-                        ThemeExportImageFormFactor.Vertical);
+                        ThemeExportImageFormFactor.Taskbar);
                     Assert.True(afterCorrupt.Success, afterCorrupt.Error);
                     using var recovered = new Bitmap(path);
-                    Assert.Equal(ThemeExportService.VerticalImageWidth, recovered.Width);
-                    Assert.Equal(ThemeExportService.VerticalImageHeight, recovered.Height);
+                    Assert.Equal(ThemeExportService.TaskbarImageWidth, recovered.Width);
+                    Assert.Equal(ThemeExportService.TaskbarImageHeight, recovered.Height);
                 }
                 finally
                 {
@@ -196,10 +179,9 @@ namespace LiteMonitor.Tests
                                 Error: "forced-gpu-failure");
                         });
 
-                    // 方案二：GPU 主题没有兼容回退图 ⇒ Auto 偏好同样失败，
+                    // GPU 主题没有经典回退图 ⇒ Auto 偏好同样失败，
                     // 且同尺寸的过期旧图必须被删除（不能残留冒充新产物）。
                     Assert.False(result.Success);
-                    Assert.NotEqual(ThemeExportImageRoute.Gpu, result.Route);
                     Assert.False(File.Exists(path));
                     Assert.Contains(
                         "forced-gpu-failure",
@@ -293,23 +275,23 @@ namespace LiteMonitor.Tests
             });
         }
 
-                [Fact]
-        public void GpuTheme_ClassicPreference_FailsWithoutArtifact()
+        [Fact]
+        public void TaskbarExport_GpuPreference_FailsWithoutArtifact()
         {
             RunSta(() =>
             {
                 ThemeDocumentSession session = OpenSession();
-                string path = Path.Combine(_root, "gpu-classic.png");
+                string path = Path.Combine(_root, "taskbar-gpu.png");
                 try
                 {
                     ThemeImageExportResult result = ThemeExportService.ExportEffectImage(
                         session,
                         path,
-                        ImageRoutePreference.Classic,
-                        ThemeExportImageFormFactor.Horizontal);
+                        ImageRoutePreference.Gpu,
+                        ThemeExportImageFormFactor.Taskbar);
 
-                    // GPU 主题不再有经典渲染图：明确失败、不产图、不冒充。
                     Assert.False(result.Success);
+                    Assert.Equal(ThemeExportImageRoute.Taskbar, result.Route);
                     Assert.False(File.Exists(path));
                     Assert.Contains("GPU", result.Error ?? string.Empty, StringComparison.Ordinal);
                 }
@@ -321,15 +303,13 @@ namespace LiteMonitor.Tests
         }
 
         [Fact]
-        public void InvalidGpuTheme_StillNoClassicArtifact()
+        public void InvalidGpuTheme_FailsWithoutArtifact()
         {
             RunSta(() =>
             {
-                // backend=gpu 但 parameters 越界：类型判定只看声明，校验失败不改类型，
-                // 因此既不能出经典图，也不能出冒充 GPU 的图。
                 string json = """
         {
-          "version": 3,
+          "version": 5,
           "name": "InvalidGpu",
           "color": { "background": "#112233" },
           "rendering": {
@@ -349,7 +329,7 @@ namespace LiteMonitor.Tests
                 foreach (ImageRoutePreference preference in new[]
                 {
                     ImageRoutePreference.Auto,
-                    ImageRoutePreference.Classic
+                    ImageRoutePreference.Gpu
                 })
                 {
                     string path = Path.Combine(_root, $"invalid-gpu-{preference}.png");
@@ -365,15 +345,6 @@ namespace LiteMonitor.Tests
             });
         }
 
-        private ThemeDocumentSession OpenClassicSession()
-        {
-            string name = "ContractClassic";
-            string path = Path.Combine(_root, name + ".json");
-            byte[] bytes = new UTF8Encoding(false).GetBytes(ClassicThemeJson);
-            File.WriteAllBytes(path, bytes);
-            return ThemeDocumentSession.FromSourceBytes(name, path, bytes);
-        }
-
         private ThemeDocumentSession OpenSession()
         {
             string name = "ContractGpu";
@@ -383,21 +354,45 @@ namespace LiteMonitor.Tests
             return ThemeDocumentSession.FromSourceBytes(name, path, bytes);
         }
 
-        private void AssertExportSize(
+        private void AssertMockGpuExportSize(
             ThemeDocumentSession session,
-            ThemeExportImageFormFactor formFactor,
+            ThemeExportImageOrientation orientation,
             int expectedWidth,
             int expectedHeight)
         {
-            string path = Path.Combine(_root, formFactor + ".png");
+            string path = Path.Combine(_root, $"gpu-{orientation}.png");
             ThemeImageExportResult result = ThemeExportService.ExportEffectImage(
                 session,
                 path,
                 ImageRoutePreference.Auto,
-                formFactor);
+                orientation,
+                (_, targetPath, size, _) =>
+                {
+                    WriteSentinelPng(targetPath, size, Color.SteelBlue);
+                    return new ThemeExportService.GpuRenderAttempt(Success: true, Error: null);
+                });
 
             Assert.True(result.Success, result.Error);
-            Assert.Equal(ThemeExportImageRoute.Classic, result.Route);
+            Assert.Equal(ThemeExportImageRoute.Gpu, result.Route);
+            using var image = new Bitmap(path);
+            Assert.Equal(expectedWidth, image.Width);
+            Assert.Equal(expectedHeight, image.Height);
+        }
+
+        private void AssertTaskbarExportSize(
+            ThemeDocumentSession session,
+            int expectedWidth,
+            int expectedHeight)
+        {
+            string path = Path.Combine(_root, "Taskbar.png");
+            ThemeImageExportResult result = ThemeExportService.ExportEffectImage(
+                session,
+                path,
+                ImageRoutePreference.Auto,
+                ThemeExportImageFormFactor.Taskbar);
+
+            Assert.True(result.Success, result.Error);
+            Assert.Equal(ThemeExportImageRoute.Taskbar, result.Route);
             using var image = new Bitmap(path);
             Assert.Equal(expectedWidth, image.Width);
             Assert.Equal(expectedHeight, image.Height);

@@ -26,11 +26,14 @@ namespace LiteMonitor.src.Core
         private static readonly string _filePath = Path.Combine(AppContext.BaseDirectory, "TrafficHistory.json");
         private static readonly string _backupPath = Path.Combine(AppContext.BaseDirectory, "TrafficHistory.json.bak");
         private static readonly string _tempPath = Path.Combine(AppContext.BaseDirectory, "TrafficHistory.json.tmp");
+        private static readonly JsonSerializerOptions s_writeOptions = new() { WriteIndented = true };
         private static readonly object _ioLock = new object(); // 文件锁
         private static readonly object _dataLock = new object(); // 数据锁
         // ====== 新增缓存字段 ======
         private static DateTime _cachedDate;
         private static string _cachedDateKey = "";
+        private static long _mutationVersion;
+        private static long _savedVersion;
 
         public static TrafficData Data { get; private set; } = new TrafficData();
 
@@ -44,6 +47,8 @@ namespace LiteMonitor.src.Core
                 lock (_dataLock)
                 {
                     Data = loaded;
+                    _mutationVersion = 0;
+                    _savedVersion = 0;
                 }
             }
         }
@@ -108,15 +113,6 @@ namespace LiteMonitor.src.Core
             }
         }
 
-        private static string SerializeSnapshot()
-        {
-            var opt = new JsonSerializerOptions { WriteIndented = true };
-            lock (_dataLock)
-            {
-                return JsonSerializer.Serialize(CloneDataUnsafe(), opt);
-            }
-        }
-
         private static DailyRecord GetOrCreateTodayRecordUnsafe(string key)
         {
             Data.History ??= new Dictionary<string, DailyRecord>();
@@ -142,10 +138,23 @@ namespace LiteMonitor.src.Core
         {
             lock (_ioLock)
             {
+                long versionSnapshot;
+                TrafficData snapshotData;
+                lock (_dataLock)
+                {
+                    if (_mutationVersion == _savedVersion) return;
+                    versionSnapshot = _mutationVersion;
+                    snapshotData = CloneDataUnsafe();
+                }
+
                 try
                 {
-                    string json = SerializeSnapshot();
+                    string json = JsonSerializer.Serialize(snapshotData, s_writeOptions);
                     AtomicWrite(json);
+                    lock (_dataLock)
+                    {
+                        if (_savedVersion < versionSnapshot) _savedVersion = versionSnapshot;
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -164,22 +173,25 @@ namespace LiteMonitor.src.Core
         // 核心：累加数据
         public static void AddTraffic(long upBytes, long downBytes)
         {
-            string key = GetTodayKey();
-
             lock (_dataLock)
             {
+                string key = GetTodayKey();
                 var record = GetOrCreateTodayRecordUnsafe(key);
-                record.Upload += upBytes;
-                record.Download += downBytes;
+                if (upBytes != 0 || downBytes != 0)
+                {
+                    record.Upload += upBytes;
+                    record.Download += downBytes;
+                    _mutationVersion++;
+                }
             }
         }
 
         // 获取今日数据 (供 UI 显示)
         public static (long up, long down) GetTodayStats()
         {
-            string key = GetTodayKey();
             lock (_dataLock)
             {
+                string key = GetTodayKey();
                 Data.History ??= new Dictionary<string, DailyRecord>();
                 if (Data.History.TryGetValue(key, out var rec))
                 {
@@ -197,6 +209,7 @@ namespace LiteMonitor.src.Core
             {
                 Data.History ??= new Dictionary<string, DailyRecord>();
                 changed = Data.History.Remove(dateKey);
+                if (changed) _mutationVersion++;
             }
 
             if (changed) Save(); // 立即保存更改
@@ -209,6 +222,7 @@ namespace LiteMonitor.src.Core
             {
                 Data.History ??= new Dictionary<string, DailyRecord>();
                 Data.History.Clear();
+                _mutationVersion++;
             }
             Save();
         }

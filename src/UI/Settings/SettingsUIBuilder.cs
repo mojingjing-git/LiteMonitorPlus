@@ -5,6 +5,7 @@ using System.Linq;
 using System.Windows.Forms;
 using LiteMonitor.src.Core;
 using LiteMonitor.src.UI.Controls;
+using LiteMonitor.UI.Controls;
 
 namespace LiteMonitor.src.UI.SettingsPage
 {
@@ -311,6 +312,71 @@ namespace LiteMonitor.src.UI.SettingsPage
             var row = new LiteHintRow(text, indent);
             group.AddFullItem(row);
             return row;
+        }
+
+        /// <summary>Adds a half-row slider bound to an integer setting.</summary>
+        public static LiteSliderInput AddSlider(
+            this LiteSettingsGroup group,
+            SettingsPageBase page,
+            string titleKey,
+            int min,
+            int max,
+            int step,
+            Func<int> get,
+            Action<int> set,
+            Func<int, string>? formatter = null,
+            int width = 145)
+        {
+            return AddSliderCore(group, page, titleKey, min, max, step, get, set, formatter, width, fullRow: false);
+        }
+
+        /// <summary>Adds a full-row slider bound to an integer setting.</summary>
+        public static LiteSliderInput AddFullSlider(
+            this LiteSettingsGroup group,
+            SettingsPageBase page,
+            string titleKey,
+            int min,
+            int max,
+            int step,
+            Func<int> get,
+            Action<int> set,
+            Func<int, string>? formatter = null,
+            int width = 260)
+        {
+            return AddSliderCore(group, page, titleKey, min, max, step, get, set, formatter, width, fullRow: true);
+        }
+
+        private static LiteSliderInput AddSliderCore(
+            LiteSettingsGroup group,
+            SettingsPageBase page,
+            string titleKey,
+            int min,
+            int max,
+            int step,
+            Func<int> get,
+            Action<int> set,
+            Func<int, string>? formatter,
+            int width,
+            bool fullRow)
+        {
+            var slider = new LiteSliderInput(min, max, step, get(), formatter, width);
+            slider.ValueChanged += (_, _) =>
+            {
+                if (!page.IsWriteBackSuppressed)
+                    set(slider.Value);
+            };
+            page.RegisterRefresh(() =>
+            {
+                using (page.BeginSuppressWriteBack())
+                {
+                    slider.SetValueSilent(get());
+                }
+            });
+
+            var row = new LiteSettingsItem(LanguageManager.T(titleKey), slider);
+            if (fullRow) group.AddFullItem(row);
+            else group.AddItem(row);
+            return slider;
         }
     }
 }

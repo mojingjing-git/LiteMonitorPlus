@@ -239,14 +239,14 @@ public sealed class RenderingTransitionCoordinatorTests
     }
 
     [Fact]
-    public void 守卫_期望路由为legacy时禁止拉起GPU()
+    public void 守卫_期望路由为GpuUnavailable时禁止拉起GPU()
     {
         Harness h = new();
         h.Coordinator.TryBeginTransition(
-            CreateLegacyRouteRequest(),
+            CreateUnavailableRouteRequest(),
             RenderingTransitionTrigger.UserThemeChange,
             out _);
-        h.Coordinator.PublishStable(RenderingRoute.Legacy);
+        h.Coordinator.PublishStable(RenderingRoute.GpuUnavailable);
 
         Assert.False(h.Coordinator.CanStartGpuPresentation);
     }
@@ -408,14 +408,14 @@ public sealed class RenderingTransitionCoordinatorTests
     }
 
     [Fact]
-    public void 步9_发布稳定状态且有效路由为legacy()
+    public void 步9_发布稳定状态且有效路由为不可用占位()
     {
         Harness h = new();
 
-        h.Coordinator.PublishStable(RenderingRoute.Legacy);
+        h.Coordinator.PublishStable(RenderingRoute.GpuUnavailable);
 
         Assert.Equal(RenderingTransitionPhase.Stable, h.Coordinator.Phase);
-        Assert.Equal(RenderingRoute.Legacy, h.Coordinator.EffectiveRoute);
+        Assert.Equal(RenderingRoute.GpuUnavailable, h.Coordinator.EffectiveRoute);
     }
 
     // ================================================================
@@ -426,11 +426,11 @@ public sealed class RenderingTransitionCoordinatorTests
     public void U04_同一请求重复到达不再重建且状态不变()
     {
         Harness h = new();
-        RenderingRouteRequest request = CreateLegacyRouteRequest();
+        RenderingRouteRequest request = CreateUnavailableRouteRequest();
 
         Assert.True(h.Coordinator.TryBeginTransition(
             request, RenderingTransitionTrigger.UserThemeChange, out _));
-        h.Coordinator.PublishStable(RenderingRoute.Legacy);
+        h.Coordinator.PublishStable(RenderingRoute.GpuUnavailable);
         long transitionId = h.Coordinator.State.TransitionId;
         long requestVersion = h.Coordinator.State.LastAppliedRequestVersion;
 
@@ -682,15 +682,10 @@ public sealed class RenderingTransitionCoordinatorTests
         Assert.NotEmpty(instructions);
 
         int advanceOffset = FindCallOffset(instructions, "Advance", typeof(WindowHandleGeneration));
-        int liveOffset = FindCallOffset(instructions, "NotifyLiveGlassHandleChanged", typeof(UIController));
         int gpuOffset = FindCallOffset(instructions, "NotifyGpuHandleChanged", typeof(UIController));
 
         Assert.True(advanceOffset >= 0, "HandleCreated 处理器必须调用句柄代次推进");
-        Assert.True(liveOffset >= 0, "HandleCreated 处理器必须通知 live 捕获链");
         Assert.True(gpuOffset >= 0, "HandleCreated 处理器必须通知 GPU 链");
-        Assert.True(
-            advanceOffset < liveOffset,
-            $"句柄代次推进（IL 偏移 {advanceOffset}）必须早于 live 捕获链通知（{liveOffset}）");
         Assert.True(
             advanceOffset < gpuOffset,
             $"句柄代次推进（IL 偏移 {advanceOffset}）必须早于 GPU 链通知（{gpuOffset}）");
@@ -1139,22 +1134,16 @@ public sealed class RenderingTransitionCoordinatorTests
     private static RenderingRouteRequest CreateGpuRouteRequest() =>
         new(
             CreateGpuConfiguration(),
-            GpuEffectsEnabled: true,
             LiveBackgroundEnabled: true,
             WdaCapturePolicyAccepted: true,
             SafeMode: false);
 
-    private static RenderingRouteRequest CreateLegacyRouteRequest() =>
+    private static RenderingRouteRequest CreateUnavailableRouteRequest() =>
         new(
-            new ThemeRenderingConfig
-            {
-                Backend = ThemeRenderingConfig.LegacyBackend,
-                Material = ThemeRenderingConfig.LegacyMaterial
-            },
-            GpuEffectsEnabled: false,
+            CreateGpuConfiguration(),
             LiveBackgroundEnabled: false,
             WdaCapturePolicyAccepted: false,
-            SafeMode: false);
+            SafeMode: true);
 
     private static ThemeRenderingConfig CreateGpuConfiguration() =>
         new()

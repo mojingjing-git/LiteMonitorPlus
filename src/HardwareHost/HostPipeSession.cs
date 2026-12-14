@@ -54,17 +54,22 @@ internal sealed class HostPipeSession
     private readonly SemaphoreSlim _sampleSignal = new(0, int.MaxValue);
     private long _sampleTickets;      // 已受理的到期采样请求票号
     private long _publishedTickets;   // 最近一次采样发布时覆盖到的票号
+    private readonly List<SampleWaiter> _sampleWaiters = new();
     private readonly HostOperationRegistry _operations = new();
     private readonly object _rescanGate = new();
     private string? _activeRescanId;
     private readonly object _demandGate = new();
     private readonly Dictionary<string, SamplingDemand> _demands = new(StringComparer.Ordinal);
 
+    private sealed record SampleWaiter(long Ticket, TaskCompletionSource<bool> Tcs);
+
+    private int MinRefreshMs => _options.TestPattern ? 50 : 1000;
+
     private HostPipeSession(HostOptions options, int refreshMs)
     {
         _options = options;
         _fault = options.Fault ?? "";
-        _refreshMs = Math.Max(50, refreshMs);
+        _refreshMs = Math.Max(MinRefreshMs, refreshMs);
     }
 
     public static async Task<int> RunAsync(HostOptions options)
@@ -143,6 +148,8 @@ internal sealed class HostPipeSession
 
         using var sampler = _sampler = new MinimalHardwareSampler(_options.TestPattern);
 
+        using var workCts = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+
         // ── 采样线程：按周期产快照入槽位（新替旧）。hang-sampling 只冻结本线程，
         //    心跳继续 —— 对应监督器"采样无进展 10s"路径。──
         var samplingDone = Task.Run(async () =>
@@ -150,7 +157,7 @@ internal sealed class HostPipeSession
             try
             {
                 int published = 0;
-                while (!_stopping)
+                while (!_stopping && !workCts.IsCancellationRequested)
                 {
                     if (_fault == "hang-sampling" && published >= 2)
                         Thread.Sleep(Timeout.Infinite); // 无限阻塞采样线程（测试注入）
@@ -159,7 +166,7 @@ internal sealed class HostPipeSession
                     // 等待下一次：周期到期，或被"到期采样"请求提前唤醒（合并为一轮采样）。
                     try
                     {
-                        await _sampleSignal.WaitAsync(Math.Max(50, Volatile.Read(ref _refreshMs)), cts.Token)
+                        await _sampleSignal.WaitAsync(Math.Max(MinRefreshMs, Volatile.Read(ref _refreshMs)), workCts.Token)
                             .ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) { break; }
@@ -167,37 +174,45 @@ internal sealed class HostPipeSession
             }
             catch (ObjectDisposedException) { /* 关闭竞态 */ }
             catch (OperationCanceledException) { }
-        }, cts.Token);
+        }, CancellationToken.None);
 
         // ── 心跳任务：2s 一发。stop-heartbeat 故障静默停发（采样继续）→ 主程序"心跳 2s×3 失联"路径。──
         int heartbeatMs = Math.Max(100, _options.HeartbeatMs);
         var heartbeatDone = Task.Run(async () =>
         {
             bool frozen = _fault == "stop-heartbeat";
-            while (!_stopping)
+            while (!_stopping && !workCts.IsCancellationRequested)
             {
-                await Task.Delay(heartbeatMs, cts.Token).ConfigureAwait(false);
+                try { await Task.Delay(heartbeatMs, workCts.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
                 if (_stopping || frozen) continue;
                 if (!EnqueueControl(Heartbeat(HardwareState.Ready, null))) break; // 有界队列满：不积压
             }
-        }, cts.Token);
+        }, CancellationToken.None);
 
         // ── 单写线程：控制优先 → 快照槽位（取最新一次，未发出的旧批次被新替旧）──
         var writeDone = Task.Run(async () =>
         {
             try
             {
-                while (!_stopping || _control.Count > 0)
+                while (true)
                 {
-                    await _writeSignal.WaitAsync(100, cts.Token).ConfigureAwait(false);
                     while (_control.TryTake(out IpcEnvelope? env))
                     {
                         if (env is null) continue; // 队列中不应出现空信封；显式防御，避免把 null 写入管道
                         await writer.WriteAsync(env, cts.Token).ConfigureAwait(false);
                     }
+
+                    if (_stopping) break;
+
                     IpcSnapshotMessage? pending = Interlocked.Exchange(ref _slot, null);
                     if (pending is not null)
+                    {
                         await writer.WriteAsync(SnapshotEnvelope(pending), cts.Token).ConfigureAwait(false);
+                        continue;
+                    }
+
+                    await _writeSignal.WaitAsync(100, cts.Token).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException) { }
@@ -221,7 +236,7 @@ internal sealed class HostPipeSession
                     throw new IpcProtocolException("命令主版本不匹配");
 
                 var command = envelope.PayloadAs<IpcCommandMessage>();
-                HandleCommand(command, envelope.Header.RequestId);
+                HandleCommand(command, envelope.Header.RequestId, workCts.Token);
             }
         }
         catch (IpcProtocolException) { exitCode = 12; }
@@ -229,6 +244,7 @@ internal sealed class HostPipeSession
         catch (IOException) { }
 
         _stopping = true;
+        try { workCts.Cancel(); } catch { }
         ReleaseWriteSignal();
         try
         {
@@ -257,13 +273,23 @@ internal sealed class HostPipeSession
             snapshot = snapshot with { TimestampMonoMs = Environment.TickCount64 - 30_000 };
         _firstSnapshot = false;
         Interlocked.Increment(ref _progressSeq);
-        // 覆盖已受理的到期采样票号：等待该票号的调用方由此被唤醒（合并为一轮采样）。
-        Volatile.Write(ref _publishedTickets, Interlocked.Read(ref _sampleTickets));
+        // 覆盖已受理的到期采样票号：唤醒所有等待该票号的异步调用方（合并为一轮采样）。
+        long coveredTicket = Interlocked.Read(ref _sampleTickets);
+        Volatile.Write(ref _publishedTickets, coveredTicket);
+        for (int i = _sampleWaiters.Count - 1; i >= 0; i--)
+        {
+            SampleWaiter waiter = _sampleWaiters[i];
+            if (coveredTicket >= waiter.Ticket)
+            {
+                _sampleWaiters.RemoveAt(i);
+                waiter.Tcs.TrySetResult(true);
+            }
+        }
         Volatile.Write(ref _slot, new IpcSnapshotMessage(snapshot, Environment.TickCount64));
         ReleaseWriteSignal();
     }
 
-    private void HandleCommand(IpcCommandMessage command, long requestId)
+    private void HandleCommand(IpcCommandMessage command, long requestId, CancellationToken workToken)
     {
         string session = _options.SessionToken!;
         switch (command.Operation)
@@ -271,7 +297,7 @@ internal sealed class HostPipeSession
             case IpcProtocol.OpApplyConfig:
             {
                 var config = JsonSerializer.Deserialize<SamplingConfig>(command.ArgumentJson ?? "")!;
-                _refreshMs = Math.Max(50, config.RefreshMs);
+                Volatile.Write(ref _refreshMs, Math.Max(MinRefreshMs, config.RefreshMs));
                 Volatile.Write(ref _configRevision, config.Revision);
                 // 设备选择/探测策略在最小采样器中无对应面（无控制器/磁盘设备），接受周期与
                 // revision、其余记为无操作 —— 与生产采集器的差异见 I2 报告指标集差异节。
@@ -311,16 +337,21 @@ internal sealed class HostPipeSession
             // ── 命令面 ──
             case IpcProtocol.OpGetCatalog:
             {
-                HardwareCatalog catalog = (_sampler ?? new MinimalHardwareSampler(_options.TestPattern)).BuildCatalog();
+                HardwareCatalog catalog;
+                lock (_sampleGate)
+                {
+                    catalog = _sampler is not null
+                        ? _sampler.BuildCatalog()
+                        : new HardwareCatalog(0, Array.Empty<HardwareCatalogEntry>());
+                }
                 Respond(requestId, new IpcResponseMessage(true, null, JsonSerializer.Serialize(catalog)));
                 break;
             }
             case IpcProtocol.OpSamplingDue:
             {
-                bool triggered = RequestSamplingDue(TimeSpan.FromMilliseconds(
-                    Math.Max(500, Math.Min(5000, Volatile.Read(ref _refreshMs) * 3))));
-                Respond(requestId, new IpcResponseMessage(true, null,
-                    JsonSerializer.Serialize(new SamplingDueResult(triggered), HostCommandJson.Options)));
+                TimeSpan waitBudget = TimeSpan.FromMilliseconds(
+                    Math.Max(500, Math.Min(5000, Volatile.Read(ref _refreshMs) * 3)));
+                _ = HandleSamplingDueAsync(requestId, waitBudget, workToken);
                 break;
             }
             case IpcProtocol.OpRescanFull:
@@ -375,6 +406,7 @@ internal sealed class HostPipeSession
                     new IpcHeader(IpcProtocol.MajorVersion, IpcProtocol.MinorVersion, IpcProtocol.TypeGoodbye, session, 0, NextSeq()),
                     new IpcGoodbyeMessage("shutdown")));
                 _stopping = true;
+                ReleaseWriteSignal();
                 break;
             default:
                 Respond(requestId, new IpcResponseMessage(false, $"unknown-operation:{command.Operation}", null));
@@ -397,21 +429,54 @@ internal sealed class HostPipeSession
 
     // ── E02 命令面实现 ───────────────────────────────────────────────────────
 
+    private async Task HandleSamplingDueAsync(long requestId, TimeSpan waitBudget, CancellationToken ct)
+    {
+        bool triggered = await RequestSamplingDueAsync(waitBudget, ct).ConfigureAwait(false);
+        if (!_stopping)
+        {
+            Respond(requestId, new IpcResponseMessage(true, null,
+                JsonSerializer.Serialize(new SamplingDueResult(triggered), HostCommandJson.Options)));
+        }
+    }
+
     /// <summary>
-    /// 到期采样请求：向唯一采样协调器发信号并等待本票号被覆盖（合并：同周期多请求只采一轮）。
+    /// 到期采样请求：向唯一采样协调器发信号并异步等待本票号被覆盖（合并：同周期多请求只采一轮）。
     /// 返回值 = 是否确实触发了（含合并到的）一轮采样。
     /// </summary>
-    private bool RequestSamplingDue(TimeSpan waitBudget)
+    private async Task<bool> RequestSamplingDueAsync(TimeSpan waitBudget, CancellationToken ct)
     {
         long ticket = Interlocked.Increment(ref _sampleTickets);
-        try { _sampleSignal.Release(); } catch (SemaphoreFullException) { }
-        long deadline = Environment.TickCount64 + (long)waitBudget.TotalMilliseconds;
-        while (Environment.TickCount64 < deadline)
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var waiter = new SampleWaiter(ticket, tcs);
+        lock (_sampleGate)
         {
-            if (Volatile.Read(ref _publishedTickets) >= ticket) return true;
-            Thread.Sleep(5);
+            if (Volatile.Read(ref _publishedTickets) >= ticket)
+                return true;
+            _sampleWaiters.Add(waiter);
         }
-        return Volatile.Read(ref _publishedTickets) >= ticket;
+
+        try { _sampleSignal.Release(); } catch (SemaphoreFullException) { }
+
+        try
+        {
+            await tcs.Task.WaitAsync(waitBudget, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (TimeoutException)
+        {
+            return Volatile.Read(ref _publishedTickets) >= ticket;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        finally
+        {
+            lock (_sampleGate)
+            {
+                _sampleWaiters.Remove(waiter);
+            }
+        }
     }
 
     /// <summary>

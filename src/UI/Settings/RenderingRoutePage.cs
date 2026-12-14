@@ -17,6 +17,8 @@ namespace LiteMonitor.src.UI.SettingsPage
         private Panel _container;
         private bool _isLoaded;
 
+        public Action<string>? NavigateRequested { get; set; }
+
         public RenderingRoutePage()
         {
             this.BackColor = UIColors.MainBg;
@@ -33,18 +35,20 @@ namespace LiteMonitor.src.UI.SettingsPage
 
         public override void OnShow()
         {
+            if (Config != null && !_isLoaded)
+            {
+                _container.SuspendLayout();
+                ClearAndDispose(_container.Controls);
+
+                CreateStatusCard();
+                CreateGpuOptionsCard();
+                CreatePresentationDiagnosticsCard();
+
+                _container.ResumeLayout();
+                _isLoaded = true;
+            }
+
             base.OnShow();
-            if (Config == null || _isLoaded) return;
-
-            _container.SuspendLayout();
-            ClearAndDispose(_container.Controls);
-
-            CreateStatusCard();
-            CreateGpuOptionsCard();
-            CreatePresentationDiagnosticsCard();
-
-            _container.ResumeLayout();
-            _isLoaded = true;
         }
 
         /// <summary>状态总览卡：主题声明路线 / 实际生效路线 / 完整详情（含原因码）。</summary>
@@ -79,30 +83,23 @@ namespace LiteMonitor.src.UI.SettingsPage
             AddGroupToPage(group);
         }
 
-        /// <summary>GPU 选项快照卡：只读显示当前开关状态，并指向开关所在页。</summary>
+        /// <summary>GPU 选项快照卡：只读显示当前背景选项，并指向开关所在页。</summary>
         private void CreateGpuOptionsCard()
         {
             var group = new LiteSettingsGroup(GetText("GPU 渲染选项", "GPU rendering options"));
-
-            Label effectsLabel = RenderingRouteStatusView.MakeValueLabel();
-            group.AddFullItem(new LiteSettingsItem(
-                GetText("GPU 材质渲染", "GPU material rendering"),
-                effectsLabel));
 
             Label liveLabel = RenderingRouteStatusView.MakeValueLabel();
             group.AddFullItem(new LiteSettingsItem(
                 GetText("实时桌面背景", "Live desktop background"),
                 liveLabel));
 
-            group.AddHint(GetText(
-                "这两个开关在「主面板」页调整（主题选择下方）。",
-                "These switches live on the Main panel page (below the theme picker)."));
+            group.AddLink(
+                LanguageManager.T("Menu.MainFormSettings"),
+                LanguageManager.T("Menu.OpenMainPanelGpuSettings"),
+                () => NavigateRequested?.Invoke("MainPanel"));
 
             RegisterRefresh(() =>
             {
-                effectsLabel.Text = Config.GpuThemeEffectsEnabled
-                    ? GetText("已开启", "Enabled")
-                    : GetText("已关闭", "Disabled");
                 liveLabel.Text = Config.GpuLiveBackgroundEnabled
                     ? GetText("已开启", "Enabled")
                     : GetText("已关闭", "Disabled");

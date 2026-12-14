@@ -140,8 +140,8 @@ public sealed class GpuFailureFallbackTests
 
         // ★ 合同 U11："不把用户选择悄悄写回为关闭" ⇒ 期望路由不变。
         Assert.Equal(RenderingRoute.GpuLiveBackground, coordinator.ExpectedRoute);
-        // 有效路由在步 9 才落到 legacy。
-        Assert.NotEqual(RenderingRoute.Legacy, coordinator.EffectiveRoute);
+        // 有效路由在步 9 才落到不可用占位。
+        Assert.NotEqual(RenderingRoute.GpuUnavailable, coordinator.EffectiveRoute);
     }
 
     [Fact]
@@ -402,7 +402,7 @@ public sealed class GpuFailureFallbackTests
 
         string[] forbidden =
         [
-            "RunGpuToLegacyTransition",
+            "RunGpuToUnavailableTransition",
             "RunGpuFailureFallbackTransition",
             "PumpGpuFailureFallback",
             "StopGpuPresentation",
@@ -477,16 +477,16 @@ public sealed class GpuFailureFallbackTests
     }
 
     [Fact]
-    public void 护栏_故障回退与手动关闭共用同一个legacy转换入口()
+    public void 护栏_故障回退与手动关闭共用同一个不可用转换入口()
     {
-        // 手动关闭 GPU 的路径。
+        // 路线切换路径。
         MethodInfo manual = RequireMethod(
             typeof(UIController),
             "ApplyGpuRenderingRoute",
             typeof(Theme));
         Assert.True(
-            Calls(manual, "RunGpuToLegacyTransition"),
-            "手动关闭 GPU 的路径必须走 RunGpuToLegacyTransition。");
+            Calls(manual, "RunGpuToUnavailableTransition"),
+            "路线切换不可用路径必须走 RunGpuToUnavailableTransition。");
 
         // 故障回退的路径。
         MethodInfo failure = RequireMethod(
@@ -494,9 +494,8 @@ public sealed class GpuFailureFallbackTests
             "RunGpuFailureFallbackTransition",
             typeof(GpuFailureReport));
         Assert.True(
-            Calls(failure, "RunGpuToLegacyTransition"),
-            "故障回退的路径必须走**同一个** RunGpuToLegacyTransition —— " +
-            "两条路径不对称正是 R02 缺陷本身。");
+            Calls(failure, "RunGpuToUnavailableTransition"),
+            "故障回退的路径必须走同一个 RunGpuToUnavailableTransition。");
     }
 
     [Fact]
@@ -567,7 +566,6 @@ public sealed class GpuFailureFallbackTests
                     ["primaryCut"] = JsonSerializer.SerializeToElement(14)
                 }
             },
-            GpuEffectsEnabled: true,
             LiveBackgroundEnabled: true,
             WdaCapturePolicyAccepted: true,
             SafeMode: false);

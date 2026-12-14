@@ -1,8 +1,8 @@
-﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿using LiteMonitor.src.Core;
+﻿using LiteMonitor.Core;
+using LiteMonitor.src.Core;
 using System;
 using System.Collections.Generic;
 using System.Drawing;
-using System.Linq;
 
 namespace LiteMonitor
 {
@@ -14,7 +14,7 @@ namespace LiteMonitor
     {
         public string GroupName { get; set; }
         // ★★★ 新增：缓存组标签 (防止渲染循环重复申请字符串) ★★★
-        public string Label { get; set; } = ""; 
+        public string Label { get; set; } = "";
         public Rectangle Bounds { get; set; }
         public List<MetricItem> Items { get; set; }
 
@@ -26,182 +26,307 @@ namespace LiteMonitor
         }
     }
 
+    public sealed record UILayoutOptions(
+        string PanelLayoutMode = "SingleColumn",
+        string MetricCardStyle = "Auto",
+        string? ExpandedMetricKey = null);
+
     public class UILayout
     {
         private readonly Theme _t;
 
         public UILayout(Theme t) { _t = t; }
 
+        public int Build(List<GroupLayoutInfo> groups) => Build(groups, null);
+
         /// <summary>
-        /// 计算所有布局：将数学计算完全封装在此，Renderer 只有绘制逻辑
+        /// 计算所有布局：支持经典单列、Bento 自由双列网格（>= 340 DIP 自动启用）、圆环表盘行高与 90s 内联趋势展开。
         /// </summary>
-        public int Build(List<GroupLayoutInfo> groups)
+        public int Build(List<GroupLayoutInfo> groups, UILayoutOptions? options)
         {
-            // ★★★ [优化] 获取缩放系数，修正硬编码像素在 高DPI 下过小的问题 ★★★
-            float s = _t.Layout.LayoutScale; 
+            float s = _t.Layout.LayoutScale;
             if (s <= 0) s = 1.0f;
 
-            // 将写死的像素值进行缩放
-            int innerPad = (int)(10 * s);      // 原本是 10
-            int innerPadTotal = innerPad * 2;  // 原本是 20
-            int barMinH = (int)(4 * s);        // 原本是 6
-            int barBotGap = (int)(3 * s);      // 原本是 3
+            int innerPad = (int)(10 * s);
+            int innerPadTotal = innerPad * 2;
+            int barMinH = (int)(4 * s);
+            int barBotGap = (int)(3 * s);
 
-            // ★★★ [视觉补偿] x 减去 1px ★★★
-            // 修复“左边距比右边宽”的视觉问题（平衡 GDI+ 文本左侧留白）
-            int x = _t.Layout.Padding - 1; 
+            string layoutMode = options?.PanelLayoutMode ?? "SingleColumn";
+            string cardStyle = options?.MetricCardStyle ?? "Auto";
+            string? expandedKey = string.IsNullOrWhiteSpace(options?.ExpandedMetricKey)
+                ? null
+                : options!.ExpandedMetricKey;
 
+            bool isBento = string.Equals(layoutMode, "BentoGrid", StringComparison.OrdinalIgnoreCase);
+
+            bool themeInsideHeader = _t.Rendering?.Parameters is { } p &&
+                p.TryGetValue("headerPlacement", out System.Text.Json.JsonElement hp) &&
+                hp.ValueKind == System.Text.Json.JsonValueKind.String &&
+                string.Equals(hp.GetString()?.Trim(), "inside", StringComparison.OrdinalIgnoreCase);
+            bool insideHeader = isBento || themeInsideHeader;
+            int insideHeaderH = insideHeader ? (int)MathF.Round(22f * s, MidpointRounding.AwayFromZero) : 0;
+
+            int x = _t.Layout.Padding;
             int y = _t.Layout.Padding;
             int w = _t.Layout.Width - _t.Layout.Padding * 2;
             int rowH = _t.Layout.RowHeight;
 
-            // 1. 主标题占位
+            // 主标题占位（仅外置标题模式下在顶部分组前留白；内置标题/Bento 模式从顶部整齐起排）
             string title = LanguageManager.T("Title");
-            if (!string.IsNullOrEmpty(title) && title != "Title")
+            if (!insideHeader && !string.IsNullOrEmpty(title) && title != "Title")
                 y += rowH + _t.Layout.Padding;
 
-            // 2. [移除] 旧版 Dashboard 布局逻辑 (已整合进分组循环)
-            // ==========================================================================================
-            // if (Dashboard == null) Dashboard = new DashboardInfo(); ...
-            
-            // 3. 遍历分组
-            for (int idx = 0; idx < groups.Count; idx++)
+            bool twoColBento = isBento && w >= (int)MathF.Round(340f * s, MidpointRounding.AwayFromZero);
+            int bentoGapX = Math.Max(8, (int)MathF.Round(10f * s, MidpointRounding.AwayFromZero));
+            int bentoHalfW = Math.Max(120, (w - bentoGapX) / 2);
+            int groupStepGap = _t.Layout.GroupSpacing + _t.Layout.GroupBottom;
+
+            int idx = 0;
+            while (idx < groups.Count)
             {
-                var g = groups[idx];
-                
-                // --- 策略判断：是 Dashboard、双列模式还是普通模式？ ---
-                bool isDashboard = g.GroupName.Equals("DASH", StringComparison.OrdinalIgnoreCase);
-                
-                bool isTwoColumnGroup = 
-                    g.GroupName.Equals("NET", StringComparison.OrdinalIgnoreCase) || 
-                    g.GroupName.Equals("DISK", StringComparison.OrdinalIgnoreCase) || 
-                    g.GroupName.Equals("DATA", StringComparison.OrdinalIgnoreCase);
+                GroupLayoutInfo g = groups[idx];
 
-                int contentHeight;
-                
-                // ★★★ 动态调整分组内边距 ★★★
-                int groupPadding = _t.Layout.GroupPadding;
-                if (isDashboard)
+                if (twoColBento && CanPairInBento(g, expandedKey) &&
+                    idx + 1 < groups.Count && CanPairInBento(groups[idx + 1], expandedKey))
                 {
-                    groupPadding = Math.Max(2, groupPadding / 2);
+                    GroupLayoutInfo leftGroup = g;
+                    GroupLayoutInfo rightGroup = groups[idx + 1];
+
+                    int leftH = LayoutSingleGroup(
+                        leftGroup, x, y, bentoHalfW, rowH, s,
+                        innerPad, innerPadTotal, barMinH, barBotGap,
+                        insideHeader, insideHeaderH, cardStyle, expandedKey);
+                    int rightH = LayoutSingleGroup(
+                        rightGroup, x + bentoHalfW + bentoGapX, y, w - bentoHalfW - bentoGapX, rowH, s,
+                        innerPad, innerPadTotal, barMinH, barBotGap,
+                        insideHeader, insideHeaderH, cardStyle, expandedKey);
+
+                    int rowGroupH = Math.Max(leftH, rightH);
+                    leftGroup.Bounds = new Rectangle(leftGroup.Bounds.X, leftGroup.Bounds.Y, leftGroup.Bounds.Width, rowGroupH);
+                    rightGroup.Bounds = new Rectangle(rightGroup.Bounds.X, rightGroup.Bounds.Y, rightGroup.Bounds.Width, rowGroupH);
+
+                    idx += 2;
+                    y += idx < groups.Count ? rowGroupH + groupStepGap : rowGroupH;
+                    continue;
                 }
 
-                // 计算起始 Y
-                int itemY = y + groupPadding;
+                int groupHeight = LayoutSingleGroup(
+                    g, x, y, w, rowH, s,
+                    innerPad, innerPadTotal, barMinH, barBotGap,
+                    insideHeader, insideHeaderH, cardStyle, expandedKey);
 
-                // [Fix] 1.2.4 兼容：双列模式下，起始位置下移半个 Gap，以获得更多呼吸感并保持上下对称
-                if (isTwoColumnGroup) 
-                {
-                    itemY += _t.Layout.ItemGap / 2;
-                }
+                idx++;
+                y += idx < groups.Count ? groupHeight + groupStepGap : groupHeight;
+            }
 
-                int startItemY = itemY; // 记录起始位置用于计算总高度
+            return y + _t.Layout.Padding;
+        }
 
-                // 2. 混合布局算法 (支持 TextOnly / TwoColumn / StandardBar 混排)
-                // -------------------------------------------------------------
-                List<MetricItem> buffer2Col = new List<MetricItem>();
-                int listRowH = (int)(rowH * 0.8); // 纯文本行高
-
-                // 辅助函数：清空双列缓冲区
-                void FlushBuffer()
-                {
-                    if (buffer2Col.Count == 0) return;
-
-                    // 计算双列高度 (取标准行高)
-                    int twoLineH = rowH;
-                    int colWidth = w / 2;
-
-                    // 如果只有1个，也占一半还是全宽？为了对齐，占一半比较合理，或者左对齐
-                    for (int i = 0; i < buffer2Col.Count; i++)
-                    {
-                        var it = buffer2Col[i];
-                        it.Style = MetricRenderStyle.TwoColumn;
-
-                        // i=0 -> 左列, i=1 -> 右列
-                        int itemX = (i == 0) ? x : x + colWidth;
-                        
-                        // 区域
-                        it.Bounds = new Rectangle(itemX, itemY, colWidth, twoLineH);
-
-                        // 内部上下平分；左右各留 innerPad，与标准行的内边距一致，
-                        // 否则文字/状态点会压在卡片左边框上
-                        int halfH = twoLineH / 2;
-                        it.LabelRect = new Rectangle(itemX + innerPad, itemY, colWidth - innerPadTotal, halfH);
-                        it.ValueRect = new Rectangle(itemX + innerPad, itemY + halfH, colWidth - innerPadTotal, twoLineH - halfH);
-                    }
-                    
-                    // 移动 Y 轴 (双列共用一行高度)
-                    itemY += twoLineH + _t.Layout.ItemGap;
-                    buffer2Col.Clear();
-                }
-
+        private static bool CanPairInBento(GroupLayoutInfo g, string? expandedKey)
+        {
+            if (g.GroupName.Equals("DASH", StringComparison.OrdinalIgnoreCase)) return false;
+            if (g.Items.Count >= 5) return false;
+            if (!string.IsNullOrEmpty(expandedKey))
+            {
                 foreach (var it in g.Items)
                 {
-                    // 策略 A: 纯文本 (Dashboard 组) -> 独占一行
-                    if (isDashboard)
-                    {
-                        FlushBuffer(); // 先把之前的双列排完
+                    if (string.Equals(it.Key, expandedKey, StringComparison.OrdinalIgnoreCase))
+                        return false;
+                }
+            }
+            return true;
+        }
 
+        private int LayoutSingleGroup(
+            GroupLayoutInfo g,
+            int x,
+            int y,
+            int w,
+            int rowH,
+            float s,
+            int innerPad,
+            int innerPadTotal,
+            int barMinH,
+            int barBotGap,
+            bool insideHeader,
+            int insideHeaderH,
+            string cardStyle,
+            string? expandedKey)
+        {
+            bool isDashboard = g.GroupName.Equals("DASH", StringComparison.OrdinalIgnoreCase);
+            bool isTwoColumnGroup =
+                g.GroupName.Equals("NET", StringComparison.OrdinalIgnoreCase) ||
+                g.GroupName.Equals("DISK", StringComparison.OrdinalIgnoreCase) ||
+                g.GroupName.Equals("DATA", StringComparison.OrdinalIgnoreCase);
+
+            int groupPadding = _t.Layout.GroupPadding;
+            if (isDashboard)
+            {
+                groupPadding = Math.Max(2, groupPadding / 2);
+            }
+
+            bool hasGroupTitle = !string.IsNullOrWhiteSpace(g.Label) || !string.IsNullOrWhiteSpace(g.GroupName);
+            int cardHeaderReserved = insideHeader && hasGroupTitle ? insideHeaderH : 0;
+            int itemY = y + cardHeaderReserved + groupPadding;
+
+            if (isTwoColumnGroup)
+            {
+                itemY += _t.Layout.ItemGap / 2;
+            }
+
+            int startItemY = itemY;
+            var buffer2Col = new List<MetricItem>();
+            int listRowH = (int)(rowH * 0.8);
+            int ringRowH = Math.Max(rowH, (int)MathF.Round(52f * s, MidpointRounding.AwayFromZero));
+            int expandedChartH = (int)MathF.Round(108f * s, MidpointRounding.AwayFromZero);
+
+            bool globalRing = string.Equals(cardStyle, "RingGauge", StringComparison.OrdinalIgnoreCase);
+
+            void FlushBuffer()
+            {
+                if (buffer2Col.Count == 0) return;
+
+                int twoLineH = rowH;
+                int colWidth = w / 2;
+                MetricItem? expandedInRow = null;
+
+                for (int i = 0; i < buffer2Col.Count; i++)
+                {
+                    var it = buffer2Col[i];
+                    it.Style = MetricRenderStyle.TwoColumn;
+                    it.BarRect = Rectangle.Empty;
+                    it.ExpandedTrendRect = Rectangle.Empty;
+
+                    int itemX = (i == 0) ? x : x + colWidth;
+                    it.Bounds = new Rectangle(itemX, itemY, colWidth, twoLineH);
+
+                    int halfH = twoLineH / 2;
+                    it.LabelRect = new Rectangle(itemX + innerPad, itemY, colWidth - innerPadTotal, halfH);
+                    it.ValueRect = new Rectangle(itemX + innerPad, itemY + halfH, colWidth - innerPadTotal, twoLineH - halfH);
+
+                    if (expandedKey != null && string.Equals(it.Key, expandedKey, StringComparison.OrdinalIgnoreCase))
+                    {
+                        expandedInRow = it;
+                    }
+                }
+
+                itemY += twoLineH + _t.Layout.ItemGap;
+
+                if (expandedInRow != null)
+                {
+                    expandedInRow.ExpandedTrendRect = new Rectangle(
+                        x + innerPad,
+                        itemY,
+                        Math.Max(20, w - innerPadTotal),
+                        expandedChartH - _t.Layout.ItemGap);
+                    itemY += expandedChartH;
+                }
+
+                buffer2Col.Clear();
+            }
+
+            foreach (var it in g.Items)
+            {
+                it.ExpandedTrendRect = Rectangle.Empty;
+                bool isExpanded = expandedKey != null && string.Equals(it.Key, expandedKey, StringComparison.OrdinalIgnoreCase);
+
+                if (isDashboard)
+                {
+                    FlushBuffer();
+
+                    var pluginVisual = it.ResolvePluginVisualState();
+                    if (pluginVisual is { SupportsMeterLayout: true })
+                    {
+                        bool useRing = globalRing || pluginVisual.Value.Style == MetricVisualStyle.Ring;
+                        int effectiveRowH = useRing ? ringRowH : rowH;
+                        LayoutStandardMeterItem(it, x, itemY, w, effectiveRowH, innerPad, innerPadTotal, barMinH, barBotGap);
+                        itemY += effectiveRowH + _t.Layout.ItemGap;
+                    }
+                    else
+                    {
                         it.Style = MetricRenderStyle.TextOnly;
                         it.Bounds = new Rectangle(x, itemY, w, listRowH);
                         var inner = new Rectangle(x + innerPad, itemY, w - innerPadTotal, listRowH);
                         it.LabelRect = inner;
                         it.ValueRect = inner;
-                        
-                        itemY += listRowH; // 纯文本紧凑排列，不需要额外 Gap (因为自带留白)
+                        it.BarRect = Rectangle.Empty;
+
+                        itemY += listRowH;
                     }
-                    // 策略 B: 双列模式 (NET/DISK/DATA 且不是纯文本) -> 加入缓冲区
-                    else if (isTwoColumnGroup)
+
+                    if (isExpanded)
                     {
-                        buffer2Col.Add(it);
-                        if (buffer2Col.Count >= 2) FlushBuffer();
-                    }
-                    // 策略 C: 标准进度条 -> 独占一行
-                    else
-                    {
-                        FlushBuffer();
-
-                        it.Style = MetricRenderStyle.StandardBar;
-                        it.Bounds = new Rectangle(x, itemY, w, rowH);
-                        var inner = new Rectangle(x + innerPad, itemY, w - innerPadTotal, rowH);
-                        
-                        int topH = (int)(inner.Height * 0.60);
-                        var topRect = new Rectangle(inner.X, inner.Y, inner.Width, topH);
-                        it.LabelRect = topRect;
-                        it.ValueRect = topRect;
-
-                        int barH = Math.Max(barMinH, (int)(inner.Height * 0.23));
-                        int barY = inner.Bottom - barH - barBotGap;
-                        it.BarRect = new Rectangle(inner.X, barY, inner.Width, barH);
-
-                        itemY += rowH + _t.Layout.ItemGap;
+                        it.ExpandedTrendRect = new Rectangle(
+                            x + innerPad,
+                            itemY + 2,
+                            Math.Max(20, w - innerPadTotal),
+                            expandedChartH - 6);
+                        itemY += expandedChartH;
                     }
                 }
-                FlushBuffer(); // 收尾
-
-                // 计算内容总高度
-                contentHeight = itemY - startItemY;
-
-                // [Fix] 移除最后一个条目多加的 ItemGap (仅针对非 Dashboard 组)
-                // 恢复 1.2.4 版本的紧凑布局： Padding - Items... - Padding
-                // 注意：双列模式(isTwoColumnGroup) 1.2.4 原本就保留了 Gap，这里也不移除
-                if (!isDashboard && !isTwoColumnGroup && contentHeight > 0)
+                else if (isTwoColumnGroup)
                 {
-                    contentHeight -= _t.Layout.ItemGap;
+                    buffer2Col.Add(it);
+                    if (buffer2Col.Count >= 2) FlushBuffer();
                 }
-
-                // 3. 结算组高度
-                int groupHeight = groupPadding * 2 + contentHeight;
-                g.Bounds = new Rectangle(x, y, w, groupHeight);
-
-                // 4. 移动 Y 轴到下一组
-                if (idx < groups.Count - 1)
-                    y += groupHeight + _t.Layout.GroupSpacing + _t.Layout.GroupBottom;
                 else
-                    y += groupHeight; 
+                {
+                    FlushBuffer();
+
+                    bool useRing = globalRing || it.VisualStyle == MetricVisualStyle.Ring;
+                    int effectiveRowH = useRing ? ringRowH : rowH;
+                    LayoutStandardMeterItem(it, x, itemY, w, effectiveRowH, innerPad, innerPadTotal, barMinH, barBotGap);
+                    itemY += effectiveRowH + _t.Layout.ItemGap;
+
+                    if (isExpanded)
+                    {
+                        it.ExpandedTrendRect = new Rectangle(
+                            x + innerPad,
+                            itemY,
+                            Math.Max(20, w - innerPadTotal),
+                            expandedChartH - _t.Layout.ItemGap);
+                        itemY += expandedChartH;
+                    }
+                }
             }
 
-            return y + _t.Layout.Padding; // 返回总高度
+            FlushBuffer();
+
+            int contentHeight = itemY - startItemY;
+            if (!isDashboard && !isTwoColumnGroup && contentHeight > 0)
+            {
+                contentHeight -= _t.Layout.ItemGap;
+            }
+
+            int groupHeight = cardHeaderReserved + groupPadding * 2 + contentHeight;
+            g.Bounds = new Rectangle(x, y, w, groupHeight);
+            return groupHeight;
+        }
+
+        private static void LayoutStandardMeterItem(
+            MetricItem it,
+            int x,
+            int itemY,
+            int w,
+            int effectiveRowH,
+            int innerPad,
+            int innerPadTotal,
+            int barMinH,
+            int barBotGap)
+        {
+            it.Style = MetricRenderStyle.StandardBar;
+            it.Bounds = new Rectangle(x, itemY, w, effectiveRowH);
+            var inner = new Rectangle(x + innerPad, itemY, w - innerPadTotal, effectiveRowH);
+
+            int topH = (int)(inner.Height * 0.60);
+            var topRect = new Rectangle(inner.X, inner.Y, inner.Width, topH);
+            it.LabelRect = topRect;
+            it.ValueRect = topRect;
+
+            int barH = Math.Max(barMinH, (int)(inner.Height * 0.23));
+            int barY = inner.Bottom - barH - barBotGap;
+            it.BarRect = new Rectangle(inner.X, barY, inner.Width, barH);
         }
     }
 }

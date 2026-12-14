@@ -33,12 +33,18 @@ namespace LiteMonitor.Tests
             try { Directory.Delete(_dir, recursive: true); } catch { }
         }
 
-        private const string ClassicJson = @"{
-  ""version"": 3,
-  ""name"": ""经典蓝"",
+        private const string GpuJson = @"{
+  ""version"": 5,
+  ""name"": ""液态蓝"",
   ""layout"": { ""rowHeight"": 40, ""padding"": 12 },
   ""font"": { ""family"": ""Microsoft YaHei UI"", ""value"": 14.0 },
   ""color"": { ""background"": ""#3C3C3C"", ""textTitle"": ""#FFFFFF"" },
+  ""rendering"": {
+    ""version"": 1,
+    ""backend"": ""gpu"",
+    ""material"": ""liquid_glass"",
+    ""parameters"": { ""liveBackground"": false }
+  },
   ""x-unknown"": { ""keep"": [1, 2] }
 }";
 
@@ -58,12 +64,12 @@ namespace LiteMonitor.Tests
         }
 
         [Fact]
-        public void 经典主题_编辑保存重开_内容一致且未知键保留()
+        public void GPU主题_编辑保存重开_内容一致且未知键保留()
         {
-            File.WriteAllText(Path.Combine(_dir, "经典蓝.json"), ClassicJson, new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(_dir, "液态蓝.json"), GpuJson, new UTF8Encoding(false));
 
             // 第一会话：编辑并保存
-            ThemeDocumentSession first = ThemeDocumentSession.Open("经典蓝");
+            ThemeDocumentSession first = ThemeDocumentSession.Open("液态蓝");
             ThemePropertyDescriptor rowHeight = Find("layout.rowHeight");
             double original = Convert.ToDouble(rowHeight.Getter(first.Draft));
             first.ApplyEdit(new ThemeFieldEdit(
@@ -73,12 +79,12 @@ namespace LiteMonitor.Tests
             Assert.True(first.Save().Success);
 
             // 重开：内容一致、未知键保留、无脏状态
-            ThemeDocumentSession second = ThemeDocumentSession.Open("经典蓝");
+            ThemeDocumentSession second = ThemeDocumentSession.Open("液态蓝");
             Assert.Equal(original + 10, Convert.ToDouble(rowHeight.Getter(second.Draft)));
             Assert.False(second.IsDirty);
             Assert.True(second.Draft.ExtensionData.ContainsKey("x-unknown"));
 
-            string saved = File.ReadAllText(Path.Combine(_dir, "经典蓝.json"));
+            string saved = File.ReadAllText(Path.Combine(_dir, "液态蓝.json"));
             JsonNode? unknown = JsonNode.Parse(saved)?["x-unknown"]?["keep"];
             Assert.NotNull(unknown);
             Assert.DoesNotContain("\"RowHeight\"", saved);
@@ -92,14 +98,14 @@ namespace LiteMonitor.Tests
         }
 
         [Fact]
-        public void 工作室_打开经典主题_画布产出同源预览证据图()
+        public void 工作室_打开GPU主题_画布产出预览证据图()
         {
             Application.EnableVisualStyles();
-            File.WriteAllText(Path.Combine(_dir, "经典蓝.json"), ClassicJson, new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(_dir, "液态蓝.json"), GpuJson, new UTF8Encoding(false));
 
             string evidenceDir = Path.Combine(Path.GetTempPath(), "LiteMonitor.Tests", "M1-studio-evidence");
             Directory.CreateDirectory(evidenceDir);
-            string png = Path.Combine(evidenceDir, "theme-studio-classic.png");
+            string png = Path.Combine(evidenceDir, "theme-studio-gpu.png");
 
             Exception? failure = null;
             var thread = new System.Threading.Thread(() =>
@@ -109,11 +115,11 @@ namespace LiteMonitor.Tests
                     using var form = new ThemeStudioForm();
                     form.Show();
                     Application.DoEvents();
-                    form.OpenThemeForTesting("经典蓝");
+                    form.OpenThemeForTesting("液态蓝");
                     form.RefreshPreviewForTesting();
                     Application.DoEvents();
 
-                    Assert.Contains("经典蓝", form.Text);
+                    Assert.Contains("液态蓝", form.Text);
                     Assert.True(form.InspectorForTesting.Controls.Count > 0);
 
                     using var bitmap = new Bitmap(form.Width, form.Height);
@@ -158,12 +164,7 @@ namespace LiteMonitor.Tests
                     form.RefreshPreviewForTesting();
                     Application.DoEvents();
 
-                    // 主效果视图：液态玻璃参数可见；目标选择器锁定单项"主效果（GPU）"且禁用，
-                    // 不再提供可切换的兼容外观（六槽）目标。
                     Assert.True(form.InspectorForTesting.Controls.Count > 0);
-                    Assert.Equal(1, form.TargetComboForTesting.Items.Count);
-                    Assert.Equal("主效果（GPU）", Convert.ToString(form.TargetComboForTesting.Items[0]));
-                    Assert.False(form.TargetComboForTesting.Enabled);
                     Assert.Equal(ThemeEditTarget.GpuMain, form.InspectorForTesting.Target);
                     form.Close();
                 }
@@ -177,7 +178,6 @@ namespace LiteMonitor.Tests
             thread.Join(TimeSpan.FromSeconds(30));
 
             Assert.Null(failure);
-            // 锁定入口不写盘、不改后端
             string saved = File.ReadAllText(Path.Combine(_dir, "玻璃.json"));
             Assert.Equal(gpu, saved);
         }
@@ -186,7 +186,7 @@ namespace LiteMonitor.Tests
         public void 工作室_预览形态切换_横向与任务栏可用()
         {
             Application.EnableVisualStyles();
-            File.WriteAllText(Path.Combine(_dir, "经典蓝.json"), ClassicJson, new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(_dir, "液态蓝.json"), GpuJson, new UTF8Encoding(false));
 
             Exception? failure = null;
             var thread = new System.Threading.Thread(() =>
@@ -196,17 +196,18 @@ namespace LiteMonitor.Tests
                     using var form = new ThemeStudioForm();
                     form.Show();
                     Application.DoEvents();
-                    form.OpenThemeForTesting("经典蓝");
+                    form.OpenThemeForTesting("液态蓝");
                     form.RefreshPreviewForTesting();
                     Application.DoEvents();
 
-                    // 横向：同源控件已建立、有列、有内容宽度
+                    // 横向：GPU 预览活跃时显示预览控件，不可用时显示横向占位。
                     form.SelectPreviewShapeForTesting(1);
                     Application.DoEvents();
-                    Assert.NotNull(form.HorizontalPreviewForTesting);
-                    Assert.True(form.HorizontalPreviewForTesting!.Visible);
-                    Assert.NotEmpty(form.HorizontalPreviewForTesting.PreviewColumns);
-                    Assert.True(form.HorizontalPreviewForTesting.ContentWidth > 0);
+                    Assert.Contains("横向", form.RouteStatusTextForTesting);
+                    bool horizontalVisible =
+                        (form.PreviewControlForTesting?.Visible == true && form.PreviewControlForTesting.CurrentShape == PreviewShape.Horizontal)
+                        || form.HorizontalPlaceholderForTesting?.Visible == true;
+                    Assert.True(horizontalVisible);
 
                     // 任务栏：事实标注存在（颜色由设置驱动）
                     form.SelectPreviewShapeForTesting(2);
@@ -215,10 +216,14 @@ namespace LiteMonitor.Tests
                     Assert.True(form.TaskbarPreviewForTesting!.Visible);
                     Assert.Contains("颜色由设置驱动", TaskbarPreviewControl.ColorSourceNotice);
 
-                    // 切回竖向：横向隐藏
+                    // 切回竖向：任务栏与横向占位隐藏
                     form.SelectPreviewShapeForTesting(0);
                     Application.DoEvents();
-                    Assert.False(form.HorizontalPreviewForTesting!.Visible);
+                    Assert.False(form.TaskbarPreviewForTesting!.Visible);
+                    if (form.HorizontalPlaceholderForTesting is not null)
+                    {
+                        Assert.False(form.HorizontalPlaceholderForTesting.Visible);
+                    }
                     form.Close();
                 }
                 catch (Exception ex)
@@ -235,7 +240,7 @@ namespace LiteMonitor.Tests
 
         private static ThemePropertyDescriptor Find(string path) =>
             System.Linq.Enumerable.Single(
-                ThemePropertyCatalog.ClassicProperties,
+                ThemePropertyCatalog.SharedBaseProperties,
                 p => p.JsonPath == path);
     }
 }

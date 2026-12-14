@@ -12,6 +12,8 @@ namespace LiteMonitor.src.UI.SettingsPage
 {
     public class TaskbarPage : SettingsPageBase
     {
+        internal Action? ChooseMetrics { get; set; }
+
         private Panel _container;
         private List<Control> _customColorInputs = new List<Control>();
         private List<Control> _customLayoutInputs = new List<Control>();
@@ -117,6 +119,8 @@ namespace LiteMonitor.src.UI.SettingsPage
         private void CreateGeneralGroup()
         {
             var group = new LiteSettingsGroup(LanguageManager.T("Menu.TaskbarSettings"));
+            group.AddLink(LanguageManager.T("Menu.MonitorItemDisplay"),
+                LanguageManager.T("Menu.ChooseTaskbarMetrics"), () => ChooseMetrics?.Invoke());
 
             // ★★★ 修复：增加 Config? 判空和默认值 ★★★
             var chkShow = group.AddToggle(this, "Menu.TaskbarShow", 
@@ -133,6 +137,18 @@ namespace LiteMonitor.src.UI.SettingsPage
             );
             _styleCombo = combo; 
             _styleCombo.Enabled = !(Config?.TaskbarCustomLayout ?? false);
+
+            // V3 DirectComposition 任务栏视觉风格
+            group.AddComboPair(this, LanguageManager.T("Menu.TaskbarVisualStyle"),
+                new object[]
+                {
+                    new { Label = LanguageManager.T("Menu.TaskbarVisualStyleClean"), Value = "Clean" },
+                    new { Label = LanguageManager.T("Menu.TaskbarVisualStyleGlassPill"), Value = "GlassPill" },
+                    new { Label = LanguageManager.T("Menu.TaskbarVisualStyleMiniSparkline"), Value = "MiniSparkline" }
+                },
+                () => string.IsNullOrWhiteSpace(Config?.TaskbarVisualStyle) ? "Clean" : Config!.TaskbarVisualStyle,
+                v => { if (Config != null) Config.TaskbarVisualStyle = string.IsNullOrWhiteSpace(v) ? "Clean" : v; });
+            group.AddHint(LanguageManager.T("Menu.TaskbarVisualStyleHint"));
 
             group.AddToggle(this, "Menu.TaskbarSingleLine", () => Config?.TaskbarSingleLine ?? false, v => { if(Config!=null) Config.TaskbarSingleLine = v; });
             group.AddToggle(this, "Menu.TaskbarHoverShowAll", () => Config?.TaskbarHoverShowAll ?? false, v => { if (Config != null) Config.TaskbarHoverShowAll = v; });

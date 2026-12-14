@@ -169,7 +169,7 @@ public sealed class ApplicationHardwareRuntimeTests
         string tick = source[start..end];
 
         Assert.Equal(1, CountOccurrences(tick, "_hwClient.GetLatestSnapshot()"));
-        Assert.Contains("new HardwareSnapshotValueIndex(snapshot)", tick, StringComparison.Ordinal);
+        Assert.Contains("_snapshotIndex = HardwareSnapshotValueIndex.ForSnapshot(snapshot)", tick, StringComparison.Ordinal);
         Assert.Contains("if (snapshotReadSucceeded)", tick, StringComparison.Ordinal);
         Assert.Contains("HardwareHistoryLogger.RecordSnapshot(_cfg, _snapshotIndex)", tick, StringComparison.Ordinal);
         Assert.Contains("CheckRuleAlerts(snapshot, _snapshotIndex)", tick, StringComparison.Ordinal);

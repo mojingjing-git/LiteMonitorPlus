@@ -6,6 +6,37 @@
 
 ---
 
+## [2.0.0] - 2026-12-14（新一代纯 GPU 架构与现代看板大版本）
+
+### 破坏性变更 (Breaking Changes)
+- **完全移除主面板旧版 GDI+ 经典监控界面**：删除 `UIRenderer`、`HorizontalRenderer`、GDI+ 装饰引擎（`src/UI/Decor/`）、GDI+ 背景捕获链（`src/System/Backdrop/`、`AppearanceRuntime`、`LiveGlassController`、`ThemeAppearanceOptions`）、旧版主题编辑器（`ThemeEditorForm`、`AppearanceFields`、`ThemeEditHistory`、`PreviewFrameSource`、`HorizontalPreviewControl`）及 `Settings.GpuThemeEffectsEnabled` 开关。
+- **纯 GPU 主题准入与默认主题升级**：移除 14 套旧版经典主题，升级为 6 大独立 GPU 着色器家族与 10 套内置旗舰主题，出厂默认主题切换为 `LiquidGlass_GPU`。本地主题加载器、主题工作室、主题市场与 `LiteMonitor.Cli` 均要求主题声明 `rendering.backend = "gpu"` 并通过 Schema 校验；旧配置命中经典主题名时自动迁移至 `LiquidGlass_GPU`。
+- **运行前置要求**：主面板依赖支持 DirectX 11 的 DXGI 硬件适配器；设备不支持、主题配置非法或处于 `--safe` / `--disable-gpu` 安全模式时，主面板显示固定中性 `GpuUnavailable` 占位面板与原因码，任务栏与 Web 监控继续可用。
+
+### 新增与重大升级 (Added & Changed)
+- **模块化多 Pass D3D11 + Direct2D 1.1 + DirectComposition GPU 渲染引擎**：
+  - 实现按需懒分配多 Pass 渲染图（`BackgroundPrep` → `Dual Kawase` 线性模糊 → 6 大独立材质着色器 → `HDR Bloom` → `PostComposite`），支持 DirectComposition 逐像素预乘透明、持久化 Direct2D 1.1 设备上下文与动态 `StructuredBuffer<CardGpuData>` 卡片缓冲。
+  - 提供 **6 大独立着色器家族与 10 套旗舰主题**：`liquid_glass`（`LiquidGlass_GPU`、`CosmicAurora_Nebula_GPU`）、`cyber_hud`（`CyberPunk_GPU`、`CyberHud_Crimson`）、`vapor_synth`（`VaporSynth_GPU`）、`nixie_brass`（`NixieTube_Brass_GPU`）、`crt_terminal`（`RetroCRT_Phosphor_GPU`、`RetroCRT_Amber`）、`frosted_minimal`（`FrostedMinimal_Dark`、`FrostedMinimal_Light`）。
+  - 统一 `LiquidGlass_GPU` 为单一旗舰液态玻璃主题，支持 3D 凸面弯月面斯涅尔折射、RGB 色散、壁纸光学透镜、实时桌面穿透与亮/暗背景自适应字色对比度。
+- **HDR 感知捕获与双极致能效调度**：
+  - HDR 显示器启用 `IDXGIOutput5.DuplicateOutput1`（FP16 scRGB）并结合 Windows CCD `SDRWhiteLevel` 自动色调映射，修复 HDR 屏幕下玻璃过曝发灰。
+  - 引入脏驱动空闲休眠、全屏游戏/视频与电池自动省电，以及全屏自动切换临时情景并在退出后无痕恢复（不污染磁盘配置）。
+- **Bento 双列网格、圆环仪表与卡片内微交互**：
+  - 面板宽度 `≥ 340 DIP` 自动切换双列 Bento 自由网格，支持线性进度条、`RingGauge` 300° 精密圆环仪表与 `SparklineCard` 趋势卡片。
+  - 鼠标悬停指标无跳变展示 `↓MIN · ~AVG · ↑PEAK` 摘要徽章，单击任意指标在卡片内原地展开 90 秒历史波形图。
+  - 声明式插件输出新增 `viz`（`auto` / `text` / `bar` / `ring` / `sparkline` / `badge`）、`value`、`ratio`、`min`、`max`、`sparkline`、`thresholds` 字段，原生支持图形化展示。
+- **横条模式全面重构**：
+  - 为横屏 GPU 卡片补齐四边安全内边距与双行行距，按卡片短边与面板短边比例钳制圆角与外框切角，消除边框压字与切角碰撞。
+  - 透传实测标签/数值宽度至 GPU 前景绘制列表，隐藏标签项改用 `FontValue` 测量并统一 GDI-to-DirectWrite 换算与混合 DPI 归一；补齐 `GPU.VRAM` 等全部显卡指标短标签，显卡简称异步就绪后自动重排；超宽横条超过屏幕工作区时自动折行防截断。
+- **Win11 硬件任务栏与现代原生设置窗体**：
+  - Windows 11+ 任务栏升级为无色键真透明 DirectComposition + Direct2D 1.1 硬件合成，提供 `Clean`、`GlassPill`、`MiniSparkline` 三种风格（Win10 保留轻量兼容路径）。
+  - 设置窗体与工具窗体全面支持 Win11 DWM 暗色标题栏/圆角镀铬、自由缩放、延迟加载页签与现代暗/浅双色控件，同步补齐 9 语翻译。
+- **主题工作室、开放 CLI 与现代 Web 监控**：
+  - `ThemeSchemaRegistry` 统一开放 60 项渲染参数，主题工作室支持 6 大家族一键切换、全套字体/配色编辑、5 种预览底图与实时 Pass/耗时遥测；`LiteMonitor.Cli` 新增 `theme-schema`、`theme-init`、`theme-validate`、`theme-inspect`、`theme-list` 与零窗口无头 GPU 离屏出图 `theme-render`。
+  - 内嵌 Web 监控面板重构为零 `'unsafe-inline'` 严格 CSP 外链资产架构，同步 6 大家族配色，支持 `Grid / Deck / Compact` 三视图、60 秒 Canvas 实时波形及默认关闭、受 CSRF 与白名单保护的远程主题/情景控制。
+
+---
+
 ## [未发布 / 当前开发中] (Unreleased)
 
 ### 🎨 GPU 主题视觉预设（2026-11-03）

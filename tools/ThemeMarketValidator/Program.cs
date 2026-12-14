@@ -4,7 +4,7 @@ using LiteMonitor.src.Plugins;
 
 if (args.Length < 3)
 {
-    Console.Error.WriteLine("用法: ThemeMarketValidator <theme.json> <route:gpu|legacy> <material:liquid_glass|cyber_punk|legacy> [declaredSize]");
+    Console.Error.WriteLine("用法: ThemeMarketValidator <theme.json> <route:gpu> <material:liquid_glass|cyber_punk> [declaredSize]");
     return 2;
 }
 

@@ -811,6 +811,7 @@ namespace LiteMonitor.src.SystemServices
 
         // 后台任务的取消源：只用于最终 Dispose，空闲停止不会取消（保证可恢复）
         private readonly CancellationTokenSource _cts = new();
+        private readonly SemaphoreSlim _calcWake = new(0, 1);
 
         // 管理员权限判定（可注入，便于单元测试；默认使用 Windows 身份判断）
         private readonly Func<bool> _administratorProbe;
@@ -928,12 +929,21 @@ namespace LiteMonitor.src.SystemServices
             // 清除旧日志文件
             try { File.Delete(LogPath); } catch { }
 
-            // 500ms 刷新一次 FPS 计算（稳定版频率）
+            // 500ms 刷新一次 FPS 计算（未运行时挂起等待唤醒，避免空闲轮询）
             Task.Run(async () =>
             {
                 _cycleTimer.Start();
                 while (Volatile.Read(ref _disposed) == 0)
                 {
+                    if (!_isRunning)
+                    {
+                        try { await _calcWake.WaitAsync(_cts.Token).ConfigureAwait(false); }
+                        catch (OperationCanceledException) { break; }
+                        catch (ObjectDisposedException) { break; }
+                        _cycleTimer.Restart();
+                        continue;
+                    }
+
                     try { await Task.Delay(500, _cts.Token).ConfigureAwait(false); }
                     catch (OperationCanceledException) { break; }
                     catch (ObjectDisposedException) { break; }
@@ -1353,6 +1363,8 @@ namespace LiteMonitor.src.SystemServices
                         _isRunning = true;
                         Interlocked.Exchange(ref _lastDataTicks, _clock());
                     }
+
+                    try { _calcWake.Release(); } catch (SemaphoreFullException) { }
                 }
                 finally
                 {

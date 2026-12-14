@@ -18,16 +18,14 @@ namespace LiteMonitor.ThemeEditor
         Rendering
     }
 
-    /// <summary>属性作用域：该字段属于哪个编辑目标（重做计划 §4.1）。</summary>
+    /// <summary>属性作用域。</summary>
     [Flags]
     public enum ThemePropertyScope
     {
         None = 0,
-        /// <summary>经典外观（经典主题的全部字段）。</summary>
-        Classic = 1,
-        /// <summary>GPU 主效果。</summary>
+        /// <summary>GPU 主效果参数与动效。</summary>
         GpuMain = 2,
-        /// <summary>主效果共享字段（字体、布局、圆角、阈值等主题主体字段）。</summary>
+        /// <summary>与 GPU 主效果共享的基础字段（字体、布局、配色等）。</summary>
         Shared = 8
     }
 
@@ -84,6 +82,10 @@ namespace LiteMonitor.ThemeEditor
         /// <summary>把值序列化为 JSON 节点（null 表示删除键）。</summary>
         public required Func<object?, JsonNode?> ToJson { get; init; }
 
+        /// <summary>属性分层（Basic = 基础常用，Advanced = 高级光学/细节调优）。</summary>
+        public LiteMonitor.Rendering.Configuration.ThemeParameterTier Tier { get; init; } =
+            LiteMonitor.Rendering.Configuration.ThemeParameterTier.Basic;
+
         /// <summary>
         /// 随主编辑同事务提交的附加编辑（如预设选择联动 liveBackground/glassStyle）。
         /// 给定会话与提交值，返回附加的 ThemeFieldEdit 列表；null/空 = 无副作用。
@@ -99,10 +101,10 @@ namespace LiteMonitor.ThemeEditor
     /// </summary>
     public static partial class ThemePropertyCatalog
     {
-        private static readonly List<ThemePropertyDescriptor> _classic = BuildClassic();
+        private static readonly List<ThemePropertyDescriptor> _sharedBase = BuildSharedBase();
 
-        /// <summary>经典主题属性（M1 批次冻结集）。</summary>
-        public static IReadOnlyList<ThemePropertyDescriptor> ClassicProperties => _classic;
+        /// <summary>GPU 主题共享基础属性目录（配色、文字与 GPU 消费的布局项）。</summary>
+        public static IReadOnlyList<ThemePropertyDescriptor> SharedBaseProperties => _sharedBase;
 
         private static string S(object? value) => value as string ?? string.Empty;
 
@@ -126,9 +128,9 @@ namespace LiteMonitor.ThemeEditor
 
         private static double D(object? value) => Convert.ToDouble(value);
 
-        private static List<ThemePropertyDescriptor> BuildClassic() => new()
+        private static List<ThemePropertyDescriptor> BuildSharedBase() => new()
         {
-            // ---------- 配色 ----------
+            // ---------- 配色（命名视觉预设消费） ----------
             Color("页面底色", "color.background", t => t.Color.Background, (t, v) => t.Color.Background = S(v)),
             Color("分组底色", "color.groupBackground", t => t.Color.GroupBackground, (t, v) => t.Color.GroupBackground = S(v)),
             Color("标题文字", "color.textTitle", t => t.Color.TextTitle, (t, v) => t.Color.TextTitle = S(v)),
@@ -145,16 +147,16 @@ namespace LiteMonitor.ThemeEditor
             Color("条形中", "color.barMid", t => t.Color.BarMid, (t, v) => t.Color.BarMid = S(v)),
             Color("条形高", "color.barHigh", t => t.Color.BarHigh, (t, v) => t.Color.BarHigh = S(v)),
 
-            // ---------- 文字（共享设置：GPU 主题下同样作用于前景字体） ----------
-            Text("界面字体", "font.family", t => t.Font.Family, (t, v) => t.Font.Family = S(v), shared: true),
-            Text("数值字体", "font.valueFamily", t => t.Font.ValueFamily, (t, v) => t.Font.ValueFamily = S(v), shared: true),
-            Num("标题字号", "font.title", t => t.Font.Title, (t, v) => t.Font.Title = D(v), 1, 128, shared: true),
-            Num("分组字号", "font.group", t => t.Font.Group, (t, v) => t.Font.Group = D(v), 1, 128, shared: true),
-            Num("条目字号", "font.item", t => t.Font.Item, (t, v) => t.Font.Item = D(v), 1, 128, shared: true),
-            Num("数值字号", "font.value", t => t.Font.Value, (t, v) => t.Font.Value = D(v), 1, 128, shared: true),
-            Bool("加粗", "font.bold", t => t.Font.Bold, (t, v) => t.Font.Bold = v is true, shared: true),
+            // ---------- 文字（floatingToolbar 与命名视觉预设消费） ----------
+            Text("界面字体", "font.family", t => t.Font.Family, (t, v) => t.Font.Family = S(v)),
+            Text("数值字体", "font.valueFamily", t => t.Font.ValueFamily, (t, v) => t.Font.ValueFamily = S(v)),
+            Num("标题字号", "font.title", t => t.Font.Title, (t, v) => t.Font.Title = D(v), 1, 128),
+            Num("分组字号", "font.group", t => t.Font.Group, (t, v) => t.Font.Group = D(v), 1, 128),
+            Num("条目字号", "font.item", t => t.Font.Item, (t, v) => t.Font.Item = D(v), 1, 128),
+            Num("数值字号", "font.value", t => t.Font.Value, (t, v) => t.Font.Value = D(v), 1, 128),
+            Bool("加粗", "font.bold", t => t.Font.Bold, (t, v) => t.Font.Bold = v is true),
 
-            // ---------- 布局 ----------
+            // ---------- 布局（仅暴露 GPU 管线与布局引擎消费的字段） ----------
             Num("行高", "layout.rowHeight", t => t.Layout.RowHeight, (t, v) => t.Layout.RowHeight = (int)D(v), 16, 200),
             Num("内边距", "layout.padding", t => t.Layout.Padding, (t, v) => t.Layout.Padding = (int)D(v), 0, 64),
             Num("面板圆角", "layout.cornerRadius", t => t.Layout.CornerRadius, (t, v) => t.Layout.CornerRadius = (int)D(v), 0, 48),
@@ -163,18 +165,8 @@ namespace LiteMonitor.ThemeEditor
             Num("分组间距", "layout.groupSpacing", t => t.Layout.GroupSpacing, (t, v) => t.Layout.GroupSpacing = (int)D(v), 0, 200),
             Num("条目间距", "layout.itemGap", t => t.Layout.ItemGap, (t, v) => t.Layout.ItemGap = (int)D(v), 0, 64),
             Num("分组标题偏移", "layout.groupTitleOffset", t => t.Layout.GroupTitleOffset, (t, v) => t.Layout.GroupTitleOffset = (int)D(v), 0, 64),
-            Choice("外框样式", "layout.frameStyle", t => t.Layout.FrameStyle, (t, v) => t.Layout.FrameStyle = (int)D(v),
-                ["0", "1", "2", "3"]),
-            Num("外框描边宽", "layout.frameWidth", t => t.Layout.FrameWidth, (t, v) => t.Layout.FrameWidth = (int)D(v), 0, 8),
-            Num("切角边长", "layout.frameLength", t => t.Layout.FrameLength, (t, v) => t.Layout.FrameLength = (int)D(v), 0, 64),
-            Num("扫描线强度", "layout.scanline", t => t.Layout.Scanline, (t, v) => t.Layout.Scanline = (int)D(v), 0, 100),
-            Num("辉光强度", "layout.glow", t => t.Layout.Glow, (t, v) => t.Layout.Glow = (int)D(v), 0, 100),
-            Num("网格强度", "layout.grid", t => t.Layout.Grid, (t, v) => t.Layout.Grid = (int)D(v), 0, 100),
             Choice("进度条样式", "layout.barStyle", t => t.Layout.BarStyle, (t, v) => t.Layout.BarStyle = (int)D(v),
                 ["0", "1", "2"]),
-
-            // [S05] 阈值不再作为可编辑主题属性暴露：状态阈值来自当前生效设置（MetricUtils.GetThresholds），
-            // 主题只负责颜色。旧主题 JSON 里的 thresholds 块仍按原样读写保留（会话清理见 ThemeDocumentSession）。
         };
 
         private static ThemePropertyDescriptor Color(
@@ -185,7 +177,7 @@ namespace LiteMonitor.ThemeEditor
                 DisplayName = display,
                 JsonPath = path,
                 Group = "配色",
-                Scope = ThemePropertyScope.Classic,
+                Scope = ThemePropertyScope.Shared,
                 EditorKind = ThemePropertyEditorKind.Color,
                 Invalidation = ThemePropertyInvalidation.Color,
                 Getter = get,
@@ -196,14 +188,13 @@ namespace LiteMonitor.ThemeEditor
 
         private static ThemePropertyDescriptor Text(
             string display, string path,
-            Func<Theme, object?> get, Action<Theme, object?> set,
-            bool shared = false) =>
+            Func<Theme, object?> get, Action<Theme, object?> set) =>
             new()
             {
                 DisplayName = display,
                 JsonPath = path,
                 Group = "文字",
-                Scope = shared ? ThemePropertyScope.Shared : ThemePropertyScope.Classic,
+                Scope = ThemePropertyScope.Shared,
                 EditorKind = ThemePropertyEditorKind.Text,
                 Invalidation = ThemePropertyInvalidation.Font,
                 Getter = get,
@@ -215,18 +206,13 @@ namespace LiteMonitor.ThemeEditor
         private static ThemePropertyDescriptor Num(
             string display, string path,
             Func<Theme, object?> get, Action<Theme, object?> set,
-            double min, double max,
-            bool shared = false) =>
+            double min, double max) =>
             new()
             {
                 DisplayName = display,
                 JsonPath = path,
-                Group = path.StartsWith("thresholds", StringComparison.Ordinal) ? "阈值" :
-                    path.StartsWith("font", StringComparison.Ordinal) ? "文字" : "布局",
-                Scope = shared || path.StartsWith("layout.", StringComparison.Ordinal) ||
-                        path.StartsWith("thresholds.", StringComparison.Ordinal)
-                    ? ThemePropertyScope.Shared
-                    : ThemePropertyScope.Classic,
+                Group = path.StartsWith("font", StringComparison.Ordinal) ? "文字" : "布局",
+                Scope = ThemePropertyScope.Shared,
                 EditorKind = ThemePropertyEditorKind.Number,
                 Invalidation = path.StartsWith("font", StringComparison.Ordinal)
                     ? ThemePropertyInvalidation.Font
@@ -241,14 +227,13 @@ namespace LiteMonitor.ThemeEditor
 
         private static ThemePropertyDescriptor Bool(
             string display, string path,
-            Func<Theme, object?> get, Action<Theme, object?> set,
-            bool shared = false) =>
+            Func<Theme, object?> get, Action<Theme, object?> set) =>
             new()
             {
                 DisplayName = display,
                 JsonPath = path,
                 Group = "文字",
-                Scope = shared ? ThemePropertyScope.Shared : ThemePropertyScope.Classic,
+                Scope = ThemePropertyScope.Shared,
                 EditorKind = ThemePropertyEditorKind.Boolean,
                 Invalidation = ThemePropertyInvalidation.Font,
                 Getter = get,
@@ -393,9 +378,8 @@ namespace LiteMonitor.ThemeEditor
             SemanticElementRole role,
             ThemeEditTarget target,
             bool namedGpuPreset) =>
-            target switch
-            {
-                ThemeEditTarget.GpuMain when namedGpuPreset => role switch
+            namedGpuPreset
+                ? role switch
                 {
                     SemanticElementRole.PanelBackground => new[] { "color.background" },
                     SemanticElementRole.GroupHeader => new[] { "color.groupBackground" },
@@ -404,8 +388,8 @@ namespace LiteMonitor.ThemeEditor
                     SemanticElementRole.ItemValue => new[] { "color.textPrimary" },
                     SemanticElementRole.ProgressBar => new[] { "color.barLow" },
                     _ => Array.Empty<string>()
-                },
-                ThemeEditTarget.GpuMain => role switch
+                }
+                : role switch
                 {
                     SemanticElementRole.PanelBackground => new[]
                     {
@@ -420,20 +404,8 @@ namespace LiteMonitor.ThemeEditor
                     SemanticElementRole.Title => new[] { "font.title" },
                     SemanticElementRole.ItemLabel => new[] { "font.item" },
                     SemanticElementRole.ItemValue => new[] { "font.value" },
-                    // GPU 主效果的进度条颜色由材质着色器决定，无可编辑字段。
                     SemanticElementRole.ProgressBar => Array.Empty<string>(),
                     _ => Array.Empty<string>()
-                },
-                _ => role switch
-                {
-                    SemanticElementRole.PanelBackground => new[] { "color.background" },
-                    SemanticElementRole.GroupHeader => new[] { "color.groupBackground" },
-                    SemanticElementRole.Title => new[] { "color.textTitle" },
-                    SemanticElementRole.ItemLabel => new[] { "color.textSecondary" },
-                    SemanticElementRole.ItemValue => new[] { "color.textPrimary" },
-                    SemanticElementRole.ProgressBar => new[] { "color.barLow" },
-                    _ => Array.Empty<string>()
-                }
-            };
+                };
     }
 }
