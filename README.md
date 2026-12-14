@@ -15,10 +15,13 @@ A lightweight and customizable desktop hardware monitoring tool — real-time mo
 > 已支持【内存清理】和【自定义插件】功能，详见：[插件开发指南（无需编程）](./resources/plugins/PLUGIN_DEV_GUIDE.md)
 
 
-![LiteMonitor++ 主界面](./resources/screenshots/overview.png)
+![LiteMonitor++ 6 大 GPU 着色器家族旗舰主界面](./resources/screenshots/overview.png)
 
-###  横条模式 / 任务栏显示模式
-![LiteMonitor++ 横屏/任务栏显示](./resources/screenshots/overview3.png)
+### Bento 双列网格 · 300° 圆环仪表 · 90 秒内联趋势
+![LiteMonitor++ Bento 双列网格与圆环仪表](./resources/screenshots/bento.png)
+
+### 横条模式 / Win11 任务栏硬件合成
+![LiteMonitor++ GPU 横条模式与 Win11 任务栏](./resources/screenshots/overview3.png)
 
 
 # 系统监控功能
@@ -40,17 +43,17 @@ A lightweight and customizable desktop hardware monitoring tool — real-time mo
 
 ---
 
-###  网络测速功能
-![LiteMonitor++ 网速测试](./resources/screenshots/overview4.png)  ![LiteMonitor++ 菜单](./resources/screenshots/overview5.jpg)
+### 现代设置中心（Win11 原生深色外观与可缩放布局）
+![LiteMonitor++ 现代设置中心](./resources/screenshots/settings.png)
 
 
-###  监控历史
+### 监控历史
 ![LiteMonitor++ 监控历史](./resources/screenshots/overview9.png)
 
-###  历史流量统计
-![LiteMonitor++ 主题编辑器](./resources/screenshots/overview7.png)
+### 历史流量统计
+![LiteMonitor++ 历史流量统计](./resources/screenshots/overview7.png)
 
-###  网页版监控
+### 现代网页版监控（60 秒实时波形与远程控制）
 ![LiteMonitor++ 网页版监控](./resources/screenshots/web.png)
 
 ---

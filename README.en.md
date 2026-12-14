@@ -16,10 +16,13 @@ Supports horizontal / vertical / taskbar / web display, theme switching, multipl
 > Memory cleanup and custom plugins are already supported. See: [Plugin development guide (no programming required)](./resources/plugins/PLUGIN_DEV_GUIDE.md)
 
 
-![LiteMonitor++ main interface](./resources/screenshots/overview.png)
+![LiteMonitor++ 6 GPU Shader Families Showcase](./resources/screenshots/overview.png)
 
-###  Horizontal mode / Taskbar display mode
-![LiteMonitor++ horizontal / taskbar display](./resources/screenshots/overview3.png)
+### Bento 2-Column Grid · 300° Ring Gauges · 90s Inline Trends
+![LiteMonitor++ Bento Grid and Ring Gauges](./resources/screenshots/bento.png)
+
+### GPU Horizontal Bar & Win11 DirectComposition Taskbar
+![LiteMonitor++ horizontal bar and Win11 taskbar](./resources/screenshots/overview3.png)
 
 
 # System Monitoring Features
@@ -41,17 +44,17 @@ Supports horizontal / vertical / taskbar / web display, theme switching, multipl
 
 ---
 
-###  Network speed test
-![LiteMonitor++ network speed test](./resources/screenshots/overview4.png)  ![LiteMonitor++ menu](./resources/screenshots/overview5.jpg)
+### Modern Settings Center (Win11 Native Dark Chrome & Resizable Layout)
+![LiteMonitor++ modern settings center](./resources/screenshots/settings.png)
 
 
-###  Monitoring history
+### Monitoring history
 ![LiteMonitor++ monitoring history](./resources/screenshots/overview9.png)
 
-###  Historical traffic statistics
-![LiteMonitor++ theme editor](./resources/screenshots/overview7.png)
+### Historical traffic statistics
+![LiteMonitor++ historical traffic statistics](./resources/screenshots/overview7.png)
 
-###  Web monitor
+### Modern Web Monitor (60s Live Waveform & Remote Control)
 ![LiteMonitor++ web monitor](./resources/screenshots/web.png)
 
 ---
