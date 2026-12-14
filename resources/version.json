@@ -1,8 +1,8 @@
 {
-  "version": "1.0.0",
-  "changelog": "LiteMonitor++ 首个自有版本\n1，多显卡监控：可同时监控 N 张独立显卡，温度/占用/功耗等指标分卡显示\n2，插件市场：远程插件索引的浏览与安装\n3，监控历史：温度、负载、功耗、频率、FPS 等指标的历史趋势曲线\n4，解除对上游服务器的运行时依赖（更新源/驱动源/城市库/行情接口全部自有）\n5，下载产物 SHA256 完整性校验\n6，品牌与程序集更名，与上游 LiteMonitor 完全解耦",
-  "releaseDate": "2026-10-20",
+  "version": "2.0.0",
+  "changelog": "LiteMonitor++ 2.0.0 阶段性大版本发布\n1，主面板全面升级为 D3D11 + Direct2D 1.1 + DirectComposition 多 Pass 模块化 GPU 渲染引擎，内置 6 大独立着色器家族与 10 套旗舰主题\n2，新增 HDR 感知桌面捕获、脏驱动空闲休眠与全屏游戏/电池自动省电（支持临时情景切换）\n3，新增 Bento 双列网格、300° 圆环仪表、悬停摘要徽章、单击 90 秒内联波形与声明式插件图形可视化\n4，重构横条模式卡片内边距、切角/圆角比例钳制、实测标签分配、显卡显存短标签与超宽自动折行\n5，Win11 任务栏升级 DirectComposition + Direct2D 1.1 无色键硬件合成（Clean/GlassPill/MiniSparkline），设置窗体全面支持 Win11 原生 DWM 暗色/圆角与自由缩放\n6，全新主题工作室、AI 友好 LiteMonitor.Cli 无头出图工具与零内联 CSP 现代 Web 监控面板（含可选远程主题/情景控制）",
+  "releaseDate": "2026-12-14",
   "downloadUrl": "https://github.com/mojingjing-git/LiteMonitorPlus/releases",
-  "sha256": "",
-  "signature": ""
+  "sha256": "F767A4B1F6DFB67C255043D7F6BB4F3FBA87FF93CC8CE1F0EABFF95DCFF8A0A0",
+  "signature": "MEYCIQDZMKpcjOUXFqBvVL+LDUS15rvCnLS5DsMmlSw+ZDIOKgIhAMoeUd5ULEHzxldlB9Vi/+xtHcSxvIhUab5Y0cxZkTPD"
 }
