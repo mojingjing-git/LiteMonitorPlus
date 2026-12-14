@@ -498,6 +498,7 @@
     "PanelLayoutMode": "Panel-Rasterlayout",
     "PanelLayoutSingleColumn": "Einspaltig",
     "PanelLayoutBentoGrid": "Bento-2-Spalten-Raster",
+    "PanelLayoutModeHint": "Das Bento-2-Spalten-Raster gilt im Hochformat ab 340 px Breite. Bei Querformat oder geringerer Breite wird automatisch auf Hochformat und 420 px umgestellt.",
     "MetricCardStyle": "Metrik-Darstellung",
     "MetricCardStyleAuto": "Auto (nach Theme)",
     "MetricCardStyleBar": "Linearer Balken",

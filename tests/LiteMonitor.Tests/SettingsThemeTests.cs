@@ -723,6 +723,51 @@ namespace LiteMonitor.Tests
                     SettingsThemeManager.PushToUIColors(SettingsThemePalette.Light);
                     SettingsThemeApplier.Apply(host);
                     Assert.Empty(ListLightArtifacts(host, darkExpected: false));
+
+                    // MainPanelPage：切到 BentoGrid 自动解除横屏并将过窄宽度拓宽到 420px，切回还原；手动改宽后不覆盖
+                    var cfg = new Settings
+                    {
+                        Language = "zh",
+                        HorizontalMode = true,
+                        PanelLayoutMode = "SingleColumn",
+                        PanelWidth = 240
+                    };
+                    using var page = new MainPanelPage();
+                    page.SetContext(cfg, null!, null!);
+                    page.OnShow();
+
+                    Assert.NotNull(page.DisplayModeComboForTesting);
+                    Assert.NotNull(page.PanelLayoutModeComboForTesting);
+                    Assert.NotNull(page.PanelWidthSliderForTesting);
+
+                    page.PanelLayoutModeComboForTesting!.SelectValue("BentoGrid");
+                    Assert.Equal("BentoGrid", cfg.PanelLayoutMode);
+                    Assert.False(cfg.HorizontalMode);
+                    Assert.Equal(0, page.DisplayModeComboForTesting!.SelectedIndex);
+                    Assert.Equal(UILayout.BentoRecommendedPanelWidthDip, cfg.PanelWidth);
+                    Assert.Equal(UILayout.BentoRecommendedPanelWidthDip, page.PanelWidthSliderForTesting!.Value);
+
+                    page.PanelLayoutModeComboForTesting.SelectValue("SingleColumn");
+                    Assert.Equal("SingleColumn", cfg.PanelLayoutMode);
+                    Assert.True(cfg.HorizontalMode);
+                    Assert.Equal(1, page.DisplayModeComboForTesting.SelectedIndex);
+                    Assert.Equal(240, cfg.PanelWidth);
+                    Assert.Equal(240, page.PanelWidthSliderForTesting.Value);
+
+                    // 手动拖宽滑块后切回 SingleColumn 保留用户手动宽度
+                    page.PanelLayoutModeComboForTesting.SelectValue("BentoGrid");
+                    page.PanelWidthSliderForTesting.Value = 480;
+                    Assert.Equal(480, cfg.PanelWidth);
+                    page.PanelLayoutModeComboForTesting.SelectValue("SingleColumn");
+                    Assert.Equal(480, cfg.PanelWidth);
+
+                    // 已有 >= 340px 宽度时切到 BentoGrid 保持原宽度不被强行改写
+                    cfg.HorizontalMode = false;
+                    cfg.PanelWidth = 360;
+                    page.PanelWidthSliderForTesting.SetValueSilent(360);
+                    page.PanelLayoutModeComboForTesting.SelectValue("BentoGrid");
+                    Assert.Equal(360, cfg.PanelWidth);
+                    Assert.Equal(360, page.PanelWidthSliderForTesting.Value);
                 }
                 finally
                 {

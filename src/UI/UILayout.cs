@@ -33,6 +33,9 @@ namespace LiteMonitor
 
     public class UILayout
     {
+        public const int BentoMinPanelWidthDip = 340;
+        public const int BentoRecommendedPanelWidthDip = 420;
+
         private readonly Theme _t;
 
         public UILayout(Theme t) { _t = t; }
@@ -77,7 +80,7 @@ namespace LiteMonitor
             if (!insideHeader && !string.IsNullOrEmpty(title) && title != "Title")
                 y += rowH + _t.Layout.Padding;
 
-            bool twoColBento = isBento && w >= (int)MathF.Round(340f * s, MidpointRounding.AwayFromZero);
+            bool twoColBento = isBento && _t.Layout.Width >= (int)MathF.Round(BentoMinPanelWidthDip * s, MidpointRounding.AwayFromZero);
             int bentoGapX = Math.Max(8, (int)MathF.Round(10f * s, MidpointRounding.AwayFromZero));
             int bentoHalfW = Math.Max(120, (w - bentoGapX) / 2);
             int groupStepGap = _t.Layout.GroupSpacing + _t.Layout.GroupBottom;
@@ -126,7 +129,6 @@ namespace LiteMonitor
         private static bool CanPairInBento(GroupLayoutInfo g, string? expandedKey)
         {
             if (g.GroupName.Equals("DASH", StringComparison.OrdinalIgnoreCase)) return false;
-            if (g.Items.Count >= 5) return false;
             if (!string.IsNullOrEmpty(expandedKey))
             {
                 foreach (var it in g.Items)

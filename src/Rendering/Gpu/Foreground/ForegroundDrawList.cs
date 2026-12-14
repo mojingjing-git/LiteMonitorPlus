@@ -450,10 +450,11 @@ public static class ForegroundDrawListBuilder
                     });
                 }
 
-                bool preferSparkCard = !twoColumn &&
+                bool globalBar = string.Equals(scene.MetricCardStyle, "Bar", StringComparison.OrdinalIgnoreCase);
+                bool preferSparkCard = !twoColumn && !globalBar &&
                     (globalSparkCard || metric.PreferredVisualStyle == LiteMonitor.Core.MetricVisualStyle.Sparkline) &&
                     metric.Trend.Length >= 2;
-                bool hasSparkline = (options.SparklineEnabled || preferSparkCard) && !twoColumn && metric.Trend.Length >= 2;
+                bool hasSparkline = !globalBar && (options.SparklineEnabled || preferSparkCard) && !twoColumn && metric.Trend.Length >= 2;
                 if (metric.PresentationStyle == MetricRowPresentationStyle.StandardBar &&
                     geometry.BarWidth > 0 && geometry.BarHeight > 0)
                 {

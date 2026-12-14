@@ -2378,6 +2378,8 @@ namespace LiteMonitor
                     }
 
                     Size vertPanelSize = MainForm.FrameMetrics.PanelSize;
+                    bool wantTrendSeries = _gpuPresentation.RuntimeSettings.SparklineEnabled ||
+                        string.Equals(_cfg.MetricCardStyle, "SparklineCard", StringComparison.OrdinalIgnoreCase);
                     scene = UiSceneSnapshotAdapter.Build(
                         _groups,
                         _gpuPresentation.Generations,
@@ -2386,7 +2388,7 @@ namespace LiteMonitor
                         isHorizontal: false,
                         notices,
                         groupTitleOffset: currentTheme.Layout?.GroupTitleOffset ?? 6,
-                        trendBuffer: _gpuPresentation.RuntimeSettings.SparklineEnabled ? _trendBuffer : null,
+                        trendBuffer: wantTrendSeries ? _trendBuffer : null,
                         secondaryTrendReader: LiteMonitor.Plugins.PluginVisualStateStore.Instance,
                         headerPlacementOverride: EffectiveHeaderPlacementOverride(),
                         metricCardStyle: _cfg.MetricCardStyle,

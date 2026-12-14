@@ -23,6 +23,15 @@ namespace LiteMonitor.src.UI.SettingsPage
         private FullWidthDetailRow? _effectStatusRow;
         private LiteSettingsGroup? _gpuRouteGroup;
         private LiteCheck? _liveBackgroundToggle;
+        private LiteComboBox? _displayModeCombo;
+        private LiteComboBox? _panelLayoutModeCombo;
+        private LiteSliderInput? _panelWidthSlider;
+        private int? _autoWidenedFromWidth;
+        private bool _autoSwitchedFromHorizontal;
+
+        internal LiteComboBox? DisplayModeComboForTesting => _displayModeCombo;
+        internal LiteComboBox? PanelLayoutModeComboForTesting => _panelLayoutModeCombo;
+        internal LiteSliderInput? PanelWidthSliderForTesting => _panelWidthSlider;
 
         // ★ GPU 材质渲染卡已迁回本页（渲染路线交互优化）：主题选择即渲染意图，
         //   卡片紧随「外观」卡；路线诊断卡在「系统与硬件」页（聚合见 RenderingRouteStatusView）。
@@ -208,20 +217,24 @@ namespace LiteMonitor.src.UI.SettingsPage
                 });
 
             // 2. Orientation
-            group.AddComboIndex(this, "Menu.DisplayMode",
+            _displayModeCombo = group.AddComboIndex(this, "Menu.DisplayMode",
                 new[] { LanguageManager.T("Menu.Vertical"), LanguageManager.T("Menu.Horizontal") },
                 () => Config.HorizontalMode ? 1 : 0,
-                idx => Config.HorizontalMode = (idx == 1));
+                idx =>
+                {
+                    Config.HorizontalMode = (idx == 1);
+                    _autoSwitchedFromHorizontal = false;
+                });
 
             // 2.5 V3 面板网格布局与指标视觉样式
-            group.AddComboPair(this, LanguageManager.T("Menu.PanelLayoutMode"),
+            _panelLayoutModeCombo = group.AddComboPair(this, LanguageManager.T("Menu.PanelLayoutMode"),
                 new object[]
                 {
                     new { Label = LanguageManager.T("Menu.PanelLayoutSingleColumn"), Value = "SingleColumn" },
                     new { Label = LanguageManager.T("Menu.PanelLayoutBentoGrid"), Value = "BentoGrid" }
                 },
                 () => string.IsNullOrWhiteSpace(Config.PanelLayoutMode) ? "SingleColumn" : Config.PanelLayoutMode,
-                v => Config.PanelLayoutMode = string.IsNullOrWhiteSpace(v) ? "SingleColumn" : v);
+                ApplyPanelLayoutModeEdit);
 
             group.AddComboPair(this, LanguageManager.T("Menu.MetricCardStyle"),
                 new object[]
@@ -234,13 +247,25 @@ namespace LiteMonitor.src.UI.SettingsPage
                 () => string.IsNullOrWhiteSpace(Config.MetricCardStyle) ? "Auto" : Config.MetricCardStyle,
                 v => Config.MetricCardStyle = string.IsNullOrWhiteSpace(v) ? "Auto" : v);
 
+            group.AddHint(LanguageManager.T("Menu.PanelLayoutModeHint"));
+
             // 3. Width / Opacity / Scale sliders
-            group.AddFullSlider(this, "Menu.Width",
+            _panelWidthSlider = group.AddFullSlider(this, "Menu.Width",
                 min: 180, max: 1200, step: 10,
                 () => Config.PanelWidth,
-                v => Config.PanelWidth = v,
+                v =>
+                {
+                    Config.PanelWidth = v;
+                    _autoWidenedFromWidth = null;
+                },
                 v => $"{v} px",
                 width: 260);
+
+            RegisterRefresh(() =>
+            {
+                _autoWidenedFromWidth = null;
+                _autoSwitchedFromHorizontal = false;
+            });
 
             group.AddFullSlider(this, "Menu.Opacity",
                 min: 30, max: 100, step: 5,
@@ -257,6 +282,59 @@ namespace LiteMonitor.src.UI.SettingsPage
                 width: 260);
 
             AddGroupToPage(group);
+        }
+
+        private void ApplyPanelLayoutModeEdit(string? value)
+        {
+            string normalized = string.IsNullOrWhiteSpace(value) ? "SingleColumn" : value;
+            Config.PanelLayoutMode = normalized;
+
+            if (string.Equals(normalized, "BentoGrid", StringComparison.OrdinalIgnoreCase))
+            {
+                // Bento 双列网格仅作用于竖屏模式，且面板宽度需 >= 340 DIP 才会启用双列；
+                // 从横屏或过窄默认宽度切换时同步调整草稿并回显控件，避免点击应用后无任何变化。
+                if (Config.HorizontalMode)
+                {
+                    _autoSwitchedFromHorizontal = true;
+                    Config.HorizontalMode = false;
+                    if (_displayModeCombo != null)
+                    {
+                        using (BeginSuppressWriteBack())
+                        {
+                            _displayModeCombo.SelectedIndex = 0;
+                        }
+                    }
+                }
+
+                if (Config.PanelWidth < UILayout.BentoMinPanelWidthDip)
+                {
+                    _autoWidenedFromWidth ??= Config.PanelWidth;
+                    Config.PanelWidth = UILayout.BentoRecommendedPanelWidthDip;
+                    _panelWidthSlider?.SetValueSilent(Config.PanelWidth);
+                }
+            }
+            else
+            {
+                if (_autoWidenedFromWidth.HasValue)
+                {
+                    Config.PanelWidth = _autoWidenedFromWidth.Value;
+                    _autoWidenedFromWidth = null;
+                    _panelWidthSlider?.SetValueSilent(Config.PanelWidth);
+                }
+
+                if (_autoSwitchedFromHorizontal)
+                {
+                    Config.HorizontalMode = true;
+                    _autoSwitchedFromHorizontal = false;
+                    if (_displayModeCombo != null)
+                    {
+                        using (BeginSuppressWriteBack())
+                        {
+                            _displayModeCombo.SelectedIndex = 1;
+                        }
+                    }
+                }
+            }
         }
 
         private void CreateGpuRouteCard()

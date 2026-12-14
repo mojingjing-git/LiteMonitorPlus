@@ -498,6 +498,7 @@
     "PanelLayoutMode": "Diseño de cuadrícula",
     "PanelLayoutSingleColumn": "Una columna",
     "PanelLayoutBentoGrid": "Cuadrícula Bento (2 columnas)",
+    "PanelLayoutModeHint": "La cuadrícula Bento de 2 columnas se aplica en modo vertical con un ancho mínimo de 340 px; si está en horizontal o con menos ancho, cambia automáticamente a vertical y 420 px.",
     "MetricCardStyle": "Estilo visual de métricas",
     "MetricCardStyleAuto": "Automático (según tema)",
     "MetricCardStyleBar": "Barra lineal",

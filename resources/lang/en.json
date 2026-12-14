@@ -498,6 +498,7 @@
     "PanelLayoutMode": "Panel grid layout",
     "PanelLayoutSingleColumn": "Single column",
     "PanelLayoutBentoGrid": "Bento 2-column grid",
+    "PanelLayoutModeHint": "Bento 2-column grid applies to vertical mode at width >= 340 px; switching from horizontal mode or a narrower width switches to vertical and widens to 420 px automatically.",
     "MetricCardStyle": "Metric visual style",
     "MetricCardStyleAuto": "Auto (follow theme)",
     "MetricCardStyleBar": "Linear progress bar",

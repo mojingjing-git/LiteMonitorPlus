@@ -498,6 +498,7 @@
     "PanelLayoutMode": "面板网格布局",
     "PanelLayoutSingleColumn": "单列经典",
     "PanelLayoutBentoGrid": "Bento 双列网格",
+    "PanelLayoutModeHint": "Bento 双列网格适用于竖屏模式且宽度不小于 340 px；当前为横屏或宽度不足时会自动切回竖屏并拓宽至 420 px。",
     "MetricCardStyle": "指标视觉样式",
     "MetricCardStyleAuto": "自动（跟随主题）",
     "MetricCardStyleBar": "线性进度条",

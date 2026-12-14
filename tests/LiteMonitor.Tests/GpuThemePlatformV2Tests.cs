@@ -242,7 +242,8 @@ public sealed class GpuThemePlatformV2Tests
         Assert.True(gMem.Bounds.Width > gCpu.Bounds.Width * 1.5);
         Assert.True(memItem.ExpandedTrendRect.Height >= 80);
 
-        // 窄宽 (<340 DIP) 自动退回单列
+        // 窄宽 (<340 DIP) 自动退回单列；恰好 340 DIP 含主题 Padding 也启用双列
+        bentoTheme.Layout.Padding = 14;
         bentoTheme.Layout.Width = 240;
         _ = bentoLayout.Build(
             new List<GroupLayoutInfo> { gCpu, gGpu },
@@ -250,7 +251,42 @@ public sealed class GpuThemePlatformV2Tests
         Assert.Equal(gCpu.Bounds.X, gGpu.Bounds.X);
         Assert.True(gGpu.Bounds.Y > gCpu.Bounds.Y);
 
-        // 前景绘制命令包含 RingTrack / RingFill / CardHoverOverlay / InlineTrendChart
+        bentoTheme.Layout.Width = UILayout.BentoMinPanelWidthDip;
+        _ = bentoLayout.Build(
+            new List<GroupLayoutInfo> { gCpu, gGpu },
+            new UILayoutOptions(PanelLayoutMode: "BentoGrid", MetricCardStyle: "Auto"));
+        Assert.Equal(gCpu.Bounds.Y, gGpu.Bounds.Y);
+        Assert.True(gGpu.Bounds.X > gCpu.Bounds.X);
+
+        // 5+ 监控项的 CPU 与 GPU 卡片在 Bento 下仍可正常并排双列，DASH 维持通栏
+        var richDash = new GroupLayoutInfo("DASH", new List<MetricItem>
+        {
+            new MetricItem { Key = "DASH.Uptime", Label = "Uptime", TextValue = "1d" }
+        }) { Label = "DASH" };
+        var richCpu = new GroupLayoutInfo("CPU", Enumerable.Range(0, 5)
+            .Select(i => new MetricItem { Key = $"CPU.M{i}", Label = $"C{i}", Value = 50f, DisplayValue = 50f }).ToList()) { Label = "CPU" };
+        var richGpu = new GroupLayoutInfo("GPU.0", Enumerable.Range(0, 6)
+            .Select(i => new MetricItem { Key = $"GPU.0.M{i}", Label = $"G{i}", Value = 40f, DisplayValue = 40f }).ToList()) { Label = "GPU" };
+        bentoTheme.Layout.Width = UILayout.BentoRecommendedPanelWidthDip;
+        _ = bentoLayout.Build(
+            new List<GroupLayoutInfo> { richDash, richCpu, richGpu },
+            new UILayoutOptions(PanelLayoutMode: "BentoGrid", MetricCardStyle: "Auto"));
+        Assert.True(richDash.Bounds.Width > richCpu.Bounds.Width * 1.5);
+        Assert.Equal(richCpu.Bounds.Y, richGpu.Bounds.Y);
+        Assert.True(richGpu.Bounds.X > richCpu.Bounds.X);
+        Assert.Equal(richCpu.Bounds.Height, richGpu.Bounds.Height);
+
+        // Settings diff 识别 PanelLayoutMode 与 MetricCardStyle 变更触发 UiGroup 应用
+        var beforeLayout = new Settings { PanelLayoutMode = "SingleColumn", MetricCardStyle = "Auto", PanelWidth = 240 };
+        var afterLayout = beforeLayout.CloneForDiff();
+        afterLayout.PanelLayoutMode = "BentoGrid";
+        afterLayout.MetricCardStyle = "SparklineCard";
+        var (layoutPlan, layoutDiffs) = LiteMonitor.src.Core.Actions.AppActions.ResolveSaveApplyPlan(beforeLayout, afterLayout);
+        Assert.True(layoutPlan.UiGroup);
+        Assert.Contains(layoutDiffs, d => d.Field == "PanelLayoutMode");
+        Assert.Contains(layoutDiffs, d => d.Field == "MetricCardStyle");
+
+        // 前景绘制命令包含 RingTrack / RingFill / CardHoverOverlay / InlineTrendChart，以及 Bar / SparklineCard 全局覆写
         bentoTheme.Layout.Width = 420;
         _ = bentoLayout.Build(
             new List<GroupLayoutInfo> { gCpu, gGpu, gMem },
@@ -279,6 +315,33 @@ public sealed class GpuThemePlatformV2Tests
         Assert.Contains(d2List.Commands, c => c.Kind == LiteMonitor.Rendering.Gpu.Foreground.ForegroundCommandKind.RingFill);
         Assert.Contains(d2List.Commands, c => c.Kind == LiteMonitor.Rendering.Gpu.Foreground.ForegroundCommandKind.CardHoverOverlay);
         Assert.Contains(d2List.Commands, c => c.Kind == LiteMonitor.Rendering.Gpu.Foreground.ForegroundCommandKind.InlineTrendChart && c.SparklinePoints.Length >= 10);
+
+        // MetricCardStyle=Bar 强制线性条（即使主题 SparklineEnabled=true）；SparklineCard 强制趋势曲线（即使主题 SparklineEnabled=false）
+        _ = bentoLayout.Build(
+            new List<GroupLayoutInfo> { gCpu, gGpu },
+            new UILayoutOptions(PanelLayoutMode: "BentoGrid", MetricCardStyle: "Auto"));
+        var sparkScene = LiteMonitor.Rendering.Scene.UiSceneSnapshotAdapter.Build(
+            new List<GroupLayoutInfo> { gCpu, gGpu },
+            new LiteMonitor.Rendering.Contracts.RenderGenerations(1, 1, 1, 1, 1),
+            new System.Drawing.Rectangle(0, 0, 420, 300),
+            dpi: 96,
+            isHorizontal: false,
+            secondaryTrendReader: d2Trend,
+            headerPlacementOverride: LiteMonitor.Rendering.Configuration.GroupHeaderPlacement.Inside,
+            metricCardStyle: "SparklineCard");
+        var sparkList = LiteMonitor.Rendering.Gpu.Foreground.ForegroundDrawListBuilder.Build(
+            sparkScene,
+            horizontalLayout: false,
+            new ForegroundBuildOptions(SparklineEnabled: false));
+        Assert.Contains(sparkList.Commands, c => c.Kind == LiteMonitor.Rendering.Gpu.Foreground.ForegroundCommandKind.Sparkline);
+
+        var barScene = sparkScene with { MetricCardStyle = "Bar" };
+        var barList = LiteMonitor.Rendering.Gpu.Foreground.ForegroundDrawListBuilder.Build(
+            barScene,
+            horizontalLayout: false,
+            new ForegroundBuildOptions(SparklineEnabled: true));
+        Assert.DoesNotContain(barList.Commands, c => c.Kind == LiteMonitor.Rendering.Gpu.Foreground.ForegroundCommandKind.Sparkline);
+        Assert.Contains(barList.Commands, c => c.Kind == LiteMonitor.Rendering.Gpu.Foreground.ForegroundCommandKind.ProgressFill);
     }
 
     private sealed class FakeFullscreenDetector : IFullscreenActivityDetector

@@ -498,6 +498,7 @@
     "PanelLayoutMode": "Сетка панели",
     "PanelLayoutSingleColumn": "Одна колонка",
     "PanelLayoutBentoGrid": "Сетка Bento (2 колонки)",
+    "PanelLayoutModeHint": "Сетка Bento из 2 колонок работает в вертикальном режиме при ширине от 340 px; при горизонтальном режиме или меньшей ширине автоматически включается вертикальный режим и ширина 420 px.",
     "MetricCardStyle": "Стиль индикаторов",
     "MetricCardStyleAuto": "Авто (по теме)",
     "MetricCardStyleBar": "Линейная шкала",
