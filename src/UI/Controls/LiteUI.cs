@@ -129,12 +129,14 @@ namespace LiteMonitor.src.UI.Controls
 
             this.Layout += (s, e) => {
                 int mid = this.Height / 2;
-                Label.Location = new Point(UIUtils.S(0), mid - Label.Height / 2); // Indent slightly
+                var labelPos = new Point(UIUtils.S(0), mid - Label.Height / 2); // Indent slightly
+                if (Label.Location != labelPos) Label.Location = labelPos;
                 
                 // Position RightControl on the right
                 if (RightControl.Dock != DockStyle.Fill && RightControl.Dock != DockStyle.Top && RightControl.Dock != DockStyle.Bottom)
                 {
-                    RightControl.Location = new Point(this.Width - RightControl.Width - UIUtils.S(5), mid - RightControl.Height / 2);
+                    var rightPos = new Point(this.Width - RightControl.Width - UIUtils.S(5), mid - RightControl.Height / 2);
+                    if (RightControl.Location != rightPos) RightControl.Location = rightPos;
                 }
             };
         }
@@ -326,8 +328,10 @@ namespace LiteMonitor.src.UI.Controls
                 // ★ 有行内提示时，标题与输入框在上半区居中，提示独占下半区。
                 int hintH = (_hintLabel != null && _hintLabel.Visible) ? _hintLabel.Height : 0;
                 int areaH = this.Height - hintH;
-                lblTitle.Location = new Point(UIUtils.S(5), (areaH - lblTitle.Height) / 2);
-                rightBox.Location = new Point(this.Width - rightBox.Width - UIUtils.S(5), (areaH - rightBox.Height) / 2);
+                var titlePos = new Point(UIUtils.S(5), (areaH - lblTitle.Height) / 2);
+                if (lblTitle.Location != titlePos) lblTitle.Location = titlePos;
+                var boxPos = new Point(this.Width - rightBox.Width - UIUtils.S(5), (areaH - rightBox.Height) / 2);
+                if (rightBox.Location != boxPos) rightBox.Location = boxPos;
             };
             
             // Separator Line
@@ -368,7 +372,8 @@ namespace LiteMonitor.src.UI.Controls
                 _hintLabel.Visible = false;
             }
 
-            this.Height = UIUtils.S(show ? RowHeightWithHint : RowHeightNormal);
+            int targetHeight = UIUtils.S(show ? RowHeightWithHint : RowHeightNormal);
+            if (this.Height != targetHeight) this.Height = targetHeight;
         }
     }
 
@@ -393,7 +398,8 @@ namespace LiteMonitor.src.UI.Controls
             
             // Dynamic Height based on text
             this.Resize += (s, e) => {
-                lbl.MaximumSize = new Size(this.Width - this.Padding.Horizontal, 0);
+                var maxSize = new Size(Math.Max(0, this.Width - this.Padding.Horizontal), 0);
+                if (lbl.MaximumSize != maxSize) lbl.MaximumSize = maxSize;
             };
         }
     }
@@ -612,7 +618,8 @@ namespace LiteMonitor.src.UI.Controls
 
         private void LayoutHeaderChrome()
         {
-            _titleLabel.Location = new Point(UIUtils.S(15), Math.Max(0, (_header.Height - _titleLabel.Height) / 2));
+            var titlePos = new Point(UIUtils.S(15), Math.Max(0, (_header.Height - _titleLabel.Height) / 2));
+            if (_titleLabel.Location != titlePos) _titleLabel.Location = titlePos;
             if (_summaryLabel == null) return;
 
             int leftBound = _titleLabel.Right + UIUtils.S(12);
@@ -630,9 +637,11 @@ namespace LiteMonitor.src.UI.Controls
             }
 
             int width = Math.Max(0, rightBound - leftBound);
-            _summaryLabel.Location = new Point(leftBound, Math.Max(0, (_header.Height - _summaryLabel.Height) / 2));
-            _summaryLabel.Width = width;
-            _summaryLabel.Visible = width > UIUtils.S(24) && !string.IsNullOrEmpty(_summaryLabel.Text);
+            var summaryPos = new Point(leftBound, Math.Max(0, (_header.Height - _summaryLabel.Height) / 2));
+            if (_summaryLabel.Location != summaryPos) _summaryLabel.Location = summaryPos;
+            if (_summaryLabel.Width != width) _summaryLabel.Width = width;
+            bool shouldBeVisible = width > UIUtils.S(24) && !string.IsNullOrEmpty(_summaryLabel.Text);
+            if (_summaryLabel.Visible != shouldBeVisible) _summaryLabel.Visible = shouldBeVisible;
         }
 
         public void SetHeaderSummary(string? summary)
@@ -664,9 +673,6 @@ namespace LiteMonitor.src.UI.Controls
             {
                 _inner.ResumeLayout(true);
                 scrollContainer?.ResumeLayout(true);
-                this.PerformLayout();
-                this.Parent?.PerformLayout();
-                this.Parent?.Parent?.PerformLayout();
             }
         }
 
@@ -738,8 +744,10 @@ namespace LiteMonitor.src.UI.Controls
             this.Controls.Add(ctrl);
             this.Layout += (s, e) => {
                 int mid = this.Height / 2;
-                Label.Location = new Point(0, mid - Label.Height / 2);
-                ctrl.Location = new Point(this.Width - ctrl.Width, mid - ctrl.Height / 2);
+                var labelPos = new Point(0, mid - Label.Height / 2);
+                if (Label.Location != labelPos) Label.Location = labelPos;
+                var ctrlPos = new Point(this.Width - ctrl.Width, mid - ctrl.Height / 2);
+                if (ctrl.Location != ctrlPos) ctrl.Location = ctrlPos;
             };
             this.Paint += (s, e) => {
                 using(var p = new Pen(UIColors.Separator)) 
@@ -1158,8 +1166,9 @@ namespace LiteMonitor.src.UI.Controls
             this.Controls.Add(Inner); 
 
             this.Layout += (s, e) => {
-                Inner.Width = this.Width;
-                Inner.Location = new Point(0, Math.Max(0, (this.Height - Inner.Height) / 2));
+                if (Inner.Width != this.Width) Inner.Width = this.Width;
+                var innerPos = new Point(0, Math.Max(0, (this.Height - Inner.Height) / 2));
+                if (Inner.Location != innerPos) Inner.Location = innerPos;
             };
         }
 
@@ -1537,7 +1546,12 @@ namespace LiteMonitor.src.UI.Controls
         public bool IsActive
         {
             get => _isActive;
-            set { _isActive = value; Invalidate(); }
+            set
+            {
+                if (_isActive == value) return;
+                _isActive = value;
+                Invalidate();
+            }
         }
 
         public LiteNavBtn(string text)
@@ -1633,9 +1647,7 @@ namespace LiteMonitor.src.UI.Controls
 
     
     /// <summary>
-    /// 终极防闪烁面板
-    /// 1. 开启双缓冲合成
-    /// 2. 拦截背景擦除 (消除白屏闪烁的关键)
+    /// 双缓冲容器面板：启用标准双缓冲并拦截背景擦除，避免在深层控件树上开启 WS_EX_COMPOSITED 造成的整窗软合成卡顿。
     /// </summary>
     public class BufferedPanel : Panel
     {
@@ -1649,16 +1661,6 @@ namespace LiteMonitor.src.UI.Controls
                           ControlStyles.ResizeRedraw |
                           ControlStyles.ContainerControl, true); // 确保它作为容器被优化
             this.UpdateStyles();
-        }
-
-        protected override CreateParams CreateParams
-        {
-            get
-            {
-                CreateParams cp = base.CreateParams;
-                cp.ExStyle |= 0x02000000; // WS_EX_COMPOSITED
-                return cp;
-            }
         }
 
         // ★★★ 核心修复：拦截 WM_ERASEBKGND ★★★

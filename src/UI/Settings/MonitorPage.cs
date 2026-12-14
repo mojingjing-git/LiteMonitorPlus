@@ -107,6 +107,8 @@ namespace LiteMonitor.src.UI.SettingsPage
             _chkLinkHorizontal.CheckedChanged += (s, e) => {
                 if (IsWriteBackSuppressed) return;
                 _linkHorizontalEdited = true;
+                _hasUserEdits = true;
+                _dirtySinceLastCollect = true;
                 if (Config != null) Config.HorizontalFollowsTaskbar = _chkLinkHorizontal.Checked;
             };
             
@@ -121,10 +123,7 @@ namespace LiteMonitor.src.UI.SettingsPage
                 ReloadList();
             };
             
-            _tabPanel.Resize += (s, e) => {
-                _chkLinkHorizontal.Location = new Point(_tabPanel.Width - _chkLinkHorizontal.Width - UIUtils.S(20), UIUtils.S(10));
-                _chkOnlyVisible.Location = new Point(_chkLinkHorizontal.Left - _chkOnlyVisible.Width - UIUtils.S(20), UIUtils.S(10));
-            };
+            _tabPanel.Resize += (s, e) => LayoutTabCheckboxes();
 
             _tabPanel.Controls.AddRange(new Control[] { _btnTabMain, _btnTabBar, _chkLinkHorizontal, _chkOnlyVisible });
 
@@ -181,10 +180,18 @@ namespace LiteMonitor.src.UI.SettingsPage
             //   保存时被当成用户的值提交 ⇒ 用户的 true 被静默改成 false。
             SyncLinkHorizontalFromConfig();
 
-            _tabPanel.Width++; _tabPanel.Width--; 
+            LayoutTabCheckboxes();
             
             // 切换 Tab 时必须刷新，因为显示模式变了
             ReloadList();
+        }
+
+        private void LayoutTabCheckboxes()
+        {
+            var linkPos = new Point(_tabPanel.Width - _chkLinkHorizontal.Width - UIUtils.S(20), UIUtils.S(10));
+            if (_chkLinkHorizontal.Location != linkPos) _chkLinkHorizontal.Location = linkPos;
+            var visPos = new Point(_chkLinkHorizontal.Left - _chkOnlyVisible.Width - UIUtils.S(20), UIUtils.S(10));
+            if (_chkOnlyVisible.Location != visPos) _chkOnlyVisible.Location = visPos;
         }
 
         // ★★★ 性能优化核心：按需加载 ★★★
@@ -361,26 +368,26 @@ namespace LiteMonitor.src.UI.SettingsPage
         private void UpdateLanguageCacheFromWorkingList()
         {
             if (_workingList == null) return;
-            
-            LanguageManager.ClearOverrides();
+
+            var entries = new List<KeyValuePair<string, string>>(_workingList.Count * 2 + (Config.GroupAliases?.Count ?? 0));
             if (Config.GroupAliases != null)
             {
                 foreach (var kv in Config.GroupAliases)
-                    LanguageManager.SetOverride(UIUtils.Intern("Groups." + kv.Key), kv.Value);
+                    entries.Add(new KeyValuePair<string, string>(UIUtils.Intern("Groups." + kv.Key), kv.Value));
             }
             
             foreach (var item in _workingList)
             {
-                // [Fix] Use MetricLabelResolver to get the best available label (User > InfoService > Dynamic)
-                // This ensures that plugin items show their dynamic labels even in the settings list
                 string resolvedLabel = MetricLabelResolver.ResolveLabel(item);
                 if (!string.IsNullOrEmpty(resolvedLabel))
-                    LanguageManager.SetOverride(UIUtils.Intern("Items." + item.Key), resolvedLabel);
+                    entries.Add(new KeyValuePair<string, string>(UIUtils.Intern("Items." + item.Key), resolvedLabel));
 
                 string resolvedShort = MetricLabelResolver.ResolveShortLabel(item);
                 if (!string.IsNullOrEmpty(resolvedShort))
-                    LanguageManager.SetOverride(UIUtils.Intern("Short." + item.Key), resolvedShort);
+                    entries.Add(new KeyValuePair<string, string>(UIUtils.Intern("Short." + item.Key), resolvedShort));
             }
+
+            LanguageManager.ReplaceOverrides(entries);
         }
 
         private void SyncUIToWorkingList()
@@ -429,6 +436,9 @@ namespace LiteMonitor.src.UI.SettingsPage
             header.MoveDown += GroupHeader_MoveDown;
             header.ToggleGroup += (s, checkState) => 
             {
+                _hasUserEdits = true;
+                _dirtySinceLastCollect = true;
+                using var redrawScope = LiteMonitor.UI.Helpers.DwmWindowChromeHelper.SuspendDrawing(rowsPanel);
                 foreach(MonitorItemRow row in rowsPanel.Controls) row.SetPanelChecked(checkState);
             };
             header.Tag = block;
@@ -467,7 +477,12 @@ namespace LiteMonitor.src.UI.SettingsPage
             
             int idx = p.Controls.GetChildIndex(c); 
             int newIdx = idx - dir; 
-            if (newIdx >= 0 && newIdx < p.Controls.Count) p.Controls.SetChildIndex(c, newIdx);
+            if (newIdx >= 0 && newIdx < p.Controls.Count)
+            {
+                p.Controls.SetChildIndex(c, newIdx);
+                _hasUserEdits = true;
+                _dirtySinceLastCollect = true;
+            }
 
             p.AutoScrollPosition = new Point(Math.Abs(scroll.X), Math.Abs(scroll.Y));
             p.ResumeLayout(false);
@@ -585,12 +600,25 @@ namespace LiteMonitor.src.UI.SettingsPage
             }
         }
 
+        internal void ResetEditTrackingAfterCommit()
+        {
+            _hasUserEdits = false;
+            _dirtySinceLastCollect = false;
+            _linkHorizontalEdited = false;
+            _initialAliases = Config != null ? new Dictionary<string, string>(Config.GroupAliases) : null;
+            _initialGroupText.Clear();
+            _rowBaselines.Clear();
+            _lastDataSignature = "";
+        }
+
         public override void Save()
         {
             CommitMonitorEdits();
+            _dirtySinceLastCollect = false;
         }
 
         private bool _hasUserEdits;
+        private bool _dirtySinceLastCollect;
         private readonly Dictionary<string, (string Name, string Stored, string Short, string StoredShort)> _rowBaselines = new();
         private void KeepRowBaseline(MonitorItemRow row)
         {
@@ -601,14 +629,28 @@ namespace LiteMonitor.src.UI.SettingsPage
         private readonly Dictionary<string, string> _initialGroupText = new();
         internal void NoteUserEdit(Control control)
         {
-            if (control == _chkLinkHorizontal) _hasUserEdits = true;
+            if (control == _chkLinkHorizontal)
+            {
+                _hasUserEdits = true;
+                _dirtySinceLastCollect = true;
+                return;
+            }
             for (Control? parent = control; parent != null && parent != this; parent = parent.Parent)
-                if (parent is MonitorItemRow or MonitorGroupHeader) { _hasUserEdits = true; break; }
+                if (parent is MonitorItemRow or MonitorGroupHeader)
+                {
+                    _hasUserEdits = true;
+                    _dirtySinceLastCollect = true;
+                    break;
+                }
         }
 
         public override void CollectDraftEdits()
         {
-            if (_hasUserEdits) CommitMonitorEdits();
+            if (_hasUserEdits && _dirtySinceLastCollect)
+            {
+                CommitMonitorEdits();
+                _dirtySinceLastCollect = false;
+            }
         }
 
         private void CommitMonitorEdits()

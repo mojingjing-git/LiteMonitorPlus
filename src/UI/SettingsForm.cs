@@ -43,6 +43,7 @@ namespace LiteMonitor.src.UI
         private bool _closeAccepted;
         private bool _lastApplyComplete = true;
         private bool _refreshQueued;
+        private readonly System.Windows.Forms.Timer _editStatusTimer = new() { Interval = 120 };
         private readonly HashSet<Control> _trackedControls = new();
         private bool _advancedNavExpanded;
         private LiteNavSectionHeader? _advancedNavHeader;
@@ -50,17 +51,6 @@ namespace LiteMonitor.src.UI
         private bool _resizingNavItems;
 
         private string EditText(string zh, string en) => (_cfg.Language ?? "").StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? zh : en;
-
-        // 恢复 WS_EX_COMPOSITED 以防止闪烁，同时配合页面卸载机制解决卡顿
-        protected override CreateParams CreateParams
-        {
-            get
-            {
-                CreateParams cp = base.CreateParams;
-                cp.ExStyle |= 0x02000000; // WS_EX_COMPOSITED
-                return cp;
-            }
-        }
 
         private int Dip(int value) => (int)Math.Round(value * DeviceDpi / 96.0);
 
@@ -128,6 +118,8 @@ namespace LiteMonitor.src.UI
         {
             if (disposing)
             {
+                _editStatusTimer.Stop();
+                _editStatusTimer.Dispose();
                 SettingsThemeManager.ThemeChanged -= OnSettingsThemeChanged;
                 Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
                 DisposeCachedPages();
@@ -178,6 +170,11 @@ namespace LiteMonitor.src.UI
             Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
 
             InitializeComponent(); 
+            _editStatusTimer.Tick += (_, _) =>
+            {
+                _editStatusTimer.Stop();
+                if (!IsDisposed) RefreshEditStatus();
+            };
             
             // ★★★ 关键点 1：构造时就初始化所有页面 ★★★
             InitPages(); 
@@ -203,6 +200,7 @@ namespace LiteMonitor.src.UI
             this.Font = UIFonts.Regular(9F);
             this.BackColor = UIColors.MainBg;
             this.ShowInTaskbar = true;
+            this.DoubleBuffered = true;
 
             // 侧边栏
             var pnlSidebar = new Panel { Dock = DockStyle.Left, Width = Dip(176), BackColor = UIColors.SidebarBg };
@@ -267,9 +265,9 @@ namespace LiteMonitor.src.UI
             var btnApply = new LiteButton(LanguageManager.T("Menu.Apply"), false);
             var btnReset = new LiteButton(LanguageManager.T("Menu.Reset"), false) { ForeColor = UIColors.TextWarn };
 
-            btnOk.Click += (s, e) => { if (ApplySettings()) { this.DialogResult = DialogResult.OK; this.Close(); } };
+            btnOk.Click += (s, e) => { if (ApplySettings(closeAfterApply: true)) { this.DialogResult = DialogResult.OK; this.Close(); } };
             btnCancel.Click += (s, e) => { this.Close(); };
-            btnApply.Click += (s, e) => { ApplySettings(); };
+            btnApply.Click += (s, e) => { ApplySettings(closeAfterApply: false); };
             _applyButton = btnApply;
             _editStatus = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(Dip(16), 0, 0, 0), ForeColor = UIColors.TextSub };
             pnlBottom.Controls.Add(_editStatus);
@@ -547,6 +545,7 @@ namespace LiteMonitor.src.UI
             {
                 float prevScale = UIUtils.ScaleFactor;
                 UIUtils.ScaleFactor = this.DeviceDpi / 96f;
+                using var redrawScope = DwmWindowChromeHelper.SuspendDrawing(_pnlContent);
                 _pnlContent.SuspendLayout();
                 try
                 {
@@ -564,8 +563,8 @@ namespace LiteMonitor.src.UI
                     targetPage.Dock = DockStyle.Fill;
 
                     _pnlContent.Controls.Add(targetPage);
-                    DwmWindowChromeHelper.ApplyControlTreeScrollBarTheme(targetPage, SettingsThemeManager.CurrentPalette.IsDark);
                     targetPage.OnShow();
+                    DwmWindowChromeHelper.ApplyControlTreeScrollBarTheme(targetPage, SettingsThemeManager.CurrentPalette.IsDark);
                 }
                 finally
                 {
@@ -614,24 +613,16 @@ namespace LiteMonitor.src.UI
             if (error != null) MessageBox.Show(this, error, EditText("情景未完全生效", "Scenario not fully applied"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return error;
         }
-        private bool ApplySettings()
+        private bool ApplySettings(bool closeAfterApply = false)
         {
-            if (!HasPendingEdits()) return true;
-            CollectDraftEdits();
+            _editStatusTimer.Stop();
+            if (!HasPendingEdits())
+            {
+                if (closeAfterApply) _closeAccepted = true;
+                return true;
+            }
             bool oldAutoStart = _cfg.AutoStart;
-
-            // 保存逻辑顺序优化；同一实例可注册多个导航键（插件市场/主题市场），按引用只保存一次。
-            var savedPages = new HashSet<SettingsPageBase>(ReferenceEqualityComparer.Instance);
-            foreach (var kv in _pages)
-            {
-                if (kv.Key != "Monitor" && savedPages.Add(kv.Value))
-                    kv.Value.CollectDraftEdits();
-            }
-
-            if (_pages.TryGetValue("Monitor", out SettingsPageBase? monitorPage) && savedPages.Add(monitorPage))
-            {
-                monitorPage.CollectDraftEdits();
-            }
+            string oldLanguage = _cfg.Language;
             
             // ★★★ Draft 机制核心：提交事务 ★★★
             // 1. 全局校验 (防止全隐藏死锁)
@@ -675,6 +666,7 @@ namespace LiteMonitor.src.UI
 
             SettingsChanger.Merge(_cfg, candidate);
             bool autoStartChanged = oldAutoStart != _cfg.AutoStart;
+            bool languageChanged = !string.Equals(oldLanguage, _cfg.Language, StringComparison.OrdinalIgnoreCase);
 
             // 4. 应用副作用 (刷新界面)
             // GPU 开关卡自「渲染路线」页迁回主面板页（渲染路线交互优化）⇒ 重试申请从 MainPanelPage 读取。
@@ -698,6 +690,13 @@ namespace LiteMonitor.src.UI
                 }
             }
             var applyResults = AppActions.ApplySettingsSelectivelyWithResults(before, _cfg, _mainForm, _ui, autoStartChanged);
+            bool pluginsReloaded = applyResults.Any(r =>
+                string.Equals(r.Module, nameof(SettingsModule.Plugins), StringComparison.Ordinal) && r.Applied);
+            if (pluginsReloaded && _pages.TryGetValue("Plugins", out SettingsPageBase? rawPluginPage) && rawPluginPage is PluginPage pluginPage)
+            {
+                pluginPage.ClearPendingRestarts();
+            }
+
             var pageErrors = new List<string>();
             foreach (var page in _pages.Values.Distinct())
             {
@@ -718,20 +717,43 @@ namespace LiteMonitor.src.UI
                     MessageBoxIcon.Warning);
             }
 
-            // 5. [Fix] Rebase Draft to match Live
-            // 将 Live 环境中由插件生成的最新监控项同步回 Draft，并保留动态显示属性
-            SettingsChanger.RebaseDraftMonitorItems(_cfg, _draftCfg);
-
             // E05：保存成功 ⇒ 主题状态机提交到新模式（预览态落成为已提交；无变化时为幂等空操作）
             SettingsThemeManager.SyncFromSettings(_cfg);
-            ReloadEditor(_currentKey);
+
+            if (closeAfterApply && _lastApplyComplete)
+            {
+                _closeAccepted = true;
+                return true;
+            }
+
+            if (languageChanged)
+            {
+                SettingsChanger.RebaseDraftMonitorItems(_cfg, _draftCfg);
+                ReloadEditor(_currentKey);
+            }
+            else
+            {
+                RefreshEditorInPlace(_currentKey);
+            }
+
             _editStatus.Text = _lastApplyComplete ? EditText("已保存并应用", "Saved and applied") : EditText("已保存，部分功能未生效", "Saved; some changes could not be applied");
             return _lastApplyComplete;
         }
 
         private void CollectDraftEdits()
         {
-            foreach (var page in _pages.Values.Distinct()) page.CollectDraftEdits();
+            // 非 Monitor 页优先，MonitorPage 最后执行；按引用去重共用页面实例。
+            var collected = new HashSet<SettingsPageBase>(ReferenceEqualityComparer.Instance);
+            foreach (var kv in _pages)
+            {
+                if (kv.Key != "Monitor" && collected.Add(kv.Value))
+                    kv.Value.CollectDraftEdits();
+            }
+
+            if (_pages.TryGetValue("Monitor", out SettingsPageBase? monitorPage) && collected.Add(monitorPage))
+            {
+                monitorPage.CollectDraftEdits();
+            }
         }
 
         private bool HasPendingEdits()
@@ -771,26 +793,72 @@ namespace LiteMonitor.src.UI
             }
         }
 
+        private void MarkTentativePendingEdit()
+        {
+            if (IsDisposed) return;
+            if (!_applyButton.Enabled) _applyButton.Enabled = true;
+            string expectedText = (IsImmediatePage(_currentKey) || IsReadOnlyPage(_currentKey))
+                ? LanguageManager.T("Menu.EditStatusOtherPagesPending")
+                : LanguageManager.T("Menu.EditStatusUnsaved");
+            if (!string.Equals(_editStatus.Text, expectedText, StringComparison.Ordinal))
+            {
+                _editStatus.Text = expectedText;
+            }
+        }
+
+        private void ScheduleDebouncedEditStatusRefresh()
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            _editStatusTimer.Stop();
+            _editStatusTimer.Start();
+        }
+
+        private void QueueImmediateEditStatusRefresh()
+        {
+            _editStatusTimer.Stop();
+            if (_refreshQueued || !IsHandleCreated || IsDisposed) return;
+            _refreshQueued = true;
+            BeginInvoke((Action)(() => { _refreshQueued = false; if (!IsDisposed) RefreshEditStatus(); }));
+        }
+
         private void TrackEditor(Control control)
         {
             if (!_trackedControls.Add(control)) return;
+            control.Disposed += (_, _) => _trackedControls.Remove(control);
             control.ControlAdded += (_, e) => { if (e.Control != null) TrackEditor(e.Control); };
             void Changed(object? sender, EventArgs e)
             {
-                if (_refreshingEditor || !control.ContainsFocus && control is not Button and not LiteColorPicker and not LiteSliderInput) return;
+                if (_refreshingEditor || IsDisposed || !control.ContainsFocus && control is not Button and not LiteColorPicker and not LiteSliderInput) return;
                 var page = FindPage(control);
-                if (page?.IsWriteBackSuppressed == true) return;
+                if (page == null || page.IsWriteBackSuppressed || page is DiagnosticPage or RenderingRoutePage) return;
                 if (page is MonitorPage monitor) monitor.NoteUserEdit(control);
-                if (_refreshQueued || !IsHandleCreated) return;
-                _refreshQueued = true;
-                BeginInvoke((Action)(() => { _refreshQueued = false; if (!IsDisposed) RefreshEditStatus(); }));
+                if (control is LiteSliderInput sliderInput && sliderInput.IsDragging)
+                {
+                    MarkTentativePendingEdit();
+                    ScheduleDebouncedEditStatusRefresh();
+                    return;
+                }
+                if (control is TextBoxBase)
+                {
+                    ScheduleDebouncedEditStatusRefresh();
+                    return;
+                }
+                QueueImmediateEditStatusRefresh();
             }
             if (control is TextBoxBase) control.TextChanged += Changed;
             if (control is CheckBox check) check.CheckedChanged += Changed;
             if (control is ComboBox combo) combo.SelectedIndexChanged += Changed;
             if (control is NumericUpDown number) number.ValueChanged += Changed;
             if (control is TrackBar slider) slider.ValueChanged += Changed;
-            if (control is LiteSliderInput liteSlider) liteSlider.ValueChanged += Changed;
+            if (control is LiteSliderInput liteSlider)
+            {
+                liteSlider.ValueChanged += Changed;
+                liteSlider.DragCompleted += (_, _) =>
+                {
+                    if (_refreshingEditor || IsDisposed) return;
+                    QueueImmediateEditStatusRefresh();
+                };
+            }
             if (control is LiteColorPicker picker) picker.ColorChanged += Changed;
             if (control is Button button) button.Click += Changed;
             foreach (Control child in control.Controls) TrackEditor(child);
@@ -803,20 +871,54 @@ namespace LiteMonitor.src.UI
             return null;
         }
 
-        private bool ResolvePendingEdits()
+        private bool ResolvePendingEdits(bool closeAfterApply = false)
         {
+            _editStatusTimer.Stop();
             if (!HasPendingEdits()) return true;
             var choice = MessageBox.Show(this,
                 EditText("有未保存的更改。\n是：保存并应用后继续\n否：放弃更改后继续\n取消：返回编辑", "There are unsaved changes.\nYes: save and apply, then continue\nNo: discard and continue\nCancel: return to editing"),
                 EditText("未保存的更改", "Unsaved changes"), MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
             if (choice == DialogResult.Cancel) return false;
-            if (choice == DialogResult.Yes) return ApplySettings();
-            ReloadEditor(_currentKey);
+            if (choice == DialogResult.Yes) return ApplySettings(closeAfterApply);
+            if (!closeAfterApply) ReloadEditor(_currentKey);
             return true;
+        }
+
+        private void RefreshEditorInPlace(string pageKey)
+        {
+            _editStatusTimer.Stop();
+            _refreshingEditor = true;
+            try
+            {
+                // 通过独立副本同步 _draftCfg，既避免与 _cfg 共享集合引用，又保留 ThresholdPage 绑定的 ValueRange 实例。
+                Settings cloned = _cfg.DeepClone();
+                SettingsChanger.Merge(_draftCfg, cloned);
+                SettingsChanger.RebaseDraftMonitorItems(_cfg, _draftCfg);
+                SettingsThemeManager.PushToUIColors(SettingsThemeManager.CurrentPalette);
+                _editState.Accept(_draftCfg);
+
+                foreach (var cachedPage in _pages.Values.Distinct())
+                {
+                    if (cachedPage.IsDisposed) continue;
+                    if (cachedPage is MonitorPage mon) mon.ResetEditTrackingAfterCommit();
+                    cachedPage.SetContext(_draftCfg, _mainForm, _ui);
+                }
+
+                if (_pages.TryGetValue(pageKey, out var activePage) && !activePage.IsDisposed)
+                {
+                    activePage.OnShow();
+                }
+            }
+            finally
+            {
+                _refreshingEditor = false;
+            }
+            RefreshEditStatus();
         }
 
         private void ReloadEditor(string page)
         {
+            _editStatusTimer.Stop();
             _refreshingEditor = true;
             try
             {
@@ -840,6 +942,7 @@ namespace LiteMonitor.src.UI
         {
             if (IsDisposed || !IsHandleCreated) return;
             if (InvokeRequired) { BeginInvoke(OnSettingsThemeChanged); return; }
+            using var redrawScope = DwmWindowChromeHelper.SuspendDrawing(this);
             // 双层重绘：全局取色表推送（LiteUI 控件按 IThemeRefreshable 自刷）+ 槽位重映射兜底历史控件
             SettingsThemeManager.ApplyTo(this);
             SettingsThemeApplier.Apply(this);
@@ -873,7 +976,7 @@ namespace LiteMonitor.src.UI
         {
             if (e.CloseReason == CloseReason.UserClosing && !_closeAccepted && _editState != null)
             {
-                if (!ResolvePendingEdits()) { e.Cancel = true; return; }
+                if (!ResolvePendingEdits(closeAfterApply: true)) { e.Cancel = true; return; }
                 _closeAccepted = true;
             }
             // E05：取消/关闭（含保存后关闭——此时已提交，为幂等空操作）丢弃未保存预览

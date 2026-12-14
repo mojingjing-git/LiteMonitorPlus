@@ -23,20 +23,36 @@ namespace LiteMonitor.UI.Helpers
         private const int DwmwcpRound = 2;
 
         private const int PreferredAppModeAllowDark = 1;
-        private const int WmThemeChanged = 0x031A;
+        private const int WmSetRedraw = 0x000B;
         private const uint SwpNoMove = 0x0002;
         private const uint SwpNoSize = 0x0001;
         private const uint SwpNoZOrder = 0x0004;
         private const uint SwpNoActivate = 0x0010;
         private const uint SwpFrameChanged = 0x0020;
+        private const uint RdwInvalidate = 0x0001;
+        private const uint RdwErase = 0x0004;
+        private const uint RdwAllChildren = 0x0080;
+        private const uint RdwFrame = 0x0400;
 
         private sealed class ScrollBarThemeSubscription
         {
             public bool IsDark;
+            public IntPtr AppliedHandle;
+            public bool AppliedIsDark;
+        }
+
+        private sealed class RedrawState
+        {
+            public int Depth;
         }
 
         private static int s_preferredAppModeInitialized;
         private static readonly ConditionalWeakTable<Control, ScrollBarThemeSubscription> s_subscriptions = new();
+        private static readonly ConditionalWeakTable<Control, RedrawState> s_redrawStates = new();
+        [ThreadStatic]
+        private static int _threadNativeScrollBarApplyCountForTesting;
+
+        internal static int NativeScrollBarApplyCountForTesting => _threadNativeScrollBarApplyCountForTesting;
 
         [DllImport("dwmapi.dll", PreserveSig = true)]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int pvAttribute, int cbAttribute);
@@ -67,6 +83,68 @@ namespace LiteMonitor.UI.Helpers
             int cx,
             int cy,
             uint uFlags);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
+
+        /// <summary>
+        /// 仅对已创建句柄且当前可见的控件短时屏蔽重绘（支持嵌套，Dispose 时统一重绘），
+        /// 绝不触碰隐藏窗体以避免 WM_SETREDRAW(TRUE) 意外显示隐藏窗口。
+        /// </summary>
+        internal static IDisposable SuspendDrawing(Control? control)
+        {
+            if (control is null || control.IsDisposed || !control.IsHandleCreated || !control.Visible)
+            {
+                return NoopScope.Instance;
+            }
+
+            RedrawState state = s_redrawStates.GetOrCreateValue(control);
+            if (state.Depth == 0)
+            {
+                try { _ = SendMessage(control.Handle, WmSetRedraw, IntPtr.Zero, IntPtr.Zero); }
+                catch { return NoopScope.Instance; }
+            }
+            state.Depth++;
+            return new RedrawScope(control, state);
+        }
+
+        private sealed class NoopScope : IDisposable
+        {
+            public static readonly NoopScope Instance = new();
+            public void Dispose() { }
+        }
+
+        private sealed class RedrawScope : IDisposable
+        {
+            private Control? _control;
+            private readonly RedrawState _state;
+
+            public RedrawScope(Control control, RedrawState state)
+            {
+                _control = control;
+                _state = state;
+            }
+
+            public void Dispose()
+            {
+                Control? control = Interlocked.Exchange(ref _control, null);
+                if (control is null) return;
+                if (_state.Depth > 0) _state.Depth--;
+                if (_state.Depth > 0) return;
+                if (control.IsDisposed || !control.IsHandleCreated || !control.Visible) return;
+
+                try
+                {
+                    IntPtr hwnd = control.Handle;
+                    _ = SendMessage(hwnd, WmSetRedraw, new IntPtr(1), IntPtr.Zero);
+                    _ = RedrawWindow(hwnd, IntPtr.Zero, IntPtr.Zero, RdwInvalidate | RdwErase | RdwFrame | RdwAllChildren);
+                }
+                catch
+                {
+                }
+            }
+        }
 
         /// <summary>
         /// 是否运行在支持圆角与标题栏着色的 Windows 11（Build >= 22000）上。
@@ -101,14 +179,15 @@ namespace LiteMonitor.UI.Helpers
             }
         }
 
-        private static bool ShouldApplyScrollBarTheme(Control control) =>
-            control is ScrollableControl
-                or ListBox
-                or ComboBox
-                or TreeView
-                or ListView
-                or TextBoxBase
-                or DataGridView;
+        internal static bool ShouldApplyScrollBarTheme(Control control) =>
+            control switch
+            {
+                ListBox or ComboBox or TreeView or ListView or DataGridView or ScrollBar => true,
+                TextBox tb => tb.Multiline && tb.ScrollBars != ScrollBars.None,
+                RichTextBox rtb => rtb.Multiline && rtb.ScrollBars != RichTextBoxScrollBars.None,
+                ScrollableControl sc => sc.AutoScroll,
+                _ => false
+            };
 
         private static void ApplyScrollBarThemeToHandle(IntPtr hwnd, bool isDark, bool isComboBox = false)
         {
@@ -120,13 +199,14 @@ namespace LiteMonitor.UI.Helpers
                 string themeName = isDark
                     ? (isComboBox ? "DarkMode_CFD" : "DarkMode_Explorer")
                     : "Explorer";
+                // SetWindowTheme 本身即会发送 WM_THEMECHANGED，不再重复发送一次同步消息。
                 _ = SetWindowTheme(hwnd, themeName, null);
-                _ = SendMessage(hwnd, WmThemeChanged, IntPtr.Zero, IntPtr.Zero);
                 _ = SetWindowPos(
                     hwnd,
                     IntPtr.Zero,
                     0, 0, 0, 0,
                     SwpNoMove | SwpNoSize | SwpNoZOrder | SwpNoActivate | SwpFrameChanged);
+                _threadNativeScrollBarApplyCountForTesting++;
             }
             catch
             {
@@ -136,9 +216,9 @@ namespace LiteMonitor.UI.Helpers
 
         /// <summary>
         /// 为控件树中所有带原生滚动条的控件同步 Windows 深/浅色滚动条主题；
-        /// 尚未创建句柄或后续重建句柄的控件会在 HandleCreated 时自动补应用。
+        /// 按 (Handle, IsDark) 幂等缓存，避免切页或重复遍历对同句柄下发 Win32 主题消息风暴。
         /// </summary>
-        internal static void ApplyControlTreeScrollBarTheme(Control? root, bool isDark)
+        internal static void ApplyControlTreeScrollBarTheme(Control? root, bool isDark, bool force = false)
         {
             if (root == null || root.IsDisposed || !SupportsDarkScrollBars)
             {
@@ -146,10 +226,10 @@ namespace LiteMonitor.UI.Helpers
             }
 
             EnsureDarkThemeSupport();
-            ApplyRecursive(root, isDark);
+            ApplyRecursive(root, isDark, force);
         }
 
-        private static void ApplyRecursive(Control control, bool isDark)
+        private static void ApplyRecursive(Control control, bool isDark, bool force)
         {
             if (control.IsDisposed) return;
 
@@ -164,7 +244,21 @@ namespace LiteMonitor.UI.Helpers
                         if (sender is Control ctrl && !ctrl.IsDisposed && ctrl.IsHandleCreated &&
                             s_subscriptions.TryGetValue(ctrl, out ScrollBarThemeSubscription? current))
                         {
-                            ApplyScrollBarThemeToHandle(ctrl.Handle, current.IsDark, ctrl is ComboBox);
+                            IntPtr h = ctrl.Handle;
+                            if (current.AppliedHandle != h || current.AppliedIsDark != current.IsDark)
+                            {
+                                ApplyScrollBarThemeToHandle(h, current.IsDark, ctrl is ComboBox);
+                                current.AppliedHandle = h;
+                                current.AppliedIsDark = current.IsDark;
+                            }
+                        }
+                    };
+                    control.HandleDestroyed += (sender, _) =>
+                    {
+                        if (sender is Control ctrl &&
+                            s_subscriptions.TryGetValue(ctrl, out ScrollBarThemeSubscription? current))
+                        {
+                            current.AppliedHandle = IntPtr.Zero;
                         }
                     };
                 }
@@ -175,13 +269,19 @@ namespace LiteMonitor.UI.Helpers
 
                 if (control.IsHandleCreated)
                 {
-                    ApplyScrollBarThemeToHandle(control.Handle, isDark, control is ComboBox);
+                    IntPtr hwnd = control.Handle;
+                    if (force || state.AppliedHandle != hwnd || state.AppliedIsDark != isDark)
+                    {
+                        ApplyScrollBarThemeToHandle(hwnd, isDark, control is ComboBox);
+                        state.AppliedHandle = hwnd;
+                        state.AppliedIsDark = isDark;
+                    }
                 }
             }
 
             foreach (Control child in control.Controls)
             {
-                ApplyRecursive(child, isDark);
+                ApplyRecursive(child, isDark, force);
             }
         }
 

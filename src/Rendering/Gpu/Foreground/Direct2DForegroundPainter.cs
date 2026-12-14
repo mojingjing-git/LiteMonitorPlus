@@ -53,12 +53,18 @@ public sealed class Direct2DForegroundPainter : IDisposable
     private ID2D1LinearGradientBrush? _barHighlightBrush;
     private BarPaintSettings _barPaint = BarPaintSettings.Default;
     private float _minimumFontScale;
+    private bool _hasAppliedStyle;
+    private float _appliedEffectiveFontScale;
+    private ForegroundThemeStyle? _appliedStyle;
+    private BarPaintSettings? _appliedBarPaint;
     private ID2D1Layer? _textureLayer;
     private ID2D1StrokeStyle? _roundStrokeStyle;
     private ForegroundCommand[]? _lastCommands;
     private float _lastDpiScale;
     private bool _lastHadEmissive;
     private bool _disposed;
+
+    internal int StyleRebuildCountForTesting { get; private set; }
 
     private Direct2DForegroundPainter(
         ID2D1Factory7 factory,
@@ -202,6 +208,7 @@ public sealed class Direct2DForegroundPainter : IDisposable
 
     /// <summary>
     /// 原地更新主题配色、字型与进度条样式，不重建底层 Direct2D 工厂与设备上下文。
+    /// 样式与缩放未变化时直接复用已有画刷与文字格式，避免纯着色器参数编辑销毁重建 COM 对象。
     /// </summary>
     public void UpdateStyle(
         float dpiScale,
@@ -209,20 +216,42 @@ public sealed class Direct2DForegroundPainter : IDisposable
         BarPaintSettings barPaint,
         float? minimumFontScale = null)
     {
+        _ = UpdateStyleCore(dpiScale, style, barPaint, minimumFontScale);
+    }
+
+    internal bool UpdateStyleCore(
+        float dpiScale,
+        ForegroundThemeStyle style,
+        BarPaintSettings barPaint,
+        float? minimumFontScale = null)
+    {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ValidateStyleInputs(style, barPaint);
+        float effectiveMin = _minimumFontScale;
         if (minimumFontScale.HasValue)
         {
             if (!float.IsFinite(minimumFontScale.Value) || minimumFontScale.Value <= 0 || minimumFontScale.Value > 4)
             {
                 throw new ArgumentOutOfRangeException(nameof(minimumFontScale));
             }
-            _minimumFontScale = minimumFontScale.Value;
+            effectiveMin = minimumFontScale.Value;
         }
 
+        float effectiveScale = Math.Clamp(dpiScale, effectiveMin, 4.0f);
+        if (_hasAppliedStyle &&
+            MathF.Abs(_appliedEffectiveFontScale - effectiveScale) < 0.0001f &&
+            Equals(_appliedStyle, style) &&
+            Equals(_appliedBarPaint, barPaint))
+        {
+            _minimumFontScale = effectiveMin;
+            return false;
+        }
+
+        _minimumFontScale = effectiveMin;
         ReleaseStyleResources();
         ApplyStyleResources(dpiScale, style, barPaint);
         _lastCommands = null;
+        return true;
     }
 
     public static float ResolveFontScale(int dpi, float userScale, float minimumFontScale = 0.5f)
@@ -323,6 +352,11 @@ public sealed class Direct2DForegroundPainter : IDisposable
     {
         _barPaint = barPaint;
         float scale = Math.Clamp(dpiScale, _minimumFontScale, 4.0f);
+        _hasAppliedStyle = true;
+        _appliedEffectiveFontScale = scale;
+        _appliedStyle = style;
+        _appliedBarPaint = barPaint;
+        StyleRebuildCountForTesting++;
         FontWeight emphasis = style.BoldText ? FontWeight.SemiBold : FontWeight.Normal;
 
         _display = CreateTextFormat(style.DisplayFontFamily ?? style.ValueFontFamily, style.DisplaySizeDip * scale, emphasis);

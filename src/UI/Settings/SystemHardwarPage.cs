@@ -469,9 +469,15 @@ namespace LiteMonitor.src.UI.SettingsPage
             _ipExclusionGroup.SetHeaderSummary(ipSummary);
         }
 
+        private bool _hardwareOptionsLoaded;
+        private bool _hardwareOptionsLoading;
+
         // 将 PopulateAsyncData 改为“批量处理”模式
         private async void PopulateAsyncData()
         {
+            if (_hardwareOptionsLoaded || _hardwareOptionsLoading) return;
+            _hardwareOptionsLoading = true;
+            bool layoutSuspended = false;
             try 
             {
                 string strAuto = LanguageManager.T("Menu.Auto");
@@ -497,6 +503,7 @@ namespace LiteMonitor.src.UI.SettingsPage
 
                 // 2. ★★★ 锁定全局布局 (防止每填一个框就重绘一次) ★★★
                 this.SuspendLayout();
+                layoutSuspended = true;
                 
             
                 // 定义一个同步填充的 Action，避免重复代码
@@ -699,6 +706,8 @@ namespace LiteMonitor.src.UI.SettingsPage
                         _ipStatusLabel.ForeColor = UIColors.TextWarn;
                     }
                 }
+
+                _hardwareOptionsLoaded = true;
             }
             catch (Exception ex)
             {
@@ -707,11 +716,8 @@ namespace LiteMonitor.src.UI.SettingsPage
             }
             finally
             {
-                // 4. 恢复布局 (此时所有控件已就绪，一次性渲染)
-                // ★ 页面可能已释放 —— 此时不要碰控件。
-                //   （上面 await 之后已提前 return，SuspendLayout 也没执行过，
-                //     所以这里跳过 ResumeLayout 才是对称的。）
-                if (!IsDisposed) this.ResumeLayout(true);
+                _hardwareOptionsLoading = false;
+                if (layoutSuspended && !IsDisposed) this.ResumeLayout(true);
             }
         }
 

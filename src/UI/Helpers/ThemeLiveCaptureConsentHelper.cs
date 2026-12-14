@@ -12,6 +12,9 @@ namespace LiteMonitor.UI.Helpers
     /// </summary>
     internal static class ThemeLiveCaptureConsentHelper
     {
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTime MtimeUtc, long Length, bool RequestsLive)> s_liveBackdropCache =
+            new(StringComparer.OrdinalIgnoreCase);
+
         public static bool ThemeExplicitlyRequestsLiveBackdrop(string? themeName)
         {
             if (string.IsNullOrWhiteSpace(themeName))
@@ -20,21 +23,30 @@ namespace LiteMonitor.UI.Helpers
             }
 
             string path = Path.Combine(ThemeManager.ThemeDir, $"{themeName}.json");
-            if (!File.Exists(path))
+            var info = new FileInfo(path);
+            if (!info.Exists)
             {
                 return false;
             }
 
-            var inspected = ThemeManager.Inspect(path, themeName);
+            DateTime mtime = info.LastWriteTimeUtc;
+            long length = info.Length;
+            if (s_liveBackdropCache.TryGetValue(path, out var cached) &&
+                cached.MtimeUtc == mtime &&
+                cached.Length == length)
+            {
+                return cached.RequestsLive;
+            }
+
+            var inspected = ThemeManager.Inspect(path, themeName, buildFonts: false);
             ThemeRenderingConfig? rendering = inspected.Theme?.Rendering;
-            if (rendering?.Parameters is not { } parameters ||
-                !parameters.TryGetValue("backdropMode", out JsonElement raw) ||
-                raw.ValueKind != JsonValueKind.String)
-            {
-                return false;
-            }
+            bool requestsLive = rendering?.Parameters is { } parameters &&
+                parameters.TryGetValue("backdropMode", out JsonElement raw) &&
+                raw.ValueKind == JsonValueKind.String &&
+                string.Equals(raw.GetString()?.Trim(), "live", StringComparison.OrdinalIgnoreCase);
 
-            return string.Equals(raw.GetString()?.Trim(), "live", StringComparison.OrdinalIgnoreCase);
+            s_liveBackdropCache[path] = (mtime, length, requestsLive);
+            return requestsLive;
         }
 
         public static bool EnsureConsentForLiveTheme(IWin32Window? owner, Settings cfg, string? themeName)

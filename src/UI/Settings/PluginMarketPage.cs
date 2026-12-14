@@ -840,6 +840,12 @@ namespace LiteMonitor.src.UI.SettingsPage
 
         private void DisposeRow(MarketRow row)
         {
+            if (row.Snapshot != null && !row.Snapshot.IsDisposed)
+            {
+                var oldImg = row.Snapshot.Image;
+                row.Snapshot.Image = null;
+                oldImg?.Dispose();
+            }
             if (row.Spacer != null && !row.Spacer.IsDisposed)
             {
                 _listHost.Controls.Remove(row.Spacer);
@@ -1058,7 +1064,16 @@ namespace LiteMonitor.src.UI.SettingsPage
                 if (snap.IsDisposed) return;
                 if (pngPath != null)
                 {
-                    try { snap.Image = Image.FromFile(pngPath); } catch { }
+                    try
+                    {
+                        byte[] bytes = File.ReadAllBytes(pngPath);
+                        using var ms = new MemoryStream(bytes);
+                        using var img = Image.FromStream(ms);
+                        var oldImg = snap.Image;
+                        snap.Image = new Bitmap(img);
+                        oldImg?.Dispose();
+                    }
+                    catch { }
                 }
             });
         }

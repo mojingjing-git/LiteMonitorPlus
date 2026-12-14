@@ -143,6 +143,7 @@ namespace LiteMonitor.ThemeEditor
 
         private Bitmap? _cachedBitmap;
         private Size _cachedSize;
+        private bool _bitmapDirty = true;
 
         private bool _disposed;
 
@@ -171,6 +172,26 @@ namespace LiteMonitor.ThemeEditor
         public void ApplySettings(Settings settings)
         {
             if (settings is null) throw new ArgumentNullException(nameof(settings));
+            bool unchanged =
+                _settings.TaskbarCustomStyle == settings.TaskbarCustomStyle &&
+                string.Equals(_settings.TaskbarColorLabel, settings.TaskbarColorLabel, StringComparison.Ordinal) &&
+                string.Equals(_settings.TaskbarColorSafe, settings.TaskbarColorSafe, StringComparison.Ordinal) &&
+                string.Equals(_settings.TaskbarColorWarn, settings.TaskbarColorWarn, StringComparison.Ordinal) &&
+                string.Equals(_settings.TaskbarColorCrit, settings.TaskbarColorCrit, StringComparison.Ordinal) &&
+                string.Equals(_settings.TaskbarColorBg, settings.TaskbarColorBg, StringComparison.Ordinal) &&
+                _settings.TaskbarCustomLayout == settings.TaskbarCustomLayout &&
+                string.Equals(_settings.TaskbarFontFamily, settings.TaskbarFontFamily, StringComparison.Ordinal) &&
+                Math.Abs(_settings.TaskbarFontSize - settings.TaskbarFontSize) < 0.001f &&
+                _settings.TaskbarFontBold == settings.TaskbarFontBold &&
+                _settings.TaskbarPresetStyle == settings.TaskbarPresetStyle &&
+                _settings.TaskbarItemSpacing == settings.TaskbarItemSpacing &&
+                _settings.TaskbarInnerSpacing == settings.TaskbarInnerSpacing &&
+                _settings.TaskbarVerticalPadding == settings.TaskbarVerticalPadding &&
+                _settings.TaskbarSingleLine == settings.TaskbarSingleLine &&
+                _singleLine == settings.TaskbarSingleLine &&
+                _styleContext is not null;
+            if (unchanged) return;
+
             _settings.TaskbarCustomStyle = settings.TaskbarCustomStyle;
             _settings.TaskbarColorLabel = settings.TaskbarColorLabel;
             _settings.TaskbarColorSafe = settings.TaskbarColorSafe;
@@ -190,6 +211,7 @@ namespace LiteMonitor.ThemeEditor
 
             UpdateStyleContext();
             Rebuild();
+            _bitmapDirty = true;
             Invalidate();
         }
 
@@ -213,6 +235,7 @@ namespace LiteMonitor.ThemeEditor
             {
                 if (_lightMode == value) return;
                 _lightMode = value;
+                _bitmapDirty = true;
                 Invalidate();
             }
         }
@@ -332,6 +355,7 @@ namespace LiteMonitor.ThemeEditor
             _layout = layout;
             _contentWidth = Math.Max(1, layout.PanelWidth);
             _contentHeight = Math.Max(1, height);
+            _bitmapDirty = true;
         }
 
         private int InitialWidth => Math.Max(1, Width > 0 ? Width : 320);
@@ -359,25 +383,30 @@ namespace LiteMonitor.ThemeEditor
             try
             {
                 var required = new Size(_contentWidth, _contentHeight);
-                if (_cachedBitmap is null || _cachedSize != required)
+                bool sizeChanged = _cachedBitmap is null || _cachedSize != required;
+                if (sizeChanged)
                 {
                     _cachedBitmap?.Dispose();
                     _cachedBitmap = new Bitmap(required.Width, required.Height, PixelFormat.Format32bppArgb);
                     _cachedSize = required;
                 }
 
-                using (Graphics gBmp = Graphics.FromImage(_cachedBitmap))
+                if (_bitmapDirty || sizeChanged)
                 {
-                    // ★ 任务栏渲染器只画文字、不铺底板 ⇒ 离屏画布先铺一层不透明底色，
-                    //   证据图才有可读内容（GDI 文字在透明底上会被当成"无底"渲染）。
-                    using (var bg = new SolidBrush(PreviewBackgroundColor))
+                    using (Graphics gBmp = Graphics.FromImage(_cachedBitmap!))
                     {
-                        gBmp.FillRectangle(bg, 0, 0, required.Width, required.Height);
+                        // ★ 任务栏渲染器只画文字、不铺底板 ⇒ 离屏画布先铺一层不透明底色，
+                        //   证据图才有可读内容（GDI 文字在透明底上会被当成"无底"渲染）。
+                        using (var bg = new SolidBrush(PreviewBackgroundColor))
+                        {
+                            gBmp.FillRectangle(bg, 0, 0, required.Width, required.Height);
+                        }
+                        RenderPreview(gBmp);
                     }
-                    RenderPreview(gBmp);
+                    _bitmapDirty = false;
                 }
 
-                e.Graphics.DrawImageUnscaled(_cachedBitmap, Padding.Left, Padding.Top);
+                e.Graphics.DrawImageUnscaled(_cachedBitmap!, Padding.Left, Padding.Top);
             }
             catch (Exception ex)
             {

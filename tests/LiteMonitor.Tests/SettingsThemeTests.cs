@@ -11,6 +11,7 @@ using LiteMonitor.src.Core;
 using LiteMonitor.src.UI.Controls;
 using LiteMonitor.src.UI.SettingsPage;
 using LiteMonitor.UI.Controls;
+using LiteMonitor.UI.Helpers;
 using Xunit;
 
 namespace LiteMonitor.Tests
@@ -851,6 +852,35 @@ namespace LiteMonitor.Tests
                     var lightOffenders = ListLightArtifacts(host, darkExpected: false);
                     Assert.True(lightOffenders.Count == 0,
                         "切回浅色后仍残留深底色控件: " + string.Join(" | ", lightOffenders.Take(8)));
+
+                    // 滚动条深色样式筛选与幂等缓存：仅作用于可滚动/自带原生滚动条控件，同态重复调用零新增系统调用。
+                    using var plainPanel = new Panel { AutoScroll = false };
+                    using var scrollPanel = new Panel { AutoScroll = true };
+                    using var singleLineBox = new TextBox { Multiline = false };
+                    using var multiLineScrollBox = new TextBox { Multiline = true, ScrollBars = ScrollBars.Vertical };
+                    using var comboBox = new ComboBox();
+                    Assert.False(DwmWindowChromeHelper.ShouldApplyScrollBarTheme(plainPanel));
+                    Assert.True(DwmWindowChromeHelper.ShouldApplyScrollBarTheme(scrollPanel));
+                    Assert.False(DwmWindowChromeHelper.ShouldApplyScrollBarTheme(singleLineBox));
+                    Assert.True(DwmWindowChromeHelper.ShouldApplyScrollBarTheme(multiLineScrollBox));
+                    Assert.True(DwmWindowChromeHelper.ShouldApplyScrollBarTheme(comboBox));
+
+                    scrollPanel.Controls.Add(plainPanel);
+                    scrollPanel.Controls.Add(multiLineScrollBox);
+                    _ = scrollPanel.Handle;
+                    _ = plainPanel.Handle;
+                    _ = multiLineScrollBox.Handle;
+
+                    int beforeFirstApply = DwmWindowChromeHelper.NativeScrollBarApplyCountForTesting;
+                    DwmWindowChromeHelper.ApplyControlTreeScrollBarTheme(scrollPanel, isDark: true);
+                    int afterFirstApply = DwmWindowChromeHelper.NativeScrollBarApplyCountForTesting;
+                    Assert.Equal(2, afterFirstApply - beforeFirstApply);
+
+                    DwmWindowChromeHelper.ApplyControlTreeScrollBarTheme(scrollPanel, isDark: true);
+                    Assert.Equal(afterFirstApply, DwmWindowChromeHelper.NativeScrollBarApplyCountForTesting);
+
+                    DwmWindowChromeHelper.ApplyControlTreeScrollBarTheme(scrollPanel, isDark: false);
+                    Assert.Equal(afterFirstApply + 2, DwmWindowChromeHelper.NativeScrollBarApplyCountForTesting);
                 }
                 finally
                 {

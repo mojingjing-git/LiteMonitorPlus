@@ -39,17 +39,21 @@ namespace LiteMonitor.ThemeEditor
 
         internal void AddChange(ThemeOverlayChange change)
         {
-            // 同一事务内同一路径的多次编辑只保留"事务前 vs 事务后"两端，
-            // 中间过程对撤销／重做没有意义。
+            // 同一事务内同一路径的多次编辑只保留"最早事务前 vs 最新事务后"两端，
+            // 既避免重复记录中间过程，也防止后续合并覆盖最初的 Before 值。
+            System.Text.Json.Nodes.JsonNode? originalBefore = change.Before;
+            bool hadExisting = false;
             for (int i = Changes.Count - 1; i >= 0; i--)
             {
                 if (string.Equals(Changes[i].Path, change.Path, StringComparison.OrdinalIgnoreCase))
                 {
+                    originalBefore = Changes[i].Before;
+                    hadExisting = true;
                     Changes.RemoveAt(i);
                 }
             }
 
-            Changes.Add(change);
+            Changes.Add(hadExisting ? change with { Before = originalBefore } : change);
         }
     }
 
@@ -110,11 +114,10 @@ namespace LiteMonitor.ThemeEditor
             return _open;
         }
 
-        /// <summary>编辑后调用：把事务后的配置快照与覆盖层变更记入打开事务。</summary>
+        /// <summary>编辑后调用：把事务后的配置快照与覆盖层变更记入打开事务（体量估算延迟到事务关闭时计算）。</summary>
         internal void RecordEdit(ThemeEditTransaction transaction, Theme afterConfig, ThemeOverlayChange change)
         {
             transaction.AfterSnapshot = AppearanceThemeConfig.CloneConfig(afterConfig);
-            transaction.SnapshotBytes = EstimateBytes(transaction.AfterSnapshot);
             transaction.AddChange(change);
         }
 
@@ -123,6 +126,7 @@ namespace LiteMonitor.ThemeEditor
         {
             if (_open is null) return;
 
+            _open.SnapshotBytes = EstimateBytes(_open.AfterSnapshot);
             _undo.Add(_open);
             _open = null;
             _redo.Clear();
@@ -202,7 +206,7 @@ namespace LiteMonitor.ThemeEditor
             try
             {
                 return System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
-                    config, ThemeManager.CreateSerializerOptions()).LongLength;
+                    config, ThemeManager.CreateSerializerOptions(writeIndented: false)).LongLength;
             }
             catch
             {

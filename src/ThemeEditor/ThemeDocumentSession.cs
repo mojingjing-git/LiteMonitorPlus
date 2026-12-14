@@ -66,6 +66,7 @@ namespace LiteMonitor.ThemeEditor
         private readonly ThemeDocumentHistory _history = new();
         private byte[] _sourceBytes;
         private JsonObject _sourceJson;
+        private ThresholdConfig? _sourceThresholds;
         private readonly Dictionary<string, JsonNode?> _overlay = new(StringComparer.Ordinal);
 
         /// <summary>主题名（同目录唯一文档身份）。</summary>
@@ -106,6 +107,9 @@ namespace LiteMonitor.ThemeEditor
             GateRenderingBlock(_sourceJson);
 
             Draft = ParseDraft(sourceBytes);
+            _sourceThresholds = Draft.Thresholds is not null
+                ? AppearanceThemeConfig.CloneThresholds(Draft.Thresholds)
+                : new ThresholdConfig();
         }
 
         /// <summary>
@@ -265,8 +269,13 @@ namespace LiteMonitor.ThemeEditor
             ThemeEditTransaction? txn = _history.PopUndo();
             if (txn is null) return false;
 
-            AppearanceThemeConfig.RestoreConfig(Draft, AppearanceThemeConfig.CloneConfig(txn.BeforeSnapshot));
-            Draft.BuildFonts();
+            bool fontsChanged = FontsDiffer(Draft.Font, txn.BeforeSnapshot.Font);
+            AppearanceThemeConfig.RestoreConfig(Draft, txn.BeforeSnapshot);
+            if (fontsChanged)
+            {
+                Draft.DisposeFonts();
+                Draft.BuildFonts();
+            }
             ApplyOverlayChanges(txn.Changes, useAfter: false);
             NormalizeThresholdsToSource();
             Revision++;
@@ -279,12 +288,30 @@ namespace LiteMonitor.ThemeEditor
             ThemeEditTransaction? txn = _history.PopRedo();
             if (txn is null) return false;
 
-            AppearanceThemeConfig.RestoreConfig(Draft, AppearanceThemeConfig.CloneConfig(txn.AfterSnapshot));
-            Draft.BuildFonts();
+            bool fontsChanged = FontsDiffer(Draft.Font, txn.AfterSnapshot.Font);
+            AppearanceThemeConfig.RestoreConfig(Draft, txn.AfterSnapshot);
+            if (fontsChanged)
+            {
+                Draft.DisposeFonts();
+                Draft.BuildFonts();
+            }
             ApplyOverlayChanges(txn.Changes, useAfter: true);
             NormalizeThresholdsToSource();
             Revision++;
             return true;
+        }
+
+        private static bool FontsDiffer(FontConfig? a, FontConfig? b)
+        {
+            if (ReferenceEquals(a, b)) return false;
+            if (a is null || b is null) return true;
+            return !string.Equals(a.Family, b.Family, StringComparison.Ordinal) ||
+                   !string.Equals(a.ValueFamily, b.ValueFamily, StringComparison.Ordinal) ||
+                   Math.Abs(a.Title - b.Title) > 0.001f ||
+                   Math.Abs(a.Group - b.Group) > 0.001f ||
+                   Math.Abs(a.Item - b.Item) > 0.001f ||
+                   Math.Abs(a.Value - b.Value) > 0.001f ||
+                   a.Bold != b.Bold;
         }
 
         // ------------------------------------------------------------
@@ -308,7 +335,17 @@ namespace LiteMonitor.ThemeEditor
         {
             try
             {
-                Draft.Thresholds = ParseConfigOnly(_sourceBytes).Thresholds;
+                if (_sourceThresholds is not null)
+                {
+                    Draft.Thresholds = AppearanceThemeConfig.CloneThresholds(_sourceThresholds);
+                    return;
+                }
+
+                var parsedThresholds = ParseConfigOnly(_sourceBytes).Thresholds;
+                _sourceThresholds = parsedThresholds is not null
+                    ? AppearanceThemeConfig.CloneThresholds(parsedThresholds)
+                    : new ThresholdConfig();
+                Draft.Thresholds = AppearanceThemeConfig.CloneThresholds(_sourceThresholds);
             }
             catch
             {
@@ -549,6 +586,9 @@ namespace LiteMonitor.ThemeEditor
             // 写盘成功后更新基线；保存期间继续的编辑只体现为 Revision 继续前进
             _sourceBytes = payload;
             _sourceJson = ParseRoot(payload);
+            _sourceThresholds = parsed.Thresholds is not null
+                ? AppearanceThemeConfig.CloneThresholds(parsed.Thresholds)
+                : new ThresholdConfig();
             SourceSha256 = Sha256Of(payload);
             SavedRevision = Revision;
             ThemeDocumentStore.DeleteRecovery(ThemeName);
@@ -610,6 +650,9 @@ namespace LiteMonitor.ThemeEditor
             IsRecoveredCopy = false;
             _sourceBytes = payload;
             _sourceJson = ParseRoot(payload);
+            _sourceThresholds = parsed.Thresholds is not null
+                ? AppearanceThemeConfig.CloneThresholds(parsed.Thresholds)
+                : new ThresholdConfig();
             SourceSha256 = Sha256Of(payload);
             SavedRevision = Revision;
             ThemeDocumentStore.DeleteRecovery(ThemeName);

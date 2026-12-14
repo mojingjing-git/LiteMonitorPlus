@@ -74,6 +74,20 @@ namespace LiteMonitor.src.Core
             MetricLabelResolver.InvalidateCache();
         }
 
+        /// <summary>批量替换自定义语言覆盖：整批更新完成后仅失效一次指标标签缓存。</summary>
+        public static void ReplaceOverrides(IEnumerable<KeyValuePair<string, string>> entries)
+        {
+            _overrides.Clear();
+            foreach (var kv in entries)
+            {
+                if (!string.IsNullOrEmpty(kv.Key) && !string.IsNullOrEmpty(kv.Value))
+                {
+                    _overrides[kv.Key] = kv.Value;
+                }
+            }
+            MetricLabelResolver.InvalidateCache();
+        }
+
         // [新增] 获取原始翻译值（这是基础逻辑）
         public static string GetOriginal(string key)
         {

@@ -53,16 +53,14 @@ namespace LiteMonitor.src.Core.Actions
                 }
                 if (p.Name == "PluginInstances")
                 {
-                    // 使用 JSON 序列化进行深拷贝，断开引用
-                    var json = System.Text.Json.JsonSerializer.Serialize(draft.PluginInstances);
-                    live.PluginInstances = System.Text.Json.JsonSerializer.Deserialize<List<PluginInstanceConfig>>(json) ?? new List<PluginInstanceConfig>();
+                    // 使用内存克隆选项进行深拷贝，断开引用且不触碰 DPAPI 加密。
+                    var json = System.Text.Json.JsonSerializer.Serialize(draft.PluginInstances, SettingsJsonCloning.MemoryCloneOptions);
+                    live.PluginInstances = System.Text.Json.JsonSerializer.Deserialize<List<PluginInstanceConfig>>(json, SettingsJsonCloning.MemoryCloneOptions) ?? new List<PluginInstanceConfig>();
                     continue;
                 }
                 if (p.Name == "Thresholds")
                 {
-                    // 阈值是 Class 类型 (ThresholdsSet)，必须深拷贝
-                    var json = System.Text.Json.JsonSerializer.Serialize(draft.Thresholds);
-                    live.Thresholds = System.Text.Json.JsonSerializer.Deserialize<ThresholdsSet>(json) ?? new ThresholdsSet();
+                    CopyThresholds(live, draft.Thresholds);
                     continue;
                 }
                 // 3. 特殊处理字典类型
@@ -79,6 +77,27 @@ namespace LiteMonitor.src.Core.Actions
             }
         }
 
+        private static void CopyThresholds(Settings target, ThresholdsSet? source)
+        {
+            target.Thresholds ??= new ThresholdsSet();
+            if (source == null) return;
+
+            CopyValueRange(target.Thresholds.Load ??= new ValueRange(), source.Load);
+            CopyValueRange(target.Thresholds.Temp ??= new ValueRange(), source.Temp);
+            CopyValueRange(target.Thresholds.DiskIOMB ??= new ValueRange(), source.DiskIOMB);
+            CopyValueRange(target.Thresholds.NetUpMB ??= new ValueRange(), source.NetUpMB);
+            CopyValueRange(target.Thresholds.NetDownMB ??= new ValueRange(), source.NetDownMB);
+            CopyValueRange(target.Thresholds.DataUpMB ??= new ValueRange(), source.DataUpMB);
+            CopyValueRange(target.Thresholds.DataDownMB ??= new ValueRange(), source.DataDownMB);
+        }
+
+        private static void CopyValueRange(ValueRange target, ValueRange? source)
+        {
+            if (source == null) return;
+            target.Warn = source.Warn;
+            target.Crit = source.Crit;
+        }
+
         /// <summary>
         /// 基于 UI 的工作列表更新目标 Settings 对象中的 MonitorItems 列表。
         /// 处理合并逻辑以保留动态属性 (如 DynamicLabel)。
@@ -89,14 +108,15 @@ namespace LiteMonitor.src.Core.Actions
 
             target.HorizontalFollowsTaskbar = horizontalFollowsTaskbar;
 
-            // ★★★ 1. 深拷贝 Draft 列表，断开引用 ★★★
-            // 防止修改 Draft 属性时直接影响 Live 对象
-            var json = System.Text.Json.JsonSerializer.Serialize(workingList);
-            var safeWorkingList = System.Text.Json.JsonSerializer.Deserialize<List<MonitorItemConfig>>(json) 
-                                  ?? new List<MonitorItemConfig>();
+            // ★★★ 1. 强类型深拷贝 Draft 列表，断开引用并消除 JSON 往返分配 ★★★
+            var safeWorkingList = new List<MonitorItemConfig>(workingList.Count);
+            foreach (var src in workingList)
+            {
+                if (src == null) continue;
+                safeWorkingList.Add(CloneMonitorItemConfig(src));
+            }
 
             // ★★★ 2. 恢复运行时状态 (Dynamic Labels) ★★★
-            // 因为 JSON 序列化丢失了 [JsonIgnore] 的属性，需要从 Live 对象中恢复它们
             var liveMap = target.MonitorItems.ToDictionary(x => x.Key);
             foreach (var item in safeWorkingList)
             {
@@ -124,6 +144,21 @@ namespace LiteMonitor.src.Core.Actions
             
             target.MonitorItems = mergedList;
         }
+
+        private static MonitorItemConfig CloneMonitorItemConfig(MonitorItemConfig src) => new()
+        {
+            Key = src.Key,
+            UserLabel = src.UserLabel,
+            TaskbarLabel = src.TaskbarLabel,
+            DynamicLabel = src.DynamicLabel,
+            DynamicTaskbarLabel = src.DynamicTaskbarLabel,
+            UnitPanel = src.UnitPanel,
+            UnitTaskbar = src.UnitTaskbar,
+            VisibleInPanel = src.VisibleInPanel,
+            VisibleInTaskbar = src.VisibleInTaskbar,
+            SortIndex = src.SortIndex,
+            TaskbarSortIndex = src.TaskbarSortIndex
+        };
 
         /// <summary>
         /// 在应用设置后，将 Live 环境的最新监控项（包含插件生成的新项）回写同步到 Draft。
@@ -182,10 +217,13 @@ namespace LiteMonitor.src.Core.Actions
             "RefreshMs", "ControllerProbeMode", "DiskProbeMode", "MonitorItems", "HorizontalFollowsTaskbar",
         };
 
-        /// <summary>Web 相关字段：单独重启监听。</summary>
+        /// <summary>Web 相关字段：单独重启监听（含全部监听范围、反向代理与口令哈希字段）。</summary>
         private static readonly HashSet<string> WebFields = new()
         {
-            "WebServerEnabled", "WebServerPort", "WebServerPassword", "WebServerPasswordSalt",
+            "WebServerEnabled", "WebServerPort",
+            "WebServerPassword", "WebServerPasswordHash", "WebServerPasswordSalt",
+            "WebServerBindMode", "WebServerLanAddresses", "WebServerAllowedOrigins",
+            "WebServerAllowedHosts", "WebServerTrustedProxies",
             "WebServerTrustProxyHeaders", "WebServerRemoteControlEnabled",
         };
 
@@ -219,8 +257,12 @@ namespace LiteMonitor.src.Core.Actions
                 if (!p.CanWrite || !p.CanRead) continue;
                 if (runtimeProps.Contains(p.Name)) continue;
 
-                var liveVal = p.GetValue(live);
-                var draftVal = p.GetValue(draft);
+                object? liveVal = p.Name == nameof(Settings.WebServerPasswordHash)
+                    ? live.StoredWebPasswordHash
+                    : p.GetValue(live);
+                object? draftVal = p.Name == nameof(Settings.WebServerPasswordHash)
+                    ? draft.StoredWebPasswordHash
+                    : p.GetValue(draft);
                 if (ValuesEqual(liveVal, draftVal)) continue;
 
                 diffs.Add(new SettingsFieldDiff(p.Name, Classify(p.Name)));
@@ -246,8 +288,8 @@ namespace LiteMonitor.src.Core.Actions
             if (t.IsPrimitive || t == typeof(string) || t.IsEnum) return Equals(a, b);
             try
             {
-                var ja = System.Text.Json.JsonSerializer.Serialize(a);
-                var jb = System.Text.Json.JsonSerializer.Serialize(b);
+                var ja = System.Text.Json.JsonSerializer.Serialize(a, SettingsJsonCloning.MemoryCloneOptions);
+                var jb = System.Text.Json.JsonSerializer.Serialize(b, SettingsJsonCloning.MemoryCloneOptions);
                 return string.Equals(ja, jb, StringComparison.Ordinal);
             }
             catch

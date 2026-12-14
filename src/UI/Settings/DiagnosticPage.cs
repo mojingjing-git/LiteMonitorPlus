@@ -17,6 +17,11 @@ namespace LiteMonitor.src.UI.SettingsPage
     public sealed class DiagnosticPage : SettingsPageBase, IThemeRefreshable
     {
         private readonly System.Windows.Forms.Timer _refreshTimer;
+        private readonly System.Windows.Forms.Timer _filterDebounceTimer;
+        private string? _lastModulesSignature;
+        private string? _lastEventsSignature;
+        private int _lastFilteredModuleCount;
+        private int _lastFilteredEventCount;
         private readonly Panel _header;
         private readonly Label _titleLabel;
         private readonly Label _subtitleLabel;
@@ -90,7 +95,7 @@ namespace LiteMonitor.src.UI.SettingsPage
             _btnRefresh = MakeButton("Menu.DiagRefresh");
             _btnRescan = MakeButton("Menu.DiagRescan");
             _btnExport = MakeButton("Menu.DiagExport");
-            _btnRefresh.Click += (_, _) => RefreshView();
+            _btnRefresh.Click += (_, _) => RefreshView(force: true);
             _btnRescan.Click += async (_, _) => await RescanHardwareAsync();
             _btnExport.Click += (_, _) => ExportPackage();
             _toolbar.Controls.AddRange(new Control[] { _btnRefresh, _btnRescan, _btnExport });
@@ -121,11 +126,23 @@ namespace LiteMonitor.src.UI.SettingsPage
                 ForeColor = UIColors.InputText,
                 PlaceholderText = LanguageManager.T("Menu.DiagFilterPlaceholder"),
             };
-            _filter.TextChanged += (_, _) => RefreshView();
+            _filterDebounceTimer = new System.Windows.Forms.Timer { Interval = 150 };
+            _filterDebounceTimer.Tick += (_, _) =>
+            {
+                _filterDebounceTimer.Stop();
+                if (!IsDisposed) RefreshView();
+            };
+            _filter.TextChanged += (_, _) =>
+            {
+                _filterDebounceTimer.Stop();
+                _filterDebounceTimer.Start();
+            };
             _filter.KeyDown += (_, e) =>
             {
                 if (e.KeyCode != Keys.Escape) return;
+                _filterDebounceTimer.Stop();
                 _filter.Clear();
+                RefreshView();
                 e.SuppressKeyPress = true;
             };
             _filterBar.Controls.Add(_filter);
@@ -357,6 +374,8 @@ namespace LiteMonitor.src.UI.SettingsPage
         {
             if (disposing)
             {
+                _filterDebounceTimer.Stop();
+                _filterDebounceTimer.Dispose();
                 _refreshTimer.Stop();
                 _refreshTimer.Dispose();
             }
@@ -382,7 +401,7 @@ namespace LiteMonitor.src.UI.SettingsPage
             return list;
         }
 
-        private void RefreshView()
+        private void RefreshView(bool force = false)
         {
             if (_refreshing || IsDisposed) return;
             _refreshing = true;
@@ -402,64 +421,79 @@ namespace LiteMonitor.src.UI.SettingsPage
                 }
 
                 string filter = _filter.Text.Trim();
-                string? selectedModule = _modules.SelectedItems.Count > 0
-                    ? _modules.SelectedItems[0].Text
-                    : null;
-                int moduleCount = 0;
-                _modules.BeginUpdate();
-                _modules.Items.Clear();
-                foreach (DiagnosticModuleSnapshot module in snapshot.Modules)
+                string moduleSig = BuildModulesSignature(snapshot.Modules, filter);
+                int moduleCount = _lastFilteredModuleCount;
+                if (force || !string.Equals(moduleSig, _lastModulesSignature, StringComparison.Ordinal))
                 {
-                    if (!MatchesFilter(filter, module.Module, module.State.ToString(),
-                            module.ReasonCode, module.Summary)) continue;
-                    var item = new ListViewItem(module.Module) { Tag = module };
-                    item.SubItems.Add(module.State.ToString());
-                    item.SubItems.Add(module.ReasonCode ?? string.Empty);
-                    item.SubItems.Add(module.Summary ?? string.Empty);
-                    _modules.Items.Add(item);
-                    moduleCount++;
-                }
-                _modules.EndUpdate();
+                    string? selectedModule = _modules.SelectedItems.Count > 0
+                        ? _modules.SelectedItems[0].Text
+                        : null;
+                    moduleCount = 0;
+                    _modules.BeginUpdate();
+                    _modules.Items.Clear();
+                    foreach (DiagnosticModuleSnapshot module in snapshot.Modules)
+                    {
+                        if (!MatchesFilter(filter, module.Module, module.State.ToString(),
+                                module.ReasonCode, module.Summary)) continue;
+                        var item = new ListViewItem(module.Module) { Tag = module };
+                        item.SubItems.Add(module.State.ToString());
+                        item.SubItems.Add(module.ReasonCode ?? string.Empty);
+                        item.SubItems.Add(module.Summary ?? string.Empty);
+                        _modules.Items.Add(item);
+                        moduleCount++;
+                    }
+                    _modules.EndUpdate();
 
-                if (selectedModule != null)
-                {
-                    ListViewItem? restored = _modules.Items
-                        .Cast<ListViewItem>()
-                        .FirstOrDefault(item => string.Equals(item.Text, selectedModule, StringComparison.Ordinal));
-                    if (restored != null)
+                    if (selectedModule != null)
                     {
-                        restored.Selected = true;
-                        restored.Focused = true;
-                        _modules.EnsureVisible(restored.Index);
-                        ShowSelectedModule();
+                        ListViewItem? restored = _modules.Items
+                            .Cast<ListViewItem>()
+                            .FirstOrDefault(item => string.Equals(item.Text, selectedModule, StringComparison.Ordinal));
+                        if (restored != null)
+                        {
+                            restored.Selected = true;
+                            restored.Focused = true;
+                            _modules.EnsureVisible(restored.Index);
+                            ShowSelectedModule();
+                        }
+                        else
+                        {
+                            _details.Clear();
+                        }
                     }
-                    else
-                    {
-                        _details.Clear();
-                    }
+
+                    _lastModulesSignature = moduleSig;
+                    _lastFilteredModuleCount = moduleCount;
                 }
 
                 IReadOnlyList<DiagnosticEvent> events = DiagnosticHub.Current.Store.Snapshot();
-                int eventCount = 0;
-                _events.BeginUpdate();
-                _events.Items.Clear();
-                foreach (DiagnosticEvent evt in events)
+                string eventSig = BuildEventsSignature(events, DiagnosticHub.Current.Store.DroppedCount, filter);
+                int eventCount = _lastFilteredEventCount;
+                if (force || !string.Equals(eventSig, _lastEventsSignature, StringComparison.Ordinal))
                 {
-                    if (!MatchesFilter(filter, evt.Module, evt.Severity.ToString(),
-                            evt.ReasonCode, evt.Context == null ? null : string.Join(" ", evt.Context.Keys))) continue;
-                    var item = new ListViewItem(evt.UtcTime.ToLocalTime().ToString("HH:mm:ss"));
-                    item.SubItems.Add(evt.Severity.ToString());
-                    item.SubItems.Add(evt.Module);
-                    item.SubItems.Add(evt.ReasonCode);
-                    item.SubItems.Add(evt.RepeatCount.ToString());
-                    _events.Items.Add(item);
-                    eventCount++;
+                    eventCount = 0;
+                    _events.BeginUpdate();
+                    _events.Items.Clear();
+                    foreach (DiagnosticEvent evt in events)
+                    {
+                        if (!MatchesFilter(filter, evt.Module, evt.Severity.ToString(),
+                                evt.ReasonCode, evt.Context == null ? null : string.Join(" ", evt.Context.Keys))) continue;
+                        var item = new ListViewItem(evt.UtcTime.ToLocalTime().ToString("HH:mm:ss"));
+                        item.SubItems.Add(evt.Severity.ToString());
+                        item.SubItems.Add(evt.Module);
+                        item.SubItems.Add(evt.ReasonCode);
+                        item.SubItems.Add(evt.RepeatCount.ToString());
+                        _events.Items.Add(item);
+                        eventCount++;
+                    }
+                    _events.EndUpdate();
+                    _lastEventsSignature = eventSig;
+                    _lastFilteredEventCount = eventCount;
                 }
-                _events.EndUpdate();
 
                 _statusIsError = false;
                 _status.ForeColor = UIColors.TextSub;
-                _status.Text = string.Format(
+                string statusText = string.Format(
                     LanguageManager.T("Menu.DiagStatusFormat"),
                     snapshot.CapturedAtUtc.ToLocalTime().ToString("HH:mm:ss"),
                     moduleCount,
@@ -467,11 +501,39 @@ namespace LiteMonitor.src.UI.SettingsPage
                     eventCount,
                     events.Count,
                     DiagnosticHub.Current.Store.DroppedCount);
+                if (!string.Equals(_status.Text, statusText, StringComparison.Ordinal))
+                {
+                    _status.Text = statusText;
+                }
             }
             finally
             {
                 _refreshing = false;
             }
+        }
+
+        private static string BuildModulesSignature(IReadOnlyList<DiagnosticModuleSnapshot> modules, string filter)
+        {
+            var sb = new System.Text.StringBuilder(128);
+            sb.Append(filter).Append('#').Append(modules.Count);
+            for (int i = 0; i < modules.Count; i++)
+            {
+                var m = modules[i];
+                sb.Append('|').Append(m.Module)
+                  .Append(':').Append((int)m.State)
+                  .Append(':').Append(m.ReasonCode)
+                  .Append(':').Append(m.Summary)
+                  .Append(':').Append(m.ObservedAtUtc.Ticks);
+            }
+            return sb.ToString();
+        }
+
+        private static string BuildEventsSignature(IReadOnlyList<DiagnosticEvent> events, long droppedCount, string filter)
+        {
+            if (events.Count == 0) return $"{filter}#0#{droppedCount}";
+            var first = events[0];
+            var last = events[^1];
+            return $"{filter}#{events.Count}#{droppedCount}|{first.UtcTime.Ticks}:{first.RepeatCount}|{last.UtcTime.Ticks}:{last.Module}:{last.ReasonCode}:{last.RepeatCount}";
         }
 
         private static bool MatchesFilter(string filter, params string?[] fields)

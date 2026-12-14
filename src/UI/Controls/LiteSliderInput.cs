@@ -28,7 +28,10 @@ public sealed class LiteSliderInput : Control, IThemeRefreshable
         set => SetValueFromUser(value);
     }
 
+    public bool IsDragging => _dragging;
+
     public event EventHandler? ValueChanged;
+    public event EventHandler? DragCompleted;
 
     public LiteSliderInput(
         int minimum,
@@ -157,6 +160,7 @@ public sealed class LiteSliderInput : Control, IThemeRefreshable
             _dragging = false;
             Capture = false;
             Invalidate();
+            DragCompleted?.Invoke(this, EventArgs.Empty);
         }
     }
 

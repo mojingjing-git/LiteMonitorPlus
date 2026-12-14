@@ -86,8 +86,7 @@ public static class ThemeStudioLauncher
         {
             // 阶段 0：文件预检（R3/F02）。坏 JSON / 缺失文件不能先持久化再静默套缺省主题。
             string themePath = System.IO.Path.Combine(ThemeDocumentStore.ThemeDir, themeName + ".json");
-            ThemeManager.ThemeLoadResult inspected = ThemeManager.Inspect(themePath, themeName);
-            inspected.Theme?.DisposeFonts();
+            ThemeManager.ThemeLoadResult inspected = ThemeManager.Inspect(themePath, themeName, buildFonts: false);
             if (!inspected.Success)
             {
                 return new ThemeStudioForm.ThemeApplyResult(
@@ -297,14 +296,22 @@ public static class ThemeStudioLauncher
                 return "未应用（无运行时宿主）";
             }
 
-            // ① 主题是否请求 GPU：读「运行时实际应用的那个主题对象」。
-            //    主题文件位于工作室的主题目录（生产恒等于 ThemeManager.ThemeDir）。
+            // ① 主题是否请求 GPU：优先读运行时刚加载完成的 ThemeManager.Current，避免重复读盘与建字体。
             bool themeRequestsGpu = false;
             try
             {
-                Theme theme = ThemeFileService.LoadTheme(ThemeDocumentStore.ThemeDir, themeName);
-                themeRequestsGpu = theme.Rendering?.IsGpuRequested == true;
-                theme.DisposeFonts();
+                ThemeManager.ThemeLoadResult? last = ThemeManager.LastLoad;
+                if (last is { Success: true, Theme: not null } &&
+                    string.Equals(last.RequestedName, themeName, StringComparison.Ordinal))
+                {
+                    themeRequestsGpu = last.Theme.Rendering?.IsGpuRequested == true;
+                }
+                else
+                {
+                    string themePath = System.IO.Path.Combine(ThemeDocumentStore.ThemeDir, themeName + ".json");
+                    ThemeManager.ThemeLoadResult checkedResult = ThemeManager.Inspect(themePath, themeName, buildFonts: false);
+                    themeRequestsGpu = checkedResult.Success && checkedResult.Theme?.Rendering?.IsGpuRequested == true;
+                }
             }
             catch (Exception)
             {

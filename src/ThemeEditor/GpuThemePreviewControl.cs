@@ -80,17 +80,34 @@ public sealed class GpuThemePreviewControl : Control
         byteBudget: 512L * 1024 * 1024,
         resourceBudget: 128);
     private readonly FrameScheduler _scheduler;
+    private readonly RenderDemandTracker _demand = new();
     private readonly System.Windows.Forms.Timer _timer;
     private GpuSceneRenderer? _renderer;
     private GpuStartupAttempt? _startupAttempt;
     private SceneSnapshot? _scene;
     private RenderGenerations _generations;
+    private PreviewBackgroundKey? _uploadedBackgroundKey;
+    private bool _deferResizePostWork;
     private bool _disposed;
     private bool _hasStartedOnce;
     internal bool PreserveGroupLayout { get; set; }
     private bool _wasRenderEligible;
     private string? _error;
     private string _studioBackdropPreset = "vibrant";
+
+    private readonly record struct PreviewBackgroundKey(
+        int Width,
+        int Height,
+        string Preset,
+        GlassSurfaceStyle GlassStyle,
+        BackdropSourceMode BackdropMode,
+        ulong DeviceGeneration);
+
+    internal int BackgroundUploadCountForTesting { get; private set; }
+    internal int ForegroundStyleRebuildCountForTesting =>
+        _renderer?.ForegroundStyleRebuildCountForTesting ?? 0;
+    internal bool IsRenderTimerRunningForTesting => _timer.Enabled;
+    internal bool IsIdleSleepingForTesting => _demand.IsIdleSleeping;
 
     public string StudioBackdropPreset => _studioBackdropPreset;
 
@@ -104,6 +121,7 @@ public sealed class GpuThemePreviewControl : Control
 
         _studioBackdropPreset = normalized;
         SetPreviewBackground();
+        RequestRender(visual: true);
     }
 
     public string? GpuTelemetrySummary
@@ -111,7 +129,7 @@ public sealed class GpuThemePreviewControl : Control
         get
         {
             if (_renderer is null) return null;
-            GpuSceneRendererDiagnostics d = _renderer.Diagnostics();
+            GpuTelemetryBrief d = _renderer.ReadTelemetryBrief();
             string ms = d.LastGpuPassMilliseconds is double gpuMs
                 ? $"{gpuMs:F2}ms"
                 : "—";
@@ -218,11 +236,38 @@ public sealed class GpuThemePreviewControl : Control
     /// <summary>最近一次竖向场景构建的内容高（像素，含顶部保护）——外壳用它做面板高度适配。</summary>
     internal int LastBuiltContentHeight { get; private set; }
 
+    internal void SetBoundsForThemeUpdate(Rectangle targetBounds)
+    {
+        if (Bounds == targetBounds) return;
+        _deferResizePostWork = true;
+        try
+        {
+            Bounds = targetBounds;
+        }
+        finally
+        {
+            _deferResizePostWork = false;
+        }
+    }
+
+    private void RequestRender(bool scene = false, bool visual = false)
+    {
+        if (_disposed) return;
+        if (scene) _demand.MarkSceneDirty();
+        if (visual || !scene) _demand.MarkVisualDirty();
+        if (_renderer is not null && !_timer.Enabled && IsEffectivelyVisible())
+        {
+            _timer.Start();
+        }
+    }
+
     public bool UpdateTheme(
         Theme theme,
         List<GroupLayoutInfo>? groups = null,
         PreviewShape shape = PreviewShape.Vertical,
-        IReadOnlyList<Column>? horizontalCols = null)
+        IReadOnlyList<Column>? horizontalCols = null,
+        MaterialKind? preResolvedMaterial = null,
+        bool skipValidation = false)
     {
         if (_disposed || !IsHandleCreated || Width <= 0 || Height <= 0)
         {
@@ -239,13 +284,21 @@ public sealed class GpuThemePreviewControl : Control
             return false;
         }
 
-        MaterialKind newMaterial = ResolveMaterial(theme);
-        IReadOnlyList<string> validationErrors = theme.Rendering.Validate();
-        if (newMaterial == MaterialKind.None || validationErrors.Count > 0)
+        MaterialKind newMaterial = preResolvedMaterial ?? ResolveMaterial(theme);
+        if (!skipValidation)
         {
-            _error = validationErrors.Count > 0
-                ? "theme_rendering_invalid: " + string.Join("; ", validationErrors)
-                : "theme_material_unsupported";
+            IReadOnlyList<string> validationErrors = theme.Rendering.Validate();
+            if (newMaterial == MaterialKind.None || validationErrors.Count > 0)
+            {
+                _error = validationErrors.Count > 0
+                    ? "theme_rendering_invalid: " + string.Join("; ", validationErrors)
+                    : "theme_material_unsupported";
+                return false;
+            }
+        }
+        else if (newMaterial == MaterialKind.None)
+        {
+            _error = "theme_material_unsupported";
             return false;
         }
 
@@ -300,6 +353,7 @@ public sealed class GpuThemePreviewControl : Control
             SessionUpdateCount++;
 
             _error = null;
+            RequestRender(scene: true, visual: true);
             return true;
         }
         catch (Exception ex)
@@ -326,9 +380,25 @@ public sealed class GpuThemePreviewControl : Control
     protected override void OnHandleDestroyed(EventArgs e)
     {
         _timer.Stop();
+        _uploadedBackgroundKey = null;
         _renderer?.Dispose();
         _renderer = null;
         base.OnHandleDestroyed(e);
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        if (_disposed) return;
+        if (IsEffectivelyVisible())
+        {
+            RequestRender(visual: true);
+        }
+        else
+        {
+            _wasRenderEligible = false;
+            _timer.Stop();
+        }
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -349,6 +419,13 @@ public sealed class GpuThemePreviewControl : Control
                 Font,
                 brush,
                 new PointF(8, 8));
+            return;
+        }
+
+        if (!_disposed && _renderer is not null &&
+            (_renderer.PresentedFrameCount == 0 || !_wasRenderEligible))
+        {
+            RequestRender(visual: true);
         }
     }
 
@@ -413,12 +490,14 @@ public sealed class GpuThemePreviewControl : Control
         }
 
         _renderer = renderer;
+        _uploadedBackgroundKey = null;
+        _demand.Reset();
         _error = null;
         try
         {
             SetPreviewBackground();
             UpdateScene(CurrentShape, _horizontalCols);
-            _timer.Start();
+            RequestRender(scene: true, visual: true);
         }
         catch (Exception ex) { Fail(ex.Message); }
     }
@@ -435,8 +514,12 @@ public sealed class GpuThemePreviewControl : Control
         // 下一次 Render 会因 CanAccept 不等而拒帧，表现为“恢复后黑屏”。
         if (_renderer.Width == Width && _renderer.Height == Height)
         {
-            SetPreviewBackground();
-            UpdateScene(CurrentShape, _horizontalCols);
+            if (_scene is null)
+            {
+                SetPreviewBackground();
+                UpdateScene(CurrentShape, _horizontalCols);
+            }
+            RequestRender(visual: true);
             return;
         }
 
@@ -444,8 +527,12 @@ public sealed class GpuThemePreviewControl : Control
         try
         {
             _renderer.Resize(_generations, Width, Height);
-            SetPreviewBackground();
-            UpdateScene(CurrentShape, _horizontalCols);
+            if (!_deferResizePostWork)
+            {
+                SetPreviewBackground();
+                UpdateScene(CurrentShape, _horizontalCols);
+                RequestRender(scene: true, visual: true);
+            }
         }
         catch (Exception exception)
         {
@@ -536,12 +623,30 @@ public sealed class GpuThemePreviewControl : Control
     private void SetPreviewBackground()
     {
         if (_renderer is null) return;
+
+        PreviewBackgroundKey desiredKey = new(
+            Width,
+            Height,
+            _studioBackdropPreset,
+            _runtimeSettings.GlassStyle,
+            _runtimeSettings.BackdropMode,
+            _generations.Device);
+        if (_uploadedBackgroundKey == desiredKey)
+        {
+            return;
+        }
+
         if (_runtimeSettings.GlassStyle == GlassSurfaceStyle.FloatingToolbar)
         {
             if (!_renderer.TrySetFixedBackground(ToolbarPreviewSurface.CreateInput(Width, Height),
                     out string? code, out string? message))
+            {
+                _uploadedBackgroundKey = null;
                 throw new InvalidOperationException(code + ": " + message);
+            }
             _renderer.SetStudioCanvas(StudioCanvasMode.BackdropSurface);
+            _uploadedBackgroundKey = desiredKey;
+            BackgroundUploadCountForTesting++;
             return;
         }
 
@@ -554,8 +659,16 @@ public sealed class GpuThemePreviewControl : Control
                     Math.Max(64, Height) + 64,
                     _studioBackdropPreset);
                 synthetic.AbsoluteScreenBounds = new Rectangle(-32, -32, synthetic.Width, synthetic.Height);
-                _renderer.TrySetFixedBackground(synthetic, out _, out _);
-                _renderer.SetStudioCanvas(StudioCanvasMode.BackdropSurface);
+                if (_renderer.TrySetFixedBackground(synthetic, out _, out _))
+                {
+                    _renderer.SetStudioCanvas(StudioCanvasMode.BackdropSurface);
+                    _uploadedBackgroundKey = desiredKey;
+                    BackgroundUploadCountForTesting++;
+                }
+                else
+                {
+                    _uploadedBackgroundKey = null;
+                }
             }
             else
             {
@@ -564,6 +677,7 @@ public sealed class GpuThemePreviewControl : Control
                     ? new RgbaColor(0.92f, 0.94f, 0.97f, 1f)
                     : new RgbaColor(0.07f, 0.08f, 0.11f, 1f);
                 _renderer.SetStudioCanvas(StudioCanvasMode.SolidCanvas, canvas);
+                _uploadedBackgroundKey = desiredKey;
             }
             return;
         }
@@ -577,6 +691,7 @@ public sealed class GpuThemePreviewControl : Control
         {
             _renderer.SetStudioCanvas(StudioCanvasMode.SolidCanvas, new RgbaColor(0.10f, 0.11f, 0.14f, 1f));
         }
+        _uploadedBackgroundKey = desiredKey;
     }
 
     private static MaterialKind ResolveMaterial(Theme? theme) =>
@@ -586,13 +701,17 @@ public sealed class GpuThemePreviewControl : Control
 
     private void OnTick(object? sender, EventArgs e)
     {
-        // ★ D-1 整改（计划 §5.4 D-1）：隐藏时不再出帧 ——
-        //   切到经典主题或显示不可用占位时 ThemePreviewControl 会把 _gpuPreview.Visible 置 false，
-        //   但定时器仍在跑、GPU 仍在出帧（验收实测隐藏期间 framesWhileHidden=6）。
-        //   这里按"自身与整条祖先链都可见"判定可见性，隐藏即跳过本次帧。
+        // ★ D-1 整改（计划 §5.4 D-1）：隐藏时不再出帧，且停止空闲定时器。
         if (!IsEffectivelyVisible())
         {
             _wasRenderEligible = false;
+            _timer.Stop();
+            return;
+        }
+
+        if (_renderer is null || _scene is null)
+        {
+            _timer.Stop();
             return;
         }
 
@@ -601,23 +720,58 @@ public sealed class GpuThemePreviewControl : Control
             // 恢复时重新建立帧基准，避免把不可见期间的墙钟时间当成掉帧/追帧。
             _scheduler.Reset();
             _wasRenderEligible = true;
+            _demand.MarkVisualDirty();
         }
 
-        if (_renderer is null || _scene is null || !_scheduler.TryTakeFrame(out FrameTick tick))
+        bool animated = _runtimeSettings.HasContinuousAnimation;
+        RenderDemandDecision demand = _demand.Evaluate(
+            hasContinuousAnimation: animated,
+            isLiveCaptureActive: false,
+            hasFirstFrame: _renderer.PresentedFrameCount > 0,
+            pointerLightEnabled: false);
+        if (!demand.ShouldRender)
         {
+            _timer.Stop();
             return;
+        }
+
+        TimeSpan animTime = TimeSpan.Zero;
+        if (animated)
+        {
+            if (!_scheduler.TryTakeFrame(out FrameTick tick))
+            {
+                return;
+            }
+            animTime = _runtimeSettings.MotionEnabled ? tick.AnimationTime : TimeSpan.Zero;
         }
 
         try
         {
+            // 工作室采用局部控件坐标，与合成壁纸 (-32,-32,W+64,H+64) 同源对齐，避免移动窗口偏移 UV；
+            // 使用 syncInterval: 0 避免与主窗体在同一 WinForms UI 线程争抢 VBlank 阻塞输入。
             _renderer.Render(
                 _scene,
                 _generations,
-                RectangleToScreen(ClientRectangle),
-                _runtimeSettings.MotionEnabled ? tick.AnimationTime : TimeSpan.Zero,
+                ClientRectangle,
+                animTime,
                 captureRequested: false,
-                horizontalLayout: CurrentShape == PreviewShape.Horizontal);
+                horizontalLayout: CurrentShape == PreviewShape.Horizontal,
+                syncInterval: 0);
+            _demand.ConsumeRendered();
             _startupAttempt?.MarkFirstSuccessfulFrame();
+
+            if (!animated)
+            {
+                _ = _demand.Evaluate(
+                    hasContinuousAnimation: false,
+                    isLiveCaptureActive: false,
+                    hasFirstFrame: _renderer.PresentedFrameCount > 0,
+                    pointerLightEnabled: false);
+                if (_demand.IsIdleSleeping)
+                {
+                    _timer.Stop();
+                }
+            }
         }
         catch (Exception exception)
         {
@@ -663,10 +817,13 @@ public sealed class GpuThemePreviewControl : Control
             _renderer.Render(
                 _scene,
                 _generations,
-                RectangleToScreen(ClientRectangle),
+                ClientRectangle,
                 TimeSpan.Zero,
                 captureRequested: false,
-                horizontalLayout: CurrentShape == PreviewShape.Horizontal);
+                horizontalLayout: CurrentShape == PreviewShape.Horizontal,
+                syncInterval: 0);
+            _demand.ConsumeRendered();
+            _startupAttempt?.MarkFirstSuccessfulFrame();
             _renderer.CaptureScenePng(pngPath);
             return File.Exists(pngPath);
         }
@@ -710,6 +867,7 @@ public sealed class GpuThemePreviewControl : Control
     {
         _error = message;
         _timer.Stop();
+        _uploadedBackgroundKey = null;
         _renderer?.Dispose();
         _renderer = null;
         _startupAttempt?.Dispose();
@@ -725,6 +883,7 @@ public sealed class GpuThemePreviewControl : Control
             _timer.Stop();
             _timer.Tick -= OnTick;
             _timer.Dispose();
+            _uploadedBackgroundKey = null;
             _renderer?.Dispose();
             _renderer = null;
             _startupAttempt?.Dispose();

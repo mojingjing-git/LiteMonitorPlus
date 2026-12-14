@@ -612,20 +612,45 @@ namespace LiteMonitor.src.Core
             return false;
         }
 
-        /// <summary>
-        /// 统一的主题序列化选项：读写共用同一套选项，
-        /// 保证"已知键"与"扩展键"的匹配规则一致（大小写不敏感），
-        /// 避免同一份文件用不同选项读写时出现同名键重复写出。
-        /// </summary>
-        public static JsonSerializerOptions CreateSerializerOptions(bool writeIndented = true)
+        private static readonly JsonSerializerOptions s_indentedSerializerOptions = CreateFrozenSerializerOptions(writeIndented: true);
+        private static readonly JsonSerializerOptions s_compactSerializerOptions = CreateFrozenSerializerOptions(writeIndented: false);
+        private static readonly JsonSerializerOptions s_inspectSerializerOptions = CreateFrozenInspectOptions();
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, PropertyInfo?> s_extensionDataPropCache = new();
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, HashSet<string>> s_knownPropertyNamesCache = new();
+
+        private static JsonSerializerOptions CreateFrozenSerializerOptions(bool writeIndented)
         {
-            return new JsonSerializerOptions
+            var options = new JsonSerializerOptions
             {
                 PropertyNameCaseInsensitive = true,
                 AllowTrailingCommas = true,
-                WriteIndented = writeIndented
+                WriteIndented = writeIndented,
+                TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver()
             };
+            options.MakeReadOnly(true);
+            return options;
         }
+
+        private static JsonSerializerOptions CreateFrozenInspectOptions()
+        {
+            var options = new JsonSerializerOptions
+            {
+                PropertyNameCaseInsensitive = true,
+                IgnoreReadOnlyProperties = true,
+                AllowTrailingCommas = true,
+                TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver()
+            };
+            options.MakeReadOnly(true);
+            return options;
+        }
+
+        /// <summary>
+        /// 统一的主题序列化选项：读写共用同一套只读冻结选项，
+        /// 保证"已知键"与"扩展键"的匹配规则一致（大小写不敏感），
+        /// 避免重复构造 options 实例与元数据查找开销。
+        /// </summary>
+        public static JsonSerializerOptions CreateSerializerOptions(bool writeIndented = true) =>
+            writeIndented ? s_indentedSerializerOptions : s_compactSerializerOptions;
 
         /// <summary>
         /// 主题加载的如实结果（R3/F02）：请求身份、源文件摘要、实际主题、是否用了缺省主题。
@@ -647,7 +672,14 @@ namespace LiteMonitor.src.Core
         /// 只读检查主题文件，不修改 Current。供工作室在持久化前预检，
         /// 避免坏 JSON 先落盘再静默套缺省主题。
         /// </summary>
-        public static ThemeLoadResult Inspect(string path, string? requestedName = null)
+        public static ThemeLoadResult Inspect(string path, string? requestedName = null) =>
+            Inspect(path, requestedName, buildFonts: true);
+
+        /// <summary>
+        /// 只读检查主题文件；<paramref name="buildFonts"/> 为 false 时仅做 JSON 与渲染校验，
+        /// 不分配 GDI 字体句柄（用于下拉预检、发布前预检与路由查询）。
+        /// </summary>
+        public static ThemeLoadResult Inspect(string path, string? requestedName, bool buildFonts)
         {
             string name = requestedName ?? Path.GetFileNameWithoutExtension(path) ?? string.Empty;
             try
@@ -659,16 +691,14 @@ namespace LiteMonitor.src.Core
 
                 byte[] bytes = File.ReadAllBytes(path);
                 string hash = Convert.ToHexString(SHA256.HashData(bytes));
-                // 摘要必须按原始字节计算，但文本解码必须识别 BOM：
-                // Encoding.UTF8.GetString 会把 UTF-8 BOM 保留为 U+FEFF，导致 JSON 解析失败；
-                // 也会破坏旧版可读取的 UTF-16 BOM 主题。File.ReadAllText 保留旧行为。
-                string json = File.ReadAllText(path);
-                var theme = JsonSerializer.Deserialize<Theme>(json, new JsonSerializerOptions
+                // 摘要按原始字节计算，文本解码从同一字节数组识别 UTF-8 / UTF-16 BOM，避免二次读盘。
+                string json;
+                using (var ms = new MemoryStream(bytes, writable: false))
+                using (var reader = new StreamReader(ms, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true))
                 {
-                    PropertyNameCaseInsensitive = true,
-                    IgnoreReadOnlyProperties = true,
-                    AllowTrailingCommas = true
-                });
+                    json = reader.ReadToEnd();
+                }
+                var theme = JsonSerializer.Deserialize<Theme>(json, s_inspectSerializerOptions);
 
                 if (theme == null)
                 {
@@ -707,7 +737,10 @@ namespace LiteMonitor.src.Core
                         theme.Font.ValueFamily = UIUtils.Intern(theme.Font.ValueFamily);
                     }
                 }
-                theme.BuildFonts();
+                if (buildFonts)
+                {
+                    theme.BuildFonts();
+                }
                 return new ThemeLoadResult(name, path, hash, theme, true, false, null);
             }
             catch (Exception ex)
@@ -804,7 +837,9 @@ namespace LiteMonitor.src.Core
         {
             if (node == null) return;
 
-            var extProp = type.GetProperty("ExtensionData", BindingFlags.Public | BindingFlags.Instance);
+            var extProp = s_extensionDataPropCache.GetOrAdd(
+                type,
+                static t => t.GetProperty("ExtensionData", BindingFlags.Public | BindingFlags.Instance));
             if (extProp?.GetValue(node) is not Dictionary<string, JsonElement> ext) return;
             if (ext.Count == 0) return;
 
@@ -823,11 +858,12 @@ namespace LiteMonitor.src.Core
 
         private static HashSet<string> KnownPropertyNames(Type type)
         {
-            return type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
-                       .Where(p => p.CanRead)
-                       .Select(p => p.Name)
-                       .Concat(type.GetFields(BindingFlags.Public | BindingFlags.Instance).Select(f => f.Name))
-                       .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            return s_knownPropertyNamesCache.GetOrAdd(type, static t =>
+                t.GetProperties(BindingFlags.Public | BindingFlags.Instance)
+                 .Where(p => p.CanRead)
+                 .Select(p => p.Name)
+                 .Concat(t.GetFields(BindingFlags.Public | BindingFlags.Instance).Select(f => f.Name))
+                 .ToHashSet(StringComparer.OrdinalIgnoreCase));
         }
 
         /// <param name="colorStr">颜色字面量。★ 允许为 null —— 主题 DTO 的 Border / Shadow / TextSecondary

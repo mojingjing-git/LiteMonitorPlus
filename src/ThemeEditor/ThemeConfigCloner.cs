@@ -66,10 +66,18 @@ namespace LiteMonitor.ThemeEditor
             target.ExtensionData = CloneDictionary(snapshot.ExtensionData);
         }
 
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, PropertyInfo[]> s_writablePropsCache = new();
+
         public static ThemeRenderingConfig CloneRendering(ThemeRenderingConfig source)
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
             return (ThemeRenderingConfig)CloneObject(source);
+        }
+
+        internal static ThresholdConfig CloneThresholds(ThresholdConfig source)
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            return (ThresholdConfig)CloneObject(source);
         }
 
         private static object CloneObject(object source)
@@ -81,11 +89,20 @@ namespace LiteMonitor.ThemeEditor
 
         private static void CopyInto(object target, object source)
         {
-            Type type = source.GetType();
-            foreach (PropertyInfo p in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+            PropertyInfo[] props = s_writablePropsCache.GetOrAdd(source.GetType(), static type =>
             {
-                if (!p.CanRead || p.SetMethod == null || !p.SetMethod.IsPublic) continue;
-                if (p.GetIndexParameters().Length > 0) continue;
+                var all = type.GetProperties(BindingFlags.Public | BindingFlags.Instance);
+                var list = new List<PropertyInfo>(all.Length);
+                foreach (PropertyInfo p in all)
+                {
+                    if (!p.CanRead || p.SetMethod == null || !p.SetMethod.IsPublic) continue;
+                    if (p.GetIndexParameters().Length > 0) continue;
+                    list.Add(p);
+                }
+                return list.ToArray();
+            });
+            foreach (PropertyInfo p in props)
+            {
                 p.SetValue(target, CloneValue(p.GetValue(source)));
             }
         }

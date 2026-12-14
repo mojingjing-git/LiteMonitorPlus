@@ -638,6 +638,8 @@ namespace LiteMonitor
         private const int WebPasswordHashBytes = 32;
 
         private string _webPasswordHash = "";        // 落盘的那份哈希
+        internal string StoredWebPasswordHash => _webPasswordHash ?? "";
+        internal static int Pbkdf2ComputeCountForTesting { get; private set; }
         private string _webPasswordHashCache = "";   // 按明文现算的缓存
         private string _webPasswordHashCacheKey = "";
         private static readonly object _webPasswordGate = new object();
@@ -924,6 +926,7 @@ namespace LiteMonitor
         /// <summary>PBKDF2-SHA256（固定迭代次数，输出定长 base64）。</summary>
         internal static string ComputeWebPasswordHash(string plain, string salt)
         {
+            Pbkdf2ComputeCountForTesting++;
             byte[] saltBytes;
             try { saltBytes = string.IsNullOrEmpty(salt) ? Array.Empty<byte>() : Convert.FromBase64String(salt); }
             catch (FormatException) { saltBytes = Array.Empty<byte>(); }
@@ -1612,6 +1615,23 @@ namespace LiteMonitor
                 {
                     static (JsonTypeInfo typeInfo) =>
                     {
+                        if (typeInfo.Type == typeof(Settings))
+                        {
+                            foreach (JsonPropertyInfo prop in typeInfo.Properties)
+                            {
+                                if (prop.Name == nameof(Settings.WebServerPassword))
+                                {
+                                    // 内存克隆/草稿比对保留明文，持久化路径仍由 WebPasswordJsonConverter 强制清空。
+                                    prop.CustomConverter = null;
+                                }
+                                else if (prop.Name == nameof(Settings.WebServerPasswordHash))
+                                {
+                                    // 内存比对只读落盘槽位 _webPasswordHash，避免输入口令时逐键在 UI 线程触发 10 万轮 PBKDF2。
+                                    prop.Get = static obj => ((Settings)obj).StoredWebPasswordHash;
+                                }
+                            }
+                            return;
+                        }
                         if (typeInfo.Type != typeof(PluginInstanceConfig)) return;
                         foreach (JsonPropertyInfo prop in typeInfo.Properties)
                         {

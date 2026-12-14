@@ -234,6 +234,18 @@ public sealed class FlagshipGpuRenderingTests : IDisposable
                     Assert.True(host.TryCaptureOnce(path), $"{themeName}: {host.Error}");
                     Assert.Equal(0, host.CaptureSessionsCreated);
                     Assert.True(new FileInfo(path).Length > 0);
+
+                    // 纯材质参数编辑复用已上传固定背景与 D2D 前景样式对象，避免重传纹理和重建 COM 笔刷/字体。
+                    int bgBefore = host.BackgroundUploadCountForTesting;
+                    int fgBefore = host.ForegroundStyleRebuildCountForTesting;
+                    if (session.Draft.Rendering?.Parameters is not null)
+                    {
+                        session.Draft.Rendering.Parameters["bloomIntensity"] =
+                            System.Text.Json.JsonSerializer.SerializeToElement(0.42);
+                    }
+                    Assert.True(host.UpdateTheme(session.Draft), $"{themeName}: {host.Error}");
+                    Assert.Equal(bgBefore, host.BackgroundUploadCountForTesting);
+                    Assert.Equal(fgBefore, host.ForegroundStyleRebuildCountForTesting);
                 }
                 finally
                 {

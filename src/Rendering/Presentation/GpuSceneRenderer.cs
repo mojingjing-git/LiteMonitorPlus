@@ -69,6 +69,11 @@ public sealed record GpuSceneRendererDiagnostics(
     public string ActiveFamily { get; init; } = "liquid_glass";
 }
 
+public readonly record struct GpuTelemetryBrief(
+    string ActiveFamily,
+    string ActivePasses,
+    double? LastGpuPassMilliseconds);
+
 /// <summary>
 /// 新一代多 Pass D3D11 + Direct2D 1.1 场景渲染器。
 /// 经 <see cref="IPresentationSurfaceTarget"/> 统一驱动顶层 DirectComposition 透明窗体、
@@ -107,6 +112,7 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
     private ForegroundBuildOptions _lastForegroundOptions;
     private int _presentAttempts;
     private int _presentedFrames;
+    private int _lastPresentSyncInterval = 1;
 
     private MaterialKind _material;
     private MaterialRuntimeSettings _runtimeSettings;
@@ -319,6 +325,7 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
                 "The foreground target is unavailable for a configuration update.");
         }
 
+        bool bloomChanged = _runtimeSettings.UsesBloomPass != runtimeSettings.UsesBloomPass;
         _material = material;
         _runtimeSettings = runtimeSettings;
         _dpi = dpi;
@@ -327,14 +334,25 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
 
         SyncForegroundEmissiveTarget(runtimeSettings.UsesBloomPass);
 
-        // 复用持久化 Direct2D 1.1 设备上下文：原地更新样式，不重建工厂！
-        _foregroundPainter.UpdateStyle(
+        // 复用持久化 Direct2D 1.1 设备上下文：仅在文字/配色/进度条样式实际变化时重建画刷与文字格式。
+        bool styleChanged = _foregroundPainter.UpdateStyleCore(
             Direct2DForegroundPainter.ResolveFontScale(dpi, userScale, _minimumFontScale),
             runtimeSettings.ForegroundTheme,
             runtimeSettings.BarPaint,
             _minimumFontScale);
-        _lastForegroundScene = null;
+        if (styleChanged || bloomChanged)
+        {
+            _lastForegroundScene = null;
+        }
     }
+
+    internal int ForegroundStyleRebuildCountForTesting =>
+        _foregroundPainter?.StyleRebuildCountForTesting ?? 0;
+
+    public GpuTelemetryBrief ReadTelemetryBrief() => new(
+        ThemeSchemaRegistry.ToFamilyId(_runtimeSettings.Family),
+        _renderGraph.LastActivePasses,
+        _lastGpuPassMilliseconds);
 
     public bool AdapterCoversWindowMonitor()
     {
@@ -379,7 +397,7 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
             texture = _deviceService.CreateTexture("fixed-background", (uint)input.Width,
                 (uint)input.Height, Format.B8G8R8A8_UNorm, BindFlags.ShaderResource,
                 ResourceUsage.Default, CpuAccessFlags.None, _generations);
-            _deviceService.Context.UpdateSubresource(input.Bgra8Pixels.ToArray(), texture.Value,
+            _deviceService.Context.UpdateSubresource(input.RawPixels, texture.Value,
                 rowPitch: (uint)input.RowPitch, depthPitch: (uint)input.Bgra8Pixels.Length);
             view = _deviceService.CreateShaderResourceView("fixed-background-view", texture.Value, _generations);
             ClearFixedBackground();
@@ -880,6 +898,7 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
             }
 
             _presentAttempts++;
+            _lastPresentSyncInterval = (int)syncInterval;
             _surfaceTarget.PresentFrom(_deviceService.Context, _renderGraph.OutputTexture, syncInterval);
             _presentedFrames++;
             RecordPresentTiming(renderStartedTimestamp);
@@ -984,7 +1003,7 @@ public sealed class GpuSceneRenderer : IDisposable, IFixedBackgroundTarget
             _captureSource is not null,
             _captureSource?.State ?? CaptureLifecycleState.Disabled,
             _lastPresentIntervalMilliseconds,
-            1,
+            _lastPresentSyncInterval,
             _presentIntervals.Snapshot(),
             _renderDurations.Snapshot(),
             _gpuTimestampQueries.Count > 0,

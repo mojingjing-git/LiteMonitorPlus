@@ -63,9 +63,50 @@ namespace LiteMonitor.src.Core.Actions
             ResolveSaveApplyPlan(Settings before, Settings cfg)
         {
             var diffs = LiteMonitor.src.Core.Actions.SettingsChanger.ComputeDiff(before, cfg);
-            bool credentialChanged = !string.Equals(before.WebServerPassword, cfg.WebServerPassword, StringComparison.Ordinal);
+            bool credentialChanged =
+                !string.Equals(before.WebServerPassword, cfg.WebServerPassword, StringComparison.Ordinal) ||
+                !string.Equals(before.StoredWebPasswordHash, cfg.StoredWebPasswordHash, StringComparison.Ordinal) ||
+                !string.Equals(before.WebServerPasswordSalt, cfg.WebServerPasswordSalt, StringComparison.Ordinal);
             return (ResolveApplyPlan(diffs, credentialChanged), diffs);
         }
+
+        private static readonly HashSet<string> WindowAttributeFields = new(StringComparer.Ordinal)
+        {
+            "TopMost", "ClickThrough", "AutoHide", "Opacity", "ClampToScreen", "MainFormDoubleClickAction"
+        };
+
+        private static readonly HashSet<string> VisibilityFields = new(StringComparer.Ordinal)
+        {
+            "HideMainForm", "HideTrayIcon", "ShowTaskbar"
+        };
+
+        private static readonly HashSet<string> ThemeAndLayoutFields = new(StringComparer.Ordinal)
+        {
+            "Skin", "Language", "HorizontalMode", "HorizontalSingleLine",
+            "HorizontalItemSpacing", "HorizontalInnerSpacing", "HorizontalFollowsTaskbar",
+            "PanelWidth", "UIScale", "RefreshMs", "AnimationSpeed",
+            "PanelLayoutMode", "MetricCardStyle",
+            "GpuLiveBackgroundEnabled", "GpuWdaCapturePolicyAccepted",
+            "PowerMode", "AutoEcoOnFullscreen", "FullscreenAutoScenarioId"
+        };
+
+        private static readonly HashSet<string> MonitorAndHardwareFields = new(StringComparer.Ordinal)
+        {
+            "RefreshMs", "ControllerProbeMode", "DiskProbeMode", "MonitorItems", "HorizontalFollowsTaskbar",
+            "MonitoredGpuCount", "PreferredDisk", "PreferredNetwork", "PreferredGpu",
+            "PreferredCpuFan", "PreferredCpuPump", "PreferredCaseFan", "PreferredMoboTemp",
+            "CpuVoltageSource", "NetworkSpeedUnit", "DataTrafficUnit", "WebFpsEnabled",
+            "IpTrafficExclusionEnabled", "IpTrafficExcludedCidrs", "IpTrafficExcludedIpv6Cidrs",
+            "GroupAliases"
+        };
+
+        private static readonly HashSet<string> PassiveUiFields = new(StringComparer.Ordinal)
+        {
+            "SettingThemeMode", "AutoCheckUpdate", "AutoStart",
+            "AlertMuteAll", "AlertTempEnabled", "AlertTempThreshold", "Thresholds", "AlertRules", "AlertRulesVersion",
+            "RecordedMaxCpuPower", "RecordedMaxCpuClock", "RecordedMaxGpuPower", "RecordedMaxGpuClock",
+            "RecordedMaxGpuDynamic"
+        };
 
         /// <summary>
         /// B3：按 live/draft 差异选择性应用设置副作用。
@@ -104,13 +145,127 @@ namespace LiteMonitor.src.Core.Actions
                 try
                 {
                     bool wasHorizontal = ui.IsLayoutHorizontal;
-                    ApplyLanguage(cfg, null, mainForm);
+                    bool languageChanged = false;
+                    bool languageOverridesChanged = false;
+                    bool windowAttrChanged = false;
+                    bool visibilityChanged = false;
+                    bool themeOrLayoutChanged = false;
+                    bool monitorOrHardwareChanged = false;
+                    bool taskbarChanged = false;
+
+                    foreach (var d in diffs)
+                    {
+                        if (d.Module is LiteMonitor.Core.Actions.Services.SettingsModule.WebServer
+                                     or LiteMonitor.Core.Actions.Services.SettingsModule.Plugins)
+                        {
+                            continue;
+                        }
+
+                        bool classified = false;
+                        if (d.Field == "Language")
+                        {
+                            languageChanged = true;
+                            languageOverridesChanged = true;
+                            themeOrLayoutChanged = true;
+                            taskbarChanged = true;
+                            classified = true;
+                        }
+                        if (d.Field is "GroupAliases" or "MonitorItems")
+                        {
+                            languageOverridesChanged = true;
+                            classified = true;
+                        }
+                        if (WindowAttributeFields.Contains(d.Field))
+                        {
+                            windowAttrChanged = true;
+                            classified = true;
+                        }
+                        if (VisibilityFields.Contains(d.Field))
+                        {
+                            visibilityChanged = true;
+                            classified = true;
+                        }
+                        if (ThemeAndLayoutFields.Contains(d.Field))
+                        {
+                            themeOrLayoutChanged = true;
+                            classified = true;
+                        }
+                        if (MonitorAndHardwareFields.Contains(d.Field) ||
+                            d.Module == LiteMonitor.Core.Actions.Services.SettingsModule.Sampling)
+                        {
+                            monitorOrHardwareChanged = true;
+                            classified = true;
+                        }
+                        if (d.Module == LiteMonitor.Core.Actions.Services.SettingsModule.Taskbar ||
+                            d.Field is "HorizontalFollowsTaskbar" or "MonitorItems")
+                        {
+                            taskbarChanged = true;
+                            classified = true;
+                        }
+                        if (PassiveUiFields.Contains(d.Field))
+                        {
+                            classified = true;
+                        }
+
+                        // 未知字段保守兜底：确保不会遗漏主题或布局刷新。
+                        if (!classified)
+                        {
+                            themeOrLayoutChanged = true;
+                            taskbarChanged = true;
+                        }
+                    }
+
+                    if (languageChanged)
+                    {
+                        LanguageManager.Load(cfg.Language);
+                    }
+                    if (languageOverridesChanged)
+                    {
+                        cfg.SyncToLanguage();
+                    }
+
                     if (applyAutoStart) ApplyAutoStart(cfg);
-                    ApplyWindowAttributes(cfg, mainForm);
-                    ApplyThemeAndLayout(cfg, ui, mainForm, wasHorizontal);
-                    ApplyMonitorLayout(cfg, ui, mainForm);
-                    ApplyTaskbarStyle(cfg, ui);
-                    ApplyVisibility(cfg, mainForm);
+
+                    if (windowAttrChanged)
+                    {
+                        ApplyWindowAttributesCore(cfg, mainForm, rebuildMenus: false);
+                    }
+
+                    if (monitorOrHardwareChanged)
+                    {
+                        SyncMonitorItemsAndHardware(cfg);
+                    }
+
+                    if (themeOrLayoutChanged)
+                    {
+                        ApplyThemeAndLayoutCore(cfg, ui, mainForm, wasHorizontal, retainData: false,
+                            rebuildMenus: false, reloadTaskbar: false);
+                    }
+                    else if (monitorOrHardwareChanged)
+                    {
+                        ui.RebuildLayout();
+                    }
+
+                    if (taskbarChanged && !themeOrLayoutChanged)
+                    {
+                        TaskbarRenderer.ReloadStyle(cfg);
+                    }
+
+                    if (visibilityChanged)
+                    {
+                        ApplyVisibilityCore(cfg, mainForm, rebuildMenus: false);
+                    }
+
+                    // 批处理收尾：任务栏与右键菜单各至多刷新 1 次（原路径 4×Taskbar + 5×Menus + 2×ApplyTheme）。
+                    if (taskbarChanged || languageChanged || themeOrLayoutChanged || monitorOrHardwareChanged)
+                    {
+                        ReloadTaskbarWindows();
+                    }
+                    if (languageChanged || windowAttrChanged || themeOrLayoutChanged || monitorOrHardwareChanged || visibilityChanged)
+                    {
+                        mainForm.RebuildMenus();
+                    }
+
                     foreach (string module in uiModules)
                         results.Add(LiteMonitor.Core.Actions.Services.ModuleApplyResult.Ok(module, "applied", "ui-group"));
                 }
@@ -235,7 +390,10 @@ namespace LiteMonitor.src.Core.Actions
         // 2. 窗口行为与属性 (置顶、穿透、自动隐藏、透明度)
         // =============================================================
 
-        public static void ApplyWindowAttributes(Settings cfg, MainForm form)
+        public static void ApplyWindowAttributes(Settings cfg, MainForm form) =>
+            ApplyWindowAttributesCore(cfg, form, rebuildMenus: true);
+
+        private static void ApplyWindowAttributesCore(Settings cfg, MainForm form, bool rebuildMenus)
         {
             // 置顶
             if (form.TopMost != cfg.TopMost) form.TopMost = cfg.TopMost;
@@ -255,14 +413,17 @@ namespace LiteMonitor.src.Core.Actions
                 form.SetWindowOpacity(targetOpacity);
 
             // 5. 刷新菜单 (确保透明度、置顶等勾选状态同步更新)
-            form.RebuildMenus();
+            if (rebuildMenus) form.RebuildMenus();
         }
 
         // =============================================================
         // 3. 窗口可见性管理 (主界面、托盘、任务栏) - 含防呆
         // =============================================================
 
-        public static void ApplyVisibility(Settings cfg, MainForm form)
+        public static void ApplyVisibility(Settings cfg, MainForm form) =>
+            ApplyVisibilityCore(cfg, form, rebuildMenus: true);
+
+        private static void ApplyVisibilityCore(Settings cfg, MainForm form, bool rebuildMenus)
         {
             // --- 防呆逻辑 ---
             // 检查三者（任务栏显示、隐藏界面、托盘图标）是否至少保留一个
@@ -289,16 +450,23 @@ namespace LiteMonitor.src.Core.Actions
             
             // 4. 刷新菜单
             // 因为可见性改变可能影响菜单项的勾选状态（尤其是防呆逻辑修正后），也可能影响“任务栏显示”等选项的状态
-            form.RebuildMenus(); 
+            if (rebuildMenus) form.RebuildMenus(); 
         }
 
         // =============================================================
         // 4. 外观与布局 (主题、缩放、宽度、刷新率、显示模式)
         // =============================================================
 
-        public static void ApplyThemeAndLayout(Settings cfg, UIController? ui, MainForm form, bool? wasHorizontal = null, bool retainData = false)
+        public static void ApplyThemeAndLayout(Settings cfg, UIController? ui, MainForm form, bool? wasHorizontal = null, bool retainData = false) =>
+            ApplyThemeAndLayoutCore(cfg, ui, form, wasHorizontal, retainData, rebuildMenus: true, reloadTaskbar: true);
+
+        private static void ApplyThemeAndLayoutCore(
+            Settings cfg, UIController? ui, MainForm form, bool? wasHorizontal, bool retainData,
+            bool rebuildMenus, bool reloadTaskbar)
         {
-            ApplyOperationResult result = ApplyThemeAndLayoutWithResult(cfg, ui, form, wasHorizontal, retainData);
+            ApplyOperationResult result = ApplyThemeAndLayoutWithResult(
+                cfg, ui, form, wasHorizontal, retainData, revision: 0,
+                rebuildMenus: rebuildMenus, reloadTaskbar: reloadTaskbar);
             if (result.OverallStatus is ApplyOperationStatus.Failed or ApplyOperationStatus.Partial)
             {
                 string reason = string.Join("；", result.Modules
@@ -355,7 +523,13 @@ namespace LiteMonitor.src.Core.Actions
 
         public static ApplyOperationResult ApplyThemeAndLayoutWithResult(
             Settings cfg, UIController? ui, MainForm form, bool? wasHorizontal = null,
-            bool retainData = false, long revision = 0)
+            bool retainData = false, long revision = 0) =>
+            ApplyThemeAndLayoutWithResult(cfg, ui, form, wasHorizontal, retainData, revision,
+                rebuildMenus: true, reloadTaskbar: true);
+
+        private static ApplyOperationResult ApplyThemeAndLayoutWithResult(
+            Settings cfg, UIController? ui, MainForm form, bool? wasHorizontal,
+            bool retainData, long revision, bool rebuildMenus, bool reloadTaskbar)
         {
             var modules = new List<ModuleApplyResult>();
             string operationId = "theme:" + cfg.Skin + ":" + Guid.NewGuid().ToString("N")[..8];
@@ -453,27 +627,33 @@ namespace LiteMonitor.src.Core.Actions
             }
 
             // 3. 菜单
-            try
+            if (rebuildMenus)
             {
-                form.RebuildMenus();
-                modules.Add(ModuleApplyResult.Ok("Menus", moduleRevision: revision));
-            }
-            catch (Exception ex)
-            {
-                modules.Add(ModuleApplyResult.Fail("Menus", "rebuilt", null, ex.Message,
-                    retryable: true, moduleRevision: revision));
+                try
+                {
+                    form.RebuildMenus();
+                    modules.Add(ModuleApplyResult.Ok("Menus", moduleRevision: revision));
+                }
+                catch (Exception ex)
+                {
+                    modules.Add(ModuleApplyResult.Fail("Menus", "rebuilt", null, ex.Message,
+                        retryable: true, moduleRevision: revision));
+                }
             }
 
             // 4. 任务栏窗口
-            try
+            if (reloadTaskbar)
             {
-                ReloadTaskbarWindows();
-                modules.Add(ModuleApplyResult.Ok("Taskbar", moduleRevision: revision));
-            }
-            catch (Exception ex)
-            {
-                modules.Add(ModuleApplyResult.Fail("Taskbar", "reloaded", null, ex.Message,
-                    retryable: true, moduleRevision: revision));
+                try
+                {
+                    ReloadTaskbarWindows();
+                    modules.Add(ModuleApplyResult.Ok("Taskbar", moduleRevision: revision));
+                }
+                catch (Exception ex)
+                {
+                    modules.Add(ModuleApplyResult.Fail("Taskbar", "reloaded", null, ex.Message,
+                        retryable: true, moduleRevision: revision));
+                }
             }
 
             // 5. 居中重定位
@@ -531,19 +711,11 @@ namespace LiteMonitor.src.Core.Actions
         // 5. 数据源与监控项 (磁盘/网络源、监控开关)
         // =============================================================
 
-        public static void ApplyMonitorLayout(Settings cfg, UIController? ui, MainForm form, bool rebuildMenus = true)
+        private static void SyncMonitorItemsAndHardware(Settings cfg)
         {
-            // ★★★ [多显卡] 同步显卡监控项 ★★★
-            // 1) 把 MonitoredGpuCount 落到 MonitorItems 上 (生成 GPU.{序号}.{指标})
-            // 2) 按实际检测到的显卡数夹紧 —— 避免选 8 张但机器只有 2 张时产生空白监控项
-            // 必须在本方法重建布局之前执行, 否则 UI 读到的还是旧的 MonitorItems。
             if (cfg != null)
             {
-                // ★ 非阻塞取实际卡数 (见 Step 1.5): 绝不 lock 硬件锁 ★
                 int detectedGpuCount = LiteMonitor.SystemServices.HardwareGateway.DetectedGpuCount;
-
-                // 探测不到时 (0) 不做夹紧, 但仍然要按配置数量重新生成监控项 ——
-                // 否则用户改了「监控显卡数量」保存后不会生效。
                 int cap = detectedGpuCount > 0
                     ? detectedGpuCount
                     : Math.Max(1, cfg.MonitoredGpuCount);
@@ -551,12 +723,15 @@ namespace LiteMonitor.src.Core.Actions
                 GpuItemSync.Ensure(cfg, availableGpuCount: cap);
             }
 
-            // ★★★ [新增] 动态检查硬件开启需求 (热切换) ★★★
-            // 如果用户开启了风扇/水泵，自动开启 USB 控制器；反之关闭
             if (LiteMonitor.SystemServices.HardwareGateway.SupportsHardwareRefresh)
             {
                 LiteMonitor.SystemServices.HardwareGateway.RefreshHardwareConfig();
             }
+        }
+
+        public static void ApplyMonitorLayout(Settings cfg, UIController? ui, MainForm form, bool rebuildMenus = true)
+        {
+            SyncMonitorItemsAndHardware(cfg);
 
             // 重新计算哪些格子要显示 (主界面和任务栏的数据列都会重建)
             ui?.RebuildLayout();
@@ -578,12 +753,9 @@ namespace LiteMonitor.src.Core.Actions
         
         public static void ApplyTaskbarStyle(Settings cfg, UIController? ui)
         {
-            // 1. 刷新所有任务栏窗口
-            // 这一步会触发 TaskbarForm.ReloadLayout()，进而自动读取 cfg 中的新颜色和穿透设置
+            // 仅刷新任务栏样式与窗口，不再无条件触发主面板完整 ApplyTheme / GPU 重配。
+            TaskbarRenderer.ReloadStyle(cfg);
             ReloadTaskbarWindows();
-            
-            // 如果样式影响了主程序计算（极少情况），可解开下面注释
-            ui?.ApplyTheme(cfg.Skin); 
         }
 
         // =============================================================

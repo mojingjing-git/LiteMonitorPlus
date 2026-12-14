@@ -72,6 +72,10 @@ namespace LiteMonitor.ThemeEditor
             (int)Math.Round(value * deviceDpi / 96.0);
 
         private readonly List<(string Name, string Subtitle)> _themes = new();
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTime MtimeUtc, long Length, string Subtitle)> s_describeCache = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly object s_recoveryIoLock = new();
+        private long _recoveryWriteSequence;
+        private ThemePropertyInvalidation? _pendingPreviewInvalidation;
         private ListBox _libraryList = null!;
         private ToolStrip _docToolbar = null!;
         private ToolStripLabel _docName = null!;
@@ -188,16 +192,44 @@ namespace LiteMonitor.ThemeEditor
 
         }
 
+        protected override void OnResizeBegin(EventArgs e)
+        {
+            _preview?.SetResizeSuspended(true);
+            base.OnResizeBegin(e);
+        }
+
+        protected override void OnResizeEnd(EventArgs e)
+        {
+            base.OnResizeEnd(e);
+            _preview?.SetResizeSuspended(false);
+        }
+
         private void PersistRecovery()
         {
             if (_session is null || !_session.IsDirty) return;
             try
             {
-                ThemeDocumentStore.PersistRecovery(_session.CaptureSnapshot());
+                ThemeDraftSnapshot snapshot = _session.CaptureSnapshot();
+                long seq = System.Threading.Interlocked.Increment(ref _recoveryWriteSequence);
+                _ = System.Threading.Tasks.Task.Run(() =>
+                {
+                    try
+                    {
+                        lock (s_recoveryIoLock)
+                        {
+                            if (System.Threading.Volatile.Read(ref _recoveryWriteSequence) != seq) return;
+                            ThemeDocumentStore.PersistRecovery(snapshot);
+                        }
+                    }
+                    catch
+                    {
+                        // 恢复草稿写失败不阻塞编辑（正式保存仍是唯一可靠路径）
+                    }
+                });
             }
             catch
             {
-                // 恢复草稿写失败不阻塞编辑（正式保存仍是唯一可靠路径）
+                // 恢复草稿快照失败不阻塞编辑
             }
         }
 
@@ -291,11 +323,11 @@ namespace LiteMonitor.ThemeEditor
             };
             _inspector.PropertyEdited += (_, invalidation) =>
             {
-                OnSessionChanged();
+                OnSessionChanged(invalidation);
                 if (invalidation == ThemePropertyInvalidation.Font)
                 {
                     // 字体对象已重建：预览必须同步重新借用新 Font 实例
-                    RefreshPreviewNow();
+                    RefreshPreviewNow(ThemePropertyInvalidation.Font);
                 }
             };
             _inspector.PropertyStructureEdited += (_, _) => RebindInspector();
@@ -389,12 +421,14 @@ namespace LiteMonitor.ThemeEditor
             canvas.Controls.Add(canvasToolbar);
 
             // 同源预览（TE04 首批）：复用生产渲染路径的经典/GPU 预览控件。
-            // 每次编辑经 150ms 防抖刷新，避免连续输入触发 GPU 控件反复重建。
-            _previewDebounce = new System.Windows.Forms.Timer { Interval = 150 };
+            // 文本输入已在检查器侧做 120ms 防抖；此处仅做 16ms 下一帧合并，消除 250+150ms 串联滞后。
+            _previewDebounce = new System.Windows.Forms.Timer { Interval = 16 };
             _previewDebounce.Tick += (_, _) =>
             {
                 _previewDebounce!.Stop();
-                RefreshPreviewNow();
+                ThemePropertyInvalidation inv = _pendingPreviewInvalidation ?? ThemePropertyInvalidation.Layout;
+                _pendingPreviewInvalidation = null;
+                RefreshPreviewNow(inv);
             };
             canvas.Controls.Add(_previewHost);
 
@@ -805,17 +839,35 @@ namespace LiteMonitor.ThemeEditor
         {
             try
             {
-                byte[] bytes = File.ReadAllBytes(ThemeDocumentStore.PathOf(name));
+                string path = ThemeDocumentStore.PathOf(name);
+                var info = new FileInfo(path);
+                if (!info.Exists) return "无法读取";
+                DateTime mtime = info.LastWriteTimeUtc;
+                long length = info.Length;
+                if (s_describeCache.TryGetValue(path, out var cached) &&
+                    cached.MtimeUtc == mtime &&
+                    cached.Length == length)
+                {
+                    return cached.Subtitle;
+                }
+
+                byte[] bytes = File.ReadAllBytes(path);
                 var node = JsonNode.Parse(bytes) as JsonObject;
+                string subtitle;
                 // 类型判定走唯一入口 ThemeKindClassifier。
                 if (ThemeKindClassifier.FromJsonNode(node) == ThemeKind.Gpu)
                 {
                     string material = node?["rendering"]?["material"] is JsonValue mv &&
                         mv.TryGetValue<string>(out string? m) ? m : "gpu";
-                    return "GPU · " + material;
+                    subtitle = "GPU · " + material;
+                }
+                else
+                {
+                    subtitle = "不支持（需 GPU）";
                 }
 
-                return "不支持（需 GPU）";
+                s_describeCache[path] = (mtime, length, subtitle);
+                return subtitle;
             }
             catch
             {
@@ -1316,11 +1368,11 @@ namespace LiteMonitor.ThemeEditor
             _inspector.RefreshStructure();
         }
 
-        private void OnSessionChanged()
+        private void OnSessionChanged(ThemePropertyInvalidation invalidation = ThemePropertyInvalidation.Layout)
         {
             // 视图状态不制造脏状态：这里只反映会话事实。
             UpdateDocumentUi();
-            SchedulePreviewRefresh();
+            SchedulePreviewRefresh(invalidation);
 
             // 空闲 2 秒持久化恢复草稿
             _recoveryTimer.Stop();
@@ -1328,22 +1380,38 @@ namespace LiteMonitor.ThemeEditor
             {
                 _recoveryTimer.Start();
             }
+            else
+            {
+                System.Threading.Interlocked.Increment(ref _recoveryWriteSequence);
+            }
         }
 
-        /// <summary>防抖刷新预览（连续编辑合并到一次渲染）。</summary>
-        private void SchedulePreviewRefresh()
+        private static int InvalidationSeverity(ThemePropertyInvalidation inv) => inv switch
         {
+            ThemePropertyInvalidation.Layout => 4,
+            ThemePropertyInvalidation.Font => 3,
+            ThemePropertyInvalidation.Color => 2,
+            _ => 1
+        };
+
+        /// <summary>防抖刷新预览（连续编辑合并到一次渲染，保留最高失效级别）。</summary>
+        private void SchedulePreviewRefresh(ThemePropertyInvalidation invalidation = ThemePropertyInvalidation.Layout)
+        {
+            if (!_pendingPreviewInvalidation.HasValue ||
+                InvalidationSeverity(invalidation) > InvalidationSeverity(_pendingPreviewInvalidation.Value))
+            {
+                _pendingPreviewInvalidation = invalidation;
+            }
             _previewDebounce?.Stop();
             _previewDebounce?.Start();
         }
 
         /// <summary>立即把草稿交给同源预览控件（按预览形态路由）。</summary>
-        private void RefreshPreviewNow()
+        private void RefreshPreviewNow(ThemePropertyInvalidation invalidation = ThemePropertyInvalidation.Layout)
         {
             // ★ 取消尚未触发的防抖刷新：本方法本身就是"立刻刷新"。
-            //   否则同一次编辑会被 SetTheme 两次——字体等走 PropertyEdited 立即刷新，
-            //   OnSessionChanged 又排了一次防抖，两次刷新做同一件事。
             _previewDebounce?.Stop();
+            _pendingPreviewInvalidation = null;
 
             if (_session is null)
             {
@@ -1358,7 +1426,7 @@ namespace LiteMonitor.ThemeEditor
                 {
                     case PreviewShape.Horizontal:
                         EnsurePreviewControl();
-                        _preview!.SetTheme(_session.Draft, PreviewShape.Horizontal);
+                        _preview!.SetTheme(_session.Draft, PreviewShape.Horizontal, invalidation);
                         if (_preview.IsGpuPreviewActive)
                         {
                             ShowPreviewControl(_preview);
@@ -1380,8 +1448,11 @@ namespace LiteMonitor.ThemeEditor
                             _previewHost.Controls.Add(_taskbarPreview);
                         }
 
-                        // 任务栏预览使用工作室传入的当前设置快照。
-                        _taskbarPreview.ApplySettings(_appSettings?.DeepClone() ?? new Settings());
+                        // 任务栏预览只读取 15 个任务栏标量字段，无需整份 Settings JSON 深拷贝。
+                        if (_appSettings is not null)
+                        {
+                            _taskbarPreview.ApplySettings(_appSettings);
+                        }
                         _taskbarPreview.LightMode = ResolveLightMode(_appSettings);
                         _taskbarPreview.SetTheme(_session.Draft);
                         ShowPreviewControl(_taskbarPreview);
@@ -1389,7 +1460,7 @@ namespace LiteMonitor.ThemeEditor
 
                     default:
                         EnsurePreviewControl();
-                        _preview!.SetTheme(_session.Draft, PreviewShape.Vertical);
+                        _preview!.SetTheme(_session.Draft, PreviewShape.Vertical, invalidation);
                         ShowPreviewControl(_preview);
                         break;
                 }
@@ -1500,11 +1571,26 @@ namespace LiteMonitor.ThemeEditor
 
         private void ShowPreviewControl(Control active)
         {
-            if (_preview is not null) _preview.Visible = ReferenceEquals(_preview, active);
-            if (_taskbarPreview is not null) _taskbarPreview.Visible = ReferenceEquals(_taskbarPreview, active);
-            if (_horizontalPlaceholder is not null) _horizontalPlaceholder.Visible = ReferenceEquals(_horizontalPlaceholder, active);
-            active.Visible = true;
-            active.BringToFront();
+            if (_preview is not null)
+            {
+                bool show = ReferenceEquals(_preview, active);
+                if (_preview.Visible != show) _preview.Visible = show;
+            }
+            if (_taskbarPreview is not null)
+            {
+                bool show = ReferenceEquals(_taskbarPreview, active);
+                if (_taskbarPreview.Visible != show) _taskbarPreview.Visible = show;
+            }
+            if (_horizontalPlaceholder is not null)
+            {
+                bool show = ReferenceEquals(_horizontalPlaceholder, active);
+                if (_horizontalPlaceholder.Visible != show) _horizontalPlaceholder.Visible = show;
+            }
+            if (!active.Visible) active.Visible = true;
+            if (_previewHost.Controls.GetChildIndex(active, false) != 0)
+            {
+                active.BringToFront();
+            }
         }
 
         private void OnPreviewShapeChanged()

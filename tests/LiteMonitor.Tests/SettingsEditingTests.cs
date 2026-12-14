@@ -1,4 +1,6 @@
+using LiteMonitor.Core.Actions.Services;
 using LiteMonitor.src.Core;
+using LiteMonitor.src.Core.Actions;
 using LiteMonitor.src.UI;
 using Xunit;
 
@@ -99,6 +101,35 @@ public class SettingsEditingTests
         var state = new SettingsEditState(draft);
         Assert.False(state.HasChanges(draft));
         Assert.False(state.HasChanges(draft));
+
+        // 内存克隆与脏检测不触发 PBKDF2 哈希，也不改写明文草稿密码。
+        Assert.Equal("test password", draft.WebServerPassword);
+        Assert.True(string.IsNullOrEmpty(draft.StoredWebPasswordHash));
+        Settings diffCopy = draft.CloneForDiff();
+        Assert.Equal("test password", diffCopy.WebServerPassword);
+        Assert.True(string.IsNullOrEmpty(diffCopy.StoredWebPasswordHash));
+
+        // 含插件凭据的配置仅改普通面板宽度时，ComputeDiff 不应产生 DPAPI 密文抖动引起的虚假 Plugins 差异。
+        var edited = draft.DeepClone();
+        edited.PanelWidth += 10;
+        var diffs = SettingsChanger.ComputeDiff(draft, edited);
+        Assert.DoesNotContain(diffs, d => d.Field == nameof(Settings.PluginInstances));
+        Assert.Contains(diffs, d => d.Field == nameof(Settings.PanelWidth));
+
+        // 6 个 Web 安全/绑定字段归入 WebServer 模块。
+        foreach (string webField in new[]
+        {
+            nameof(Settings.WebServerPasswordHash),
+            nameof(Settings.WebServerBindMode),
+            nameof(Settings.WebServerLanAddresses),
+            nameof(Settings.WebServerAllowedOrigins),
+            nameof(Settings.WebServerAllowedHosts),
+            nameof(Settings.WebServerTrustedProxies)
+        })
+        {
+            Assert.Equal(SettingsModule.WebServer, SettingsChanger.Classify(webField));
+        }
+
         draft.PluginInstances[0].InputValues["api_key"] = "changed";
         Assert.True(state.HasChanges(draft));
     }

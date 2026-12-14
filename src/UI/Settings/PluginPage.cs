@@ -192,6 +192,8 @@ namespace LiteMonitor.src.UI.SettingsPage
             }
         }
 
+        internal void ClearPendingRestarts() => _modifiedInstanceIds.Clear();
+
         public override void Save()
         {
             base.Save();
@@ -202,7 +204,6 @@ namespace LiteMonitor.src.UI.SettingsPage
                 // Use Config property to access the latest in-memory state
                 var instances = Config?.PluginInstances;
                 if (instances == null) return;
-                var liveSettings = Settings.Load();
 
                 foreach (var id in _modifiedInstanceIds)
                 {

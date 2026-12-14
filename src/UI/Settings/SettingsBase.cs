@@ -87,9 +87,12 @@ namespace LiteMonitor.src.UI.SettingsPage
             // This prevents controls from defaulting to false/0 and overwriting the config on Save()
             if (Config != null)
             {
-                foreach (var action in _refreshActions)
+                using (BeginSuppressWriteBack())
                 {
-                    action.Invoke();
+                    foreach (var action in _refreshActions)
+                    {
+                        action.Invoke();
+                    }
                 }
             }
         }
@@ -106,9 +109,12 @@ namespace LiteMonitor.src.UI.SettingsPage
             // Execute refresh actions to ensure UI reflects the latest Config
             if (Config != null)
             {
-                foreach (var action in _refreshActions)
+                using (BeginSuppressWriteBack())
                 {
-                    action.Invoke();
+                    foreach (var action in _refreshActions)
+                    {
+                        action.Invoke();
+                    }
                 }
             }
 

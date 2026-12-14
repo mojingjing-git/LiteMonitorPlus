@@ -156,7 +156,7 @@ namespace LiteMonitor.src.UI.SettingsPage
         }
 
         /// <summary>主题条目的可用性后缀：本机不可用时直接标注（预探测事实源）。</summary>
-        private static string ThemeRouteSuffix(string name)
+        private static string ThemeRouteSuffix()
         {
             return Rendering.Gpu.Device.GpuCapabilityProbe.Probe().Availability
                 != Rendering.Gpu.Device.GpuAvailability.Unavailable
@@ -176,11 +176,12 @@ namespace LiteMonitor.src.UI.SettingsPage
             btnStudio.Click += (_, _) => OpenThemeStudioRequested?.Invoke();
             group.AddHeaderAction(btnStudio);
 
-            // 1. Theme —— 下拉项带渲染路线后缀，Value 仍是纯主题名
+            // 1. Theme —— 下拉项带渲染路线后缀，Value 仍是纯主题名（循环外计算一次 GPU 可用性后缀）
+            string routeSuffix = ThemeRouteSuffix();
             group.AddComboPair(this, LanguageManager.T("Menu.Theme"),
                 ThemeManager.GetAvailableThemes().Select(n => (object)new
                 {
-                    Label = n + ThemeRouteSuffix(n),
+                    Label = n + routeSuffix,
                     Value = n
                 }),
                 () => Config.Skin,
@@ -197,7 +198,7 @@ namespace LiteMonitor.src.UI.SettingsPage
                 LanguageManager.T("Menu.OpenThemeEffectSettings"), OpenEffectSettings);
             _effectStatusRow = new FullWidthDetailRow(string.Empty);
             group.AddFullItem(_effectStatusRow);
-            // 设置窗体明暗主题（与悬浮窗皮肤分离）：选择即写入草稿并即时预览
+            // 设置窗体明暗主题（与悬浮窗皮肤分离）：BeginPreview 已同步通知 SettingsForm.OnSettingsThemeChanged，不再重复全树遍历着色
             group.AddComboIndex(this, "Menu.SettingsThemeMode",
                 new[]
                 {
@@ -209,11 +210,7 @@ namespace LiteMonitor.src.UI.SettingsPage
                 idx =>
                 {
                     Config.SettingThemeMode = (SettingThemeMode)idx;
-                    if (SettingsThemeManager.BeginPreview((SettingThemeMode)idx) && FindForm() is { } root)
-                    {
-                        SettingsThemeManager.ApplyTo(root);
-                        SettingsThemeApplier.Apply(root);
-                    }
+                    SettingsThemeManager.BeginPreview((SettingThemeMode)idx);
                 });
 
             // 2. Orientation

@@ -236,25 +236,65 @@ namespace LiteMonitor.src.UI.SettingsPage
 
         private static void AttachAutoWidth(LiteComboBox cmb)
         {
+            int cachedItemCount = -1;
+            int cachedBoxWidth = -1;
+            int cachedDropDownWidth = 0;
+
             cmb.Inner.DropDown += (s, e) =>
             {
                 // ★ DropDown 事件的 sender 按 WinForms 约定声明为 object?，
                 //   这里用模式匹配收窄成 ComboBox（而不是强制转换 + 直接解引用），
                 //   这样 sender 为 null 时不会抛 NullReferenceException。
-                //   ★ 实际运行时 sender 一定是内嵌的 ComboBox，行为不变。
-                if (s is ComboBox box)
-                {
-                    int maxWidth = box.Width;
-                    int scrollBarWidth = SystemInformation.VerticalScrollBarWidth;
+                if (s is not ComboBox box) return;
 
-                    foreach (var item in box.Items)
+                int itemCount = box.Items.Count;
+                if (itemCount == cachedItemCount && box.Width == cachedBoxWidth && cachedDropDownWidth > 0)
+                {
+                    if (box.DropDownWidth != cachedDropDownWidth) box.DropDownWidth = cachedDropDownWidth;
+                    return;
+                }
+
+                int maxWidth = box.Width;
+                int scrollBarWidth = SystemInformation.VerticalScrollBarWidth;
+                int padding = scrollBarWidth + 10;
+
+                if (itemCount <= 48)
+                {
+                    for (int i = 0; i < itemCount; i++)
                     {
-                        if (item == null) continue;
-                        int w = TextRenderer.MeasureText(item.ToString(), box.Font).Width + scrollBarWidth + 10;
+                        string? text = box.Items[i]?.ToString();
+                        if (string.IsNullOrEmpty(text)) continue;
+                        int w = TextRenderer.MeasureText(text, box.Font).Width + padding;
                         if (w > maxWidth) maxWidth = w;
                     }
-                    box.DropDownWidth = maxWidth;
                 }
+                else
+                {
+                    // 长列表（如数百个系统字体）：按视觉估算权重选取前 24 项进行精确测量，避免展开卡顿。
+                    var candidates = new List<(string Text, int Weight)>(itemCount);
+                    for (int i = 0; i < itemCount; i++)
+                    {
+                        string? text = box.Items[i]?.ToString();
+                        if (string.IsNullOrEmpty(text)) continue;
+                        int weight = 0;
+                        foreach (char ch in text) weight += ch > 127 ? 2 : 1;
+                        candidates.Add((text, weight));
+                    }
+
+                    candidates.Sort((a, b) => b.Weight.CompareTo(a.Weight));
+                    int limit = Math.Min(24, candidates.Count);
+                    for (int i = 0; i < limit; i++)
+                    {
+                        int w = TextRenderer.MeasureText(candidates[i].Text, box.Font).Width + padding;
+                        if (w > maxWidth) maxWidth = w;
+                    }
+                }
+
+                maxWidth = Math.Min(maxWidth, Math.Max(box.Width, UIUtils.S(480)));
+                cachedItemCount = itemCount;
+                cachedBoxWidth = box.Width;
+                cachedDropDownWidth = maxWidth;
+                if (box.DropDownWidth != maxWidth) box.DropDownWidth = maxWidth;
             };
         }
 

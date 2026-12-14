@@ -245,11 +245,14 @@ namespace LiteMonitor.Tests
                 session.ApplyEdit(new ThemeFieldEdit("layout.rowHeight", JsonValue.Create(v), t => t.Layout.RowHeight = (int)v));
             }
 
+            var fontBefore = session.Draft.FontItem;
             Assert.Equal(1, session.UndoCount);
             Assert.True(session.Undo());
             Assert.Equal(40, session.Draft.Layout.RowHeight);
+            Assert.Same(fontBefore, session.Draft.FontItem);
             Assert.True(session.Redo());
             Assert.Equal(45, session.Draft.Layout.RowHeight);
+            Assert.Same(fontBefore, session.Draft.FontItem);
         }
 
         [Fact]

@@ -26,6 +26,7 @@ namespace LiteMonitor.ThemeEditor
         private float _displayScale = 1f;
         private bool _isApplyingGeometry;
         private bool _geometryUpdatePending;
+        private bool _resizeSuspended;
         private Control? _geometryParent;
         private long _previewUpdateVersion;
         private long _placeholderNotifyVersion = -1;
@@ -90,19 +91,39 @@ namespace LiteMonitor.ThemeEditor
         internal PreviewShape CurrentShape => _shape;
         internal string? GpuPlaceholderReason => _gpuPlaceholderReason;
 
+        internal int BackgroundUploadCountForTesting => _gpuPreview?.BackgroundUploadCountForTesting ?? 0;
+        internal int ForegroundStyleRebuildCountForTesting => _gpuPreview?.ForegroundStyleRebuildCountForTesting ?? 0;
+        internal bool IsGpuRenderTimerRunningForTesting => _gpuPreview?.IsRenderTimerRunningForTesting ?? false;
+        internal bool IsGpuIdleSleepingForTesting => _gpuPreview?.IsIdleSleepingForTesting ?? false;
+
         public void SetTheme(
             Theme theme,
-            PreviewShape shape = PreviewShape.Vertical)
+            PreviewShape shape = PreviewShape.Vertical) =>
+            SetTheme(theme, shape, ThemePropertyInvalidation.Layout);
+
+        public void SetTheme(
+            Theme theme,
+            PreviewShape shape,
+            ThemePropertyInvalidation invalidation)
         {
             if (theme == null) throw new ArgumentNullException(nameof(theme));
 
+            bool shapeChanged = _shape != shape;
+            bool themeInstanceChanged = !ReferenceEquals(_rawTheme, theme);
             _rawTheme = theme;
             _shape = shape;
             _dpiScale = GetDpiScale();
 
             _previewUpdateVersion++;
             _placeholderNotifyVersion = -1;
-            _naturalContentSize = Size.Empty;
+            bool requiresLayoutRebuild = invalidation is ThemePropertyInvalidation.Layout or ThemePropertyInvalidation.Font
+                || shapeChanged
+                || themeInstanceChanged
+                || _naturalContentSize.IsEmpty;
+            if (requiresLayoutRebuild)
+            {
+                _naturalContentSize = Size.Empty;
+            }
             ApplyPreviewGeometry(updateGpu: false);
             UpdateGpuPreview();
 
@@ -148,7 +169,7 @@ namespace LiteMonitor.ThemeEditor
             ?? GpuCapabilityProbe.Probe().ReasonCode
             ?? "gpu_unavailable";
 
-        private bool IsGpuRouteUsable()
+        private bool IsGpuRouteUsable(RenderingRouteDecision route)
         {
             if (ForceGpuUnavailableForTesting)
             {
@@ -161,7 +182,7 @@ namespace LiteMonitor.ThemeEditor
                 return false;
             }
 
-            return ResolveGpuRoute().GpuPresentationRequested;
+            return route.GpuPresentationRequested;
         }
 
         private RenderingRouteDecision ResolveGpuRoute() =>
@@ -235,7 +256,7 @@ namespace LiteMonitor.ThemeEditor
             if (_rawTheme.Rendering?.IsGpuRequested == true)
             {
                 var route = ResolveGpuRoute();
-                if (!IsGpuRouteUsable() && route.FallbackCode != "rendering_configuration_invalid")
+                if (!IsGpuRouteUsable(route) && route.FallbackCode != "rendering_configuration_invalid")
                 {
                     EnterGpuPlaceholder(route.FallbackCode
                         ?? GpuCapabilityProbe.Probe().ReasonCode
@@ -250,6 +271,7 @@ namespace LiteMonitor.ThemeEditor
 
                 Rectangle targetBounds = PreviewContentBounds;
                 List<GroupLayoutInfo> gpuGroups = CreateGpuGroups();
+                bool routeAlreadyValid = route.GpuPresentationRequested && route.Errors.Count == 0;
 
                 if (_gpuPreview == null)
                 {
@@ -267,20 +289,25 @@ namespace LiteMonitor.ThemeEditor
                 else
                 {
                     _gpuPreview.PreserveGroupLayout = _shape == PreviewShape.Vertical;
-                    _gpuPreview.Bounds = targetBounds;
+                    _gpuPreview.SetBoundsForThemeUpdate(targetBounds);
 
                     if (!_gpuPreview.UpdateTheme(
                             CreateGpuPreviewTheme(),
                             gpuGroups,
-                            _shape))
+                            _shape,
+                            preResolvedMaterial: route.EffectiveMaterial,
+                            skipValidation: routeAlreadyValid))
                     {
                         EnterGpuPlaceholder("gpu_preview_update_failed");
                         return;
                     }
                 }
 
-                _gpuPreview.Visible = true;
-                _gpuPreview.BringToFront();
+                if (!_gpuPreview.Visible)
+                {
+                    _gpuPreview.Visible = true;
+                    _gpuPreview.BringToFront();
+                }
                 _gpuPlaceholderReason = null;
             }
             else
@@ -447,10 +474,20 @@ namespace LiteMonitor.ThemeEditor
             base.Dispose(disposing);
         }
 
+        internal void SetResizeSuspended(bool suspended)
+        {
+            if (_resizeSuspended == suspended) return;
+            _resizeSuspended = suspended;
+            if (!suspended && !_disposed && IsHandleCreated)
+            {
+                ApplyPreviewGeometry(updateGpu: true);
+            }
+        }
+
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
-            if (!_isApplyingGeometry) ApplyPreviewGeometry();
+            if (!_isApplyingGeometry && !_resizeSuspended) ApplyPreviewGeometry();
         }
 
         protected override void OnParentChanged(EventArgs e)
@@ -476,13 +513,13 @@ namespace LiteMonitor.ThemeEditor
 
         private void QueueGeometryUpdate()
         {
-            if (_disposed || !IsHandleCreated || _geometryUpdatePending) return;
+            if (_disposed || !IsHandleCreated || _geometryUpdatePending || _resizeSuspended) return;
             _geometryUpdatePending = true;
             Control? expectedParent = Parent;
             BeginInvoke(new Action(() =>
             {
                 _geometryUpdatePending = false;
-                if (!_disposed && IsHandleCreated && ReferenceEquals(Parent, expectedParent))
+                if (!_disposed && !_resizeSuspended && IsHandleCreated && ReferenceEquals(Parent, expectedParent))
                     ApplyPreviewGeometry();
             }));
         }
@@ -544,12 +581,22 @@ namespace LiteMonitor.ThemeEditor
                     }
                 }
 
-                bool childChanged = _gpuPreview is not null && _gpuPreview.Bounds != PreviewContentBounds;
-                if (_gpuPreview is not null) _gpuPreview.Bounds = PreviewContentBounds;
-                if (updateGpu && _gpuPreview is { IsActive: true, Error: null } &&
-                    (naturalChanged || previousScale != _displayScale || childChanged))
+                Rectangle contentBounds = PreviewContentBounds;
+                bool childChanged = _gpuPreview is not null && _gpuPreview.Bounds != contentBounds;
+                bool needsFullGpuUpdate = updateGpu && _gpuPreview is { IsActive: true, Error: null } &&
+                    (naturalChanged || previousScale != _displayScale);
+                if (needsFullGpuUpdate)
+                {
                     UpdateGpuPreview();
-                Invalidate();
+                }
+                else if (updateGpu && childChanged && _gpuPreview is not null)
+                {
+                    _gpuPreview.Bounds = contentBounds;
+                }
+                if (!IsGpuPreviewActive)
+                {
+                    Invalidate();
+                }
             }
             finally { _isApplyingGeometry = false; }
         }

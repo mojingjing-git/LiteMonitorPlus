@@ -145,7 +145,11 @@ namespace LiteMonitor.src.UI.SettingsPage
         public string DetailText
         {
             get => _lbl.Text;
-            set => _lbl.Text = value;
+            set
+            {
+                if (!string.Equals(_lbl.Text, value, StringComparison.Ordinal))
+                    _lbl.Text = value;
+            }
         }
 
         public FullWidthDetailRow(string text)
@@ -165,7 +169,11 @@ namespace LiteMonitor.src.UI.SettingsPage
                 Dock = DockStyle.Fill,
             };
             Controls.Add(_lbl);
-            Resize += (_, _) => _lbl.MaximumSize = new Size(Width - Padding.Horizontal, 0);
+            Resize += (_, _) =>
+            {
+                var maxSize = new Size(Math.Max(0, Width - Padding.Horizontal), 0);
+                if (_lbl.MaximumSize != maxSize) _lbl.MaximumSize = maxSize;
+            };
         }
     }
 }

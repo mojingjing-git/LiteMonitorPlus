@@ -174,6 +174,7 @@ public sealed class FixedBackgroundInput
     public const int MaximumDimension = 16384;
 
     private readonly byte[] _pixels;
+    private string? _pixelSha256;
 
     private FixedBackgroundInput(
         byte[] pixels,
@@ -191,10 +192,11 @@ public sealed class FixedBackgroundInput
         Dpi = dpi;
         OpaquePixelBounds = opaquePixelBounds;
         ContentVersion = contentVersion;
-        PixelSha256 = Convert.ToHexString(SHA256.HashData(pixels)).ToLowerInvariant();
     }
 
     public ReadOnlyMemory<byte> Bgra8Pixels => _pixels;
+
+    internal byte[] RawPixels => _pixels;
 
     public int Width { get; }
 
@@ -217,7 +219,8 @@ public sealed class FixedBackgroundInput
 
     public string ContentVersion { get; }
 
-    public string PixelSha256 { get; }
+    public string PixelSha256 =>
+        _pixelSha256 ??= Convert.ToHexString(SHA256.HashData(_pixels)).ToLowerInvariant();
 
     public string PixelFormatName => PixelFormat;
 

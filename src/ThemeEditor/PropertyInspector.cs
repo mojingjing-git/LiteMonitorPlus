@@ -24,15 +24,27 @@ namespace LiteMonitor.ThemeEditor
         private ThemeDocumentSession? _session;
         private IReadOnlyList<ThemePropertyDescriptor> _properties = Array.Empty<ThemePropertyDescriptor>();
         private readonly Dictionary<string, List<Control>> _rowsByPath = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, ResetLinkSlot> _resetLinkSlots = new(StringComparer.Ordinal);
         private readonly ToolTip _toolTip = new();
 
+        private sealed class ResetLinkSlot
+        {
+            public ThemePropertyDescriptor Descriptor { get; }
+            public int UnscrolledY { get; }
+            public LinkLabel? Link { get; set; }
+
+            public ResetLinkSlot(ThemePropertyDescriptor descriptor, int unscrolledY, LinkLabel? link)
+            {
+                Descriptor = descriptor;
+                UnscrolledY = unscrolledY;
+                Link = link;
+            }
+        }
+
         /// <summary>
-        /// 文本/数字编辑的提交防抖：逐键提交会让每次按键都跑完整事务链
-        /// （生效值深拷贝、覆盖层双拷贝、事务记录）。
-        /// 一个检查器共用一个定时器 + 一个待提交列表：每行各起一个 Timer 会在
-        /// 结构重建时泄漏并继续点火（Timer 是 Component，不随行控件一起释放）。
+        /// 文本/数字编辑的提交防抖：单级 120ms 合并连续键入，同时避免与预览防抖叠加造成滞后。
         /// </summary>
-        private readonly System.Windows.Forms.Timer _textDebounce = new() { Interval = 250 };
+        private readonly System.Windows.Forms.Timer _textDebounce = new() { Interval = 120 };
 
         /// <summary>待提交的文本编辑（同一行只保留最后一次输入）。</summary>
         private readonly List<(RowState State, string Text)> _pendingTextEdits = new();
@@ -58,10 +70,14 @@ namespace LiteMonitor.ThemeEditor
         public void ApplyDpi(int deviceDpi)
         {
             if (deviceDpi <= 0) return;
+            if (_dpi == deviceDpi && _session is null) return;
 
             _dpi = deviceDpi;
             Padding = new Padding(Scale(12), Scale(8), Scale(12), Scale(8));
-            Rebuild();
+            if (_session is not null)
+            {
+                Rebuild();
+            }
         }
 
         /// <summary>字段被用户编辑（已提交到会话），参数为失效级别。</summary>
@@ -73,6 +89,7 @@ namespace LiteMonitor.ThemeEditor
 
         public PropertyInspector()
         {
+            DoubleBuffered = true;
             AutoScroll = true;
             BackColor = Color.White;
             Padding = new Padding(12, 8, 12, 8);
@@ -387,7 +404,9 @@ namespace LiteMonitor.ThemeEditor
         }
 
         private void Rebuild()
-        {            SuspendLayout();
+        {
+            using IDisposable redrawScope = DwmWindowChromeHelper.SuspendDrawing(this);
+            SuspendLayout();
             try
             {
                 _toolTip.RemoveAll();
@@ -399,9 +418,11 @@ namespace LiteMonitor.ThemeEditor
                 }
 
                 _rowsByPath.Clear();
+                _resetLinkSlots.Clear();
 
                 int y = Padding.Top;
                 string? lastGroup = null;
+                bool styleNativeEditors = !SystemInformation.HighContrast;
 
                 foreach (ThemePropertyDescriptor p in _properties)
                 {
@@ -436,7 +457,7 @@ namespace LiteMonitor.ThemeEditor
                     Controls.Add(nameLabel);
                     var rows = new List<Control> { nameLabel };
 
-                    Control editor = BuildEditor(p);
+                    Control editor = BuildEditor(p, styleNativeEditors);
                     editor.Location = new Point(Padding.Left + Scale(96), rowY);
                     editor.Width = Math.Max(Scale(80), Width - Padding.Horizontal - Scale(96));
                     editor.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
@@ -444,22 +465,18 @@ namespace LiteMonitor.ThemeEditor
                     rows.Add(editor);
                     y += editor.Height + Scale(4);
 
-                    // 恢复默认按钮（有显式覆盖时才显示）
-                    var resetLink = new LinkLabel
+                    // 恢复默认按钮按需创建（仅存在显式覆盖时分配 Win32 LinkLabel 句柄，未覆盖行不白建 HWND）
+                    int linkY = y;
+                    LinkLabel? resetLink = null;
+                    if (_session is not null && _session.HasOverride(p.JsonPath))
                     {
-                        Text = "恢复默认",
-                        Location = new Point(Padding.Left + Scale(96), y),
-                        Size = new Size(Scale(64), Scale(18)),
-                        AutoSize = false,
-                        Font = s_smallFont,
-                        Tag = p,
-                        Visible = _session!.HasOverride(p.JsonPath),
-                    };
-                    resetLink.LinkClicked += (_, _) => ResetToDefault(p);
-                    Controls.Add(resetLink);
-                    rows.Add(resetLink);
+                        resetLink = CreateResetLink(p, linkY);
+                        Controls.Add(resetLink);
+                        rows.Add(resetLink);
+                    }
+                    _resetLinkSlots[p.JsonPath] = new ResetLinkSlot(p, linkY, resetLink);
                     _rowsByPath[p.JsonPath] = rows;
-                    y += resetLink.Height + Scale(6);
+                    y += Scale(18) + Scale(6);
 
                     // 共享基础设置显式标注（布局/字体/调色板与 GPU 材质协同生效）
                     if (p.Scope.HasFlag(ThemePropertyScope.Shared))
@@ -515,12 +532,28 @@ namespace LiteMonitor.ThemeEditor
                 ResumeLayout(performLayout: true);
             }
 
-            ApplyRowColors();
             DwmWindowChromeHelper.ApplyControlTreeScrollBarTheme(this, _palette.IsDark);
-            RefreshValues();
         }
 
-        private Control BuildEditor(ThemePropertyDescriptor p)
+        private LinkLabel CreateResetLink(ThemePropertyDescriptor p, int unscrolledY)
+        {
+            var resetLink = new LinkLabel
+            {
+                Text = "恢复默认",
+                Location = new Point(Padding.Left + Scale(96) + AutoScrollPosition.X, unscrolledY + AutoScrollPosition.Y),
+                Size = new Size(Scale(64), Scale(18)),
+                AutoSize = false,
+                Font = s_smallFont,
+                ForeColor = _palette.Primary,
+                LinkColor = _palette.Primary,
+                Tag = p,
+                Visible = true,
+            };
+            resetLink.LinkClicked += (_, _) => ResetToDefault(p);
+            return resetLink;
+        }
+
+        private Control BuildEditor(ThemePropertyDescriptor p, bool styleNativeEditors)
         {
             switch (p.EditorKind)
             {
@@ -530,6 +563,12 @@ namespace LiteMonitor.ThemeEditor
                     {
                         Font = s_monoFont,
                     };
+                    if (styleNativeEditors)
+                    {
+                        box.BackColor = _palette.InputBg;
+                        box.ForeColor = _palette.TextMain;
+                        box.BorderStyle = BorderStyle.FixedSingle;
+                    }
                     var state = new RowState(p, box, _session, OnRowCommitted, QueueTextEdit);
                     box.Tag = state;
                     box.TextChanged += (_, _) => state.CommitText();
@@ -546,6 +585,12 @@ namespace LiteMonitor.ThemeEditor
                 case ThemePropertyEditorKind.Number:
                 {
                     var box = new TextBox { Font = s_monoFont };
+                    if (styleNativeEditors)
+                    {
+                        box.BackColor = _palette.InputBg;
+                        box.ForeColor = _palette.TextMain;
+                        box.BorderStyle = BorderStyle.FixedSingle;
+                    }
                     var state = new RowState(p, box, _session, OnRowCommitted, QueueTextEdit);
                     if (p.Minimum is double min) _toolTip.SetToolTip(box, $"范围 [{min}, {p.Maximum}]");
                     box.Tag = state;
@@ -563,6 +608,10 @@ namespace LiteMonitor.ThemeEditor
                 case ThemePropertyEditorKind.Boolean:
                 {
                     var check = new CheckBox { Height = 24, Text = string.Empty };
+                    if (styleNativeEditors)
+                    {
+                        check.ForeColor = _palette.TextMain;
+                    }
                     var state = new RowState(p, check, _session, OnRowCommitted);
                     check.Tag = state;
                     check.CheckedChanged += (_, _) => state.CommitCheck();
@@ -577,6 +626,12 @@ namespace LiteMonitor.ThemeEditor
                         DrawMode = SystemInformation.HighContrast ? DrawMode.Normal : DrawMode.OwnerDrawFixed,
                         ItemHeight = Scale(18)
                     };
+                    if (styleNativeEditors)
+                    {
+                        combo.BackColor = _palette.InputBg;
+                        combo.ForeColor = _palette.TextMain;
+                        combo.FlatStyle = FlatStyle.Flat;
+                    }
                     if (p.Choices is not null)
                     {
                         foreach (string choice in p.Choices) combo.Items.Add(choice);
@@ -606,6 +661,12 @@ namespace LiteMonitor.ThemeEditor
                 default:
                 {
                     var box = new TextBox();
+                    if (styleNativeEditors)
+                    {
+                        box.BackColor = _palette.InputBg;
+                        box.ForeColor = _palette.TextMain;
+                        box.BorderStyle = BorderStyle.FixedSingle;
+                    }
                     var state = new RowState(p, box, _session, OnRowCommitted, QueueTextEdit);
                     box.Tag = state;
                     box.TextChanged += (_, _) => state.CommitText();
@@ -645,7 +706,14 @@ namespace LiteMonitor.ThemeEditor
                 _session.Draft.BuildFonts();
             }
 
-            RefreshOverrideBadges();
+            if (p.SideEffects is null)
+            {
+                RefreshOverrideBadge(p.JsonPath);
+            }
+            else
+            {
+                RefreshOverrideBadges();
+            }
             if (ChangesPropertyStructure(p))
             {
                 // 结构变更会让宿主整体重绑检查器（销毁并重建全部行控件）。
@@ -683,14 +751,32 @@ namespace LiteMonitor.ThemeEditor
 
             foreach (ThemePropertyDescriptor p in _properties)
             {
-                if (!_rowsByPath.TryGetValue(p.JsonPath, out List<Control>? rows)) continue;
-                foreach (Control row in rows)
+                RefreshOverrideBadge(p.JsonPath);
+            }
+        }
+
+        private void RefreshOverrideBadge(string jsonPath)
+        {
+            if (_session is null) return;
+            if (!_resetLinkSlots.TryGetValue(jsonPath, out ResetLinkSlot? slot)) return;
+
+            bool hasOverride = _session.HasOverride(jsonPath);
+            if (slot.Link is null)
+            {
+                if (!hasOverride) return;
+                LinkLabel link = CreateResetLink(slot.Descriptor, slot.UnscrolledY);
+                slot.Link = link;
+                Controls.Add(link);
+                if (_rowsByPath.TryGetValue(jsonPath, out List<Control>? rows))
                 {
-                    if (row is LinkLabel link && link.Tag is ThemePropertyDescriptor)
-                    {
-                        link.Visible = _session.HasOverride(p.JsonPath);
-                    }
+                    rows.Add(link);
                 }
+                return;
+            }
+
+            if (slot.Link.Visible != hasOverride)
+            {
+                slot.Link.Visible = hasOverride;
             }
         }
 
@@ -734,18 +820,33 @@ namespace LiteMonitor.ThemeEditor
                     switch (_editor)
                     {
                         case TextBox box:
-                            box.Text = value as string ?? Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
+                        {
+                            string nextText = value as string ?? Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
+                            if (!string.Equals(box.Text, nextText, StringComparison.Ordinal))
+                            {
+                                box.Text = nextText;
+                            }
                             break;
+                        }
                         case CheckBox check:
-                            check.Checked = value is true;
+                        {
+                            bool nextChecked = value is true;
+                            if (check.Checked != nextChecked)
+                            {
+                                check.Checked = nextChecked;
+                            }
                             break;
+                        }
                         case ComboBox combo:
                         {
                             string? text = Convert.ToString(
                                 value,
                                 System.Globalization.CultureInfo.InvariantCulture);
                             int index = text is null ? -1 : FindChoiceIndex(combo, text);
-                            combo.SelectedIndex = index;
+                            if (combo.SelectedIndex != index)
+                            {
+                                combo.SelectedIndex = index;
+                            }
                             break;
                         }
                     }
