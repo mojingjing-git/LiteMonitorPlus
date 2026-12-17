@@ -83,6 +83,27 @@ float SdRoundedBox(float2 p, float2 halfSize, float radius)
     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
 }
 
+// Optical height field for thick glass bevels.
+// The silhouette SDF keeps a small corner radius, but its inset contours turn into sharp
+// 45-degree creases once the bevel is wider than that radius, which shows up as
+// "picture frame" miter seams in refraction and shading. The optical field widens the
+// corner radius to at least the bevel width, so every contour inside the bevel band stays
+// round and the gradient stays continuous.
+float SdGlassOptical(float2 p, float2 halfSize, float cornerRadius, float bevelWidth)
+{
+    return SdRoundedBox(p, halfSize, max(cornerRadius, bevelWidth));
+}
+
+float2 GradGlassOptical(float2 p, float2 halfSize, float cornerRadius, float bevelWidth)
+{
+    float r = clamp(max(cornerRadius, bevelWidth), 0.0, min(halfSize.x, halfSize.y));
+    float2 q = abs(p) - (halfSize - r);
+    float2 g = (q.x > 0.0 && q.y > 0.0)
+        ? normalize(q)
+        : (q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0));
+    return g * float2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
+}
+
 // Symmetric 45-degree chamfered octagon SDF (for Cyber HUD, VaporSynth, NixieBrass)
 float SdChamferBox(float2 p, float2 halfSize, float cut)
 {

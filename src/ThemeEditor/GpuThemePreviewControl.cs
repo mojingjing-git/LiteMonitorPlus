@@ -654,11 +654,12 @@ public sealed class GpuThemePreviewControl : Control
         {
             if (_runtimeSettings.BackdropMode != BackdropSourceMode.Procedural)
             {
+                int overscan = GpuRenderGraph.OverscanPx;
                 FixedBackgroundInput synthetic = WallpaperBackdropService.CreateSyntheticStudioWallpaper(
-                    Math.Max(64, Width) + 64,
-                    Math.Max(64, Height) + 64,
+                    Math.Max(64, Width) + overscan * 2,
+                    Math.Max(64, Height) + overscan * 2,
                     _studioBackdropPreset);
-                synthetic.AbsoluteScreenBounds = new Rectangle(-32, -32, synthetic.Width, synthetic.Height);
+                synthetic.AbsoluteScreenBounds = new Rectangle(-overscan, -overscan, synthetic.Width, synthetic.Height);
                 if (_renderer.TrySetFixedBackground(synthetic, out _, out _))
                 {
                     _renderer.SetStudioCanvas(StudioCanvasMode.BackdropSurface);

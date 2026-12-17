@@ -18,6 +18,13 @@ public enum SparklineStyle
     Bars = 2
 }
 
+/// <summary>液态玻璃布局：整块面板或逐卡片独立悬浮玻璃。</summary>
+public enum GlassLayout
+{
+    Panel = 0,
+    Floating = 1
+}
+
 /// <summary>
 /// 经由 <see cref="ThemeSchemaRegistry"/> 解析后的不可变 GPU 渲染运行参数。
 /// 所有 6 大着色器家族统一消费主题调色板与开放式光学/后处理/布局参数。
@@ -60,6 +67,8 @@ public sealed record MaterialRuntimeSettings(
     public ShaderFamily Family { get; init; } = ShaderFamily.LiquidGlass;
     public BackdropSourceMode BackdropMode { get; init; } = BackdropSourceMode.Wallpaper;
     public GroupHeaderPlacement HeaderPlacement { get; init; } = GroupHeaderPlacement.Outside;
+    public GlassLayout GlassLayout { get; init; } = GlassLayout.Panel;
+    public float TextVibrancy { get; init; }
     public float SurfaceMarginDip { get; init; } = 14f;
     public float CardRadius { get; init; } = 14f;
     public float SquircleExponent { get; init; } = 4.6f;
@@ -294,7 +303,11 @@ public sealed record MaterialRuntimeSettings(
         {
             Family = family,
             BackdropMode = backdropMode,
-            HeaderPlacement = ReadHeaderPlacement(parameters),
+            HeaderPlacement = family == ShaderFamily.LiquidGlass && !toolbar && ReadGlassLayout(parameters) == GlassLayout.Floating
+                ? GroupHeaderPlacement.Inside
+                : ReadHeaderPlacement(parameters),
+            GlassLayout = family == ShaderFamily.LiquidGlass && !toolbar ? ReadGlassLayout(parameters) : GlassLayout.Panel,
+            TextVibrancy = family == ShaderFamily.LiquidGlass ? ReadSingle(parameters, "textVibrancy", 0f, 0, 1) : 0f,
             SurfaceMarginDip = ReadSingle(parameters, "surfaceMargin", defaultSurfaceMargin, 0, 32),
             CardRadius = ReadSingle(parameters, "cardRadius", cardRadiusDefault, 0, 32),
             SquircleExponent = ReadSingle(parameters, "squircleExponent", 4.6f, 2f, 6f),
@@ -459,6 +472,20 @@ public sealed record MaterialRuntimeSettings(
             "chamfer" => ForegroundBarShape.Chamfer,
             _ => ForegroundBarShape.Round
         };
+    }
+
+    private static GlassLayout ReadGlassLayout(
+        IReadOnlyDictionary<string, JsonElement> values)
+    {
+        if (!values.TryGetValue("glassLayout", out JsonElement value) ||
+            value.ValueKind != JsonValueKind.String)
+        {
+            return GlassLayout.Panel;
+        }
+
+        return string.Equals(value.GetString()?.Trim(), "floating", StringComparison.OrdinalIgnoreCase)
+            ? GlassLayout.Floating
+            : GlassLayout.Panel;
     }
 
     private static GroupHeaderPlacement ReadHeaderPlacement(

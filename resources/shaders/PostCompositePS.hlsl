@@ -70,19 +70,25 @@ float4 PSMain(FullscreenVSOut input) : SV_Target0
         float coarseLuma = PrepRect.w > 0.5
             ? Luminance(BlurCoarseTex.SampleLevel(LinearClamp, SurfacePxToPrepUv(px), 0).rgb)
             : Luminance(linCol);
-        float lightInk = smoothstep(0.46, 0.62, coarseLuma) * OpticsC.z;
+        float lightInk = GlassDaylightAmount(coarseLuma, OpticsC.z);
 
-        // Subtle localized legibility boost on mid-tone backdrops (gentle since D2D already draws clean text shadows)
+        // Soft localized legibility halo on mid-tone backdrops: an 8-tap ring slightly below the
+        // glyphs darkens the glass just around typography instead of a hard offset drop shadow.
         float2 texel = 1.0 / max(SurfaceInfo.xy, float2(1.0, 1.0));
         float2 shStep = float2(1.0, 1.0) * dpi * texel;
+        float2 shWide = float2(1.8, 1.8) * dpi * texel;
         float2 shBias = float2(0.0, -0.75 * dpi) * texel;
         float shA = 0.0;
         shA += ForegroundColorTex.SampleLevel(LinearClamp, fgUv + shBias + float2(-shStep.x, -shStep.y), 0).a;
         shA += ForegroundColorTex.SampleLevel(LinearClamp, fgUv + shBias + float2( shStep.x, -shStep.y), 0).a;
         shA += ForegroundColorTex.SampleLevel(LinearClamp, fgUv + shBias + float2(-shStep.x,  shStep.y), 0).a;
         shA += ForegroundColorTex.SampleLevel(LinearClamp, fgUv + shBias + float2( shStep.x,  shStep.y), 0).a;
-        shA = saturate(shA * 0.25) * (1.0 - fgA * 0.90);
-        float shadowOpacity = shA * lerp(0.18, 0.0, lightInk) * OpticsC.z;
+        shA += ForegroundColorTex.SampleLevel(LinearClamp, fgUv + shBias + float2(-shWide.x, 0.0), 0).a;
+        shA += ForegroundColorTex.SampleLevel(LinearClamp, fgUv + shBias + float2( shWide.x, 0.0), 0).a;
+        shA += ForegroundColorTex.SampleLevel(LinearClamp, fgUv + shBias + float2(0.0, -shWide.y), 0).a;
+        shA += ForegroundColorTex.SampleLevel(LinearClamp, fgUv + shBias + float2(0.0,  shWide.y), 0).a;
+        shA = saturate(shA * 0.125) * (1.0 - fgA * 0.90);
+        float shadowOpacity = shA * lerp(0.22, 0.0, lightInk) * OpticsC.z;
         linCol *= (1.0 - shadowOpacity);
 
         // Per-region ink flip over bright/white windows (neutral -> Apple charcoal; semantic -> vibrant daylight jewel tones)
@@ -105,6 +111,22 @@ float4 PSMain(FullscreenVSOut input) : SV_Target0
 
             float3 daylightFgSrgb = lerp(deepColorSrgb, darkInkSrgb, isNeutral);
             fgStraightSrgb = lerp(fgStraightSrgb, daylightFgSrgb, lightInk);
+        }
+
+        // Text vibrancy: neutral typography and tracks blend with the glass beneath them
+        // (plus-lighter), so labels pick up the backdrop hue the way Apple vibrant labels do.
+        // Semantic colors and flipped dark ink stay untouched.
+        float textVib = saturate(GlassParams.y);
+        if (textVib > 0.001 && fgA > 0.001)
+        {
+            float vMax = max(fgStraightSrgb.r, max(fgStraightSrgb.g, fgStraightSrgb.b));
+            float vMin = min(fgStraightSrgb.r, min(fgStraightSrgb.g, fgStraightSrgb.b));
+            float vNeutral = 1.0 - smoothstep(0.10, 0.26, vMax - vMin);
+            float vLight = smoothstep(0.35, 0.70, vMax);
+            float3 fgLinV = SrgbToLinear(fgStraightSrgb);
+            float3 plusLighter = saturate(fgLinV * 0.92 + linCol * 0.75);
+            float vWeight = textVib * vNeutral * vLight * (1.0 - lightInk);
+            fgStraightSrgb = LinearToSrgb(lerp(fgLinV, plusLighter, vWeight));
         }
     }
 

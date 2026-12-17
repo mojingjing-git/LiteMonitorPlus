@@ -59,6 +59,7 @@ public struct RenderGraphFrameConstants
     public Vector4 CanvasBackdrop; // rgb=canvas sRGB, w=StudioCanvasMode
     public Vector4 KawaseParams;   // texelX, texelY, offsetScale, threshold
     public Vector4 HdrParams;      // x=isHdrLive(0/1), y=sdrWhiteScale, z=0, w=0
+    public Vector4 GlassParams;    // x=glassLayout(0=Panel,1=Floating), y=textVibrancy, z=1+foregroundPrimaryLuminance (0=unknown), w=0
 }
 
 public static class RenderGraphConstantsBuilder
@@ -216,8 +217,32 @@ public static class RenderGraphConstantsBuilder
             PaletteAccent = ToVector4(settings.PaletteAccent),
             CanvasBackdrop = new Vector4(canvasColor.R, canvasColor.G, canvasColor.B, (float)canvasMode),
             KawaseParams = Vector4.Zero,
-            HdrParams = new Vector4(isHdrBackdrop ? 1f : 0f, Math.Clamp(hdrSdrWhiteScale, 0.25f, 12.5f), 0f, 0f)
+            HdrParams = new Vector4(
+                isHdrBackdrop ? 1f : 0f,
+                Math.Clamp(hdrSdrWhiteScale, 0.25f, 12.5f),
+                0f,
+                0f),
+            GlassParams = new Vector4(
+                settings.GlassLayout == GlassLayout.Floating ? 1f : 0f,
+                Math.Clamp(settings.TextVibrancy, 0f, 1f),
+                1f + ForegroundLuminance(settings.ForegroundTheme.Primary),
+                0f)
         };
+    }
+
+    /// <summary>主前景文字的线性相对亮度（0..1），供玻璃材质判断自适应护底方向。</summary>
+    private static float ForegroundLuminance(RgbaColor c)
+    {
+        static float ToLinear(float v)
+        {
+            float x = Math.Clamp(v, 0f, 1f);
+            return x <= 0.04045f ? x / 12.92f : MathF.Pow((x + 0.055f) / 1.055f, 2.4f);
+        }
+
+        return Math.Clamp(
+            0.2126f * ToLinear(c.R) + 0.7152f * ToLinear(c.G) + 0.0722f * ToLinear(c.B),
+            0f,
+            1f);
     }
 
     private static Vector4 ToVector4(RgbaColor c) => new(c.R, c.G, c.B, c.A);

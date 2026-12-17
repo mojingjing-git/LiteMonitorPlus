@@ -398,21 +398,41 @@ namespace LiteMonitor.Tests
         }
 
         // ============================================================
-        // 10 个内置 GPU 主题的只读往返与零废弃字段契约
+        // 30 个内置 GPU 主题的只读往返与零废弃字段契约
         // ============================================================
 
         private static readonly string[] BuiltInGpuThemeNames =
         {
             "CosmicAurora_Nebula_GPU",
+            "CyberHud_ArcticOps",
+            "CyberHud_BiohazardAcid",
             "CyberHud_Crimson",
+            "CyberHud_MechaTricolor",
             "CyberPunk_GPU",
+            "FrostedMinimal_BauhausPrimary",
             "FrostedMinimal_Dark",
             "FrostedMinimal_Light",
+            "FrostedMinimal_NordicFjord",
+            "FrostedMinimal_OledVoidLime",
+            "FrostedMinimal_WashiVermilion",
+            "LiquidGlass_AmberHoney",
             "LiquidGlass_GPU",
+            "LiquidGlass_GlacierPrism",
+            "LiquidGlass_ObsidianSmoke",
+            "LiquidGlass_RoseQuartz",
+            "NixieBrass_RoseGoldAtelier",
+            "NixieBrass_VerdigrisCopper",
+            "NixieBrass_VfdTealGunmetal",
             "NixieTube_Brass_GPU",
             "RetroCRT_Amber",
+            "RetroCRT_CommodoreBlue",
+            "RetroCRT_PaperWhiteP4",
             "RetroCRT_Phosphor_GPU",
-            "VaporSynth_GPU"
+            "RetroCRT_RedSonar",
+            "VaporSynth_GPU",
+            "VaporSynth_MiamiSunset",
+            "VaporSynth_PastelDreamwave",
+            "VaporSynth_TronGrid"
         };
 
         [Fact]

@@ -282,8 +282,8 @@
 
 | 分组 | 代表参数 | 语义说明 |
 | --- | --- | --- |
-| 背景与布局 | `backdropMode`、`headerPlacement`、`surfaceMargin`、`cornerRadius`、`cardRadius`、`squircleExponent`、`glassStyle` | 控制背景源（`none`/`procedural`/`wallpaper`/`live`）、组标题位置（`inside`/`outside`）、DirectComposition 外阴影留白及几何圆角 |
-| 玻璃光学 | `thickness`、`ior`、`refraction`、`dispersion`、`blurRadius`、`fogStrength`、`clearCenterRatio`、`vibrancy`、`surfaceOpacity`、`tintStrength`、`adaptiveContrast`、`causticStrength` | 驱动 3D 凸面弯月面斯涅尔折射、RGB 色散、Dual Kawase 模糊金字塔与亮暗壁纸自适应对比保护 |
+| 背景与布局 | `backdropMode`、`headerPlacement`、`surfaceMargin`、`cornerRadius`、`cardRadius`、`squircleExponent`、`glassStyle`、`glassLayout` | 控制背景源（`none`/`procedural`/`wallpaper`/`live`）、组标题位置（`inside`/`outside`）、液态玻璃整板/悬浮布局、DirectComposition 外阴影留白及几何圆角 |
+| 玻璃光学 | `thickness`、`ior`、`refraction`、`dispersion`、`blurRadius`、`fogStrength`、`clearCenterRatio`、`vibrancy`、`surfaceOpacity`、`tintStrength`、`adaptiveContrast`、`causticStrength`、`textVibrancy` | 驱动 3D 凸面弯月面斯涅尔折射、RGB 色散、Dual Kawase 模糊金字塔、亮暗壁纸自适应对比保护与中性色文字随背景染色 |
 | 光照与泛光 | `highlight`、`counterHighlight`、`pointerLight`、`shadow`、`shadowRadius`、`glow`、`bloomIntensity`、`bloomThreshold`、`bloomRadius`、`ambientRatio`、`panelOpacity` | 驱动双瓣高光、指针高光、外投影与线性空间 HDR Dual Kawase 泛光 |
 | 家族专属 | `metalBrush`、`circuitIntensity`、`gridIntensity`、`gridSpeed`、`tubeSpecular`、`cathodeMesh`、`scanlineIntensity`、`phosphorMask`、`crtCurvature`、`vignetteStrength`、`flickerStrength` | 分别作用于 `cyber_hud`、`vapor_synth`、`nixie_brass` 与 `crt_terminal` 独立着色器 |
 | 前景与趋势 | `barShape`、`barHighlight`、`barSegments`、`barSegmentGap`、`barGlow`、`barHeightScale`、`sparklineEnabled`、`sparklineStyle`、`sparklineHeight`、`sparklineGlow` | 驱动 Direct2D 1.1 进度条形态、自发光与 `area`/`line`/`bars` 实时迷你趋势图 |
@@ -296,6 +296,13 @@
 
 - `standard`：标准玻璃卡片面板。
 - `floatingtoolbar`：悬浮胶囊工具条玻璃，圆角夹紧至 `min(宽, 高) / 2` 并省略卡片内部分割线。
+
+`glassLayout` 适用于 `liquid_glass` 的 `standard` 形态，取 `panel`（缺省）或 `floating`：
+
+- `panel`：整块玻璃面板承载全部分组卡片，卡片为面板内的嵌套胶囊。
+- `floating`：外层面板透明，每组卡片是一块独立悬浮的玻璃，圆角取 `cardRadius`，`color.groupBackground` 作为卡片玻璃的薄染层；卡片间隙只绘制投影，分组标题位置自动收口为 `inside` 以避免标题裸浮于透明区。
+
+`textVibrancy`（0–1，缺省 0）仅作用于 `liquid_glass`：中性色前景（文字、轨道）与玻璃下方颜色做加亮混色，语义色与翻转后的深色墨迹不受影响。
 
 ### 4.5 `motion`：动效参数
 
@@ -333,6 +340,7 @@
 | 参数不是数值或不是有限数 | 采用材质缺省值。 |
 | 数值超出取值域 | 夹取到区间边界。 |
 | `glassStyle` 未知 | 回落到 `standard`。 |
+| `glassLayout` 缺失或 `glassStyle = floatingtoolbar` | 按 `panel` 处理。 |
 
 ⇒ 通过致命校验的 `rendering` 段，其材质参数最终一定落在取值域内。
 

@@ -20,7 +20,7 @@ namespace LiteMonitor.Rendering.Gpu.Pipeline;
 /// </summary>
 internal sealed class GpuRenderGraph : IDisposable
 {
-    public const int OverscanPx = 32;
+    public const int OverscanPx = 64;
 
     private readonly D3D11DeviceService _deviceService;
     private readonly GpuResourceLedger _ledger;

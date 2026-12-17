@@ -34,6 +34,7 @@ cbuffer RenderGraphFrameConstants : register(b0)
     float4 CanvasBackdrop; // rgb=studio canvas sRGB, w=compositeMode (0=DCompPremul, 1=OpaqueColor, 2=Checker, 3=OpaquePrepBg)
     float4 KawaseParams;   // x=texelX, y=texelY, z=offsetScale, w=threshold
     float4 HdrParams;      // x=isHdrLive(0/1), y=sdrWhiteScale(1.0=80nit, 2.5=200nit), z=0, w=0
+    float4 GlassParams;    // x=glassLayout(0=Panel,1=Floating), y=textVibrancy(0..1), z=1+foregroundPrimaryLuminance (0=unknown), w=0
 };
 
 struct FullscreenVSOut
@@ -66,6 +67,14 @@ float2 ResolveLightDir(float2 surfacePx, float2 panelCenter, float2 panelHalfSiz
     float normScale = max(min(panelHalfSize.x, panelHalfSize.y), 1.0);
     float2 ptrDir = normalize(delta / normScale + float2(1e-4, -1e-4));
     return normalize(lerp(baseDir, ptrDir, ptrAmt * 0.65));
+}
+
+// Clear Liquid Glass daylight switch shared by the material pass (daylight crystal lift)
+// and the post pass (dark ink flip). Both passes must agree so glass and typography flip
+// together; below the switch the material keeps a smoked scrim for light typography.
+float GlassDaylightAmount(float backdropLuma, float adaptiveContrast)
+{
+    return smoothstep(0.50, 0.58, backdropLuma) * saturate(adaptiveContrast);
 }
 
 #endif

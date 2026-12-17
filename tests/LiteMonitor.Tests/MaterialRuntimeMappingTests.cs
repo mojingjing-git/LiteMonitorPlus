@@ -414,6 +414,75 @@ public sealed class MaterialRuntimeMappingTests
         Assert.Equal(expectedPanelX[11], layout.Constants.Panel11.X);
     }
 
+    [Fact]
+    public void FloatingGlassLayoutAndTextVibrancyParseForLiquidGlass()
+    {
+        ThemeRenderingConfig configuration = new()
+        {
+            Backend = ThemeRenderingConfig.GpuBackend,
+            Family = "liquid_glass",
+            Material = ThemeRenderingConfig.LiquidGlassMaterial,
+            Parameters = new Dictionary<string, JsonElement>
+            {
+                ["backdropMode"] = JsonSerializer.SerializeToElement("wallpaper"),
+                ["glassLayout"] = JsonSerializer.SerializeToElement("floating"),
+                ["headerPlacement"] = JsonSerializer.SerializeToElement("outside"),
+                ["textVibrancy"] = JsonSerializer.SerializeToElement(0.6)
+            }
+        };
+
+        Assert.Empty(configuration.Validate());
+        MaterialRuntimeSettings settings = MaterialRuntimeSettings.Create(configuration, MaterialKind.LiquidGlass);
+
+        Assert.Equal(GlassLayout.Floating, settings.GlassLayout);
+        Assert.Equal(GroupHeaderPlacement.Inside, settings.HeaderPlacement);
+        Assert.Equal(0.6f, settings.TextVibrancy, 3);
+    }
+
+    [Fact]
+    public void GlassLayoutDefaultsToPanelAndRejectsUnknownValues()
+    {
+        ThemeRenderingConfig defaults = new()
+        {
+            Backend = ThemeRenderingConfig.GpuBackend,
+            Family = "liquid_glass",
+            Material = ThemeRenderingConfig.LiquidGlassMaterial,
+            Parameters = new Dictionary<string, JsonElement>
+            {
+                ["backdropMode"] = JsonSerializer.SerializeToElement("wallpaper")
+            }
+        };
+        MaterialRuntimeSettings settings = MaterialRuntimeSettings.Create(defaults, MaterialKind.LiquidGlass);
+        Assert.Equal(GlassLayout.Panel, settings.GlassLayout);
+        Assert.Equal(0f, settings.TextVibrancy);
+
+        defaults.Parameters["glassLayout"] = JsonSerializer.SerializeToElement("stacked");
+        defaults.Parameters["textVibrancy"] = JsonSerializer.SerializeToElement(1.5);
+        IReadOnlyList<string> errors = defaults.Validate();
+        Assert.Contains(errors, error => error.Contains("glassLayout", StringComparison.Ordinal));
+        Assert.Contains(errors, error => error.Contains("textVibrancy", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void GlassLayoutIsIgnoredOutsideLiquidGlass()
+    {
+        ThemeRenderingConfig configuration = new()
+        {
+            Backend = ThemeRenderingConfig.GpuBackend,
+            Family = "frosted_minimal",
+            Material = ThemeRenderingConfig.LiquidGlassMaterial,
+            Parameters = new Dictionary<string, JsonElement>
+            {
+                ["glassLayout"] = JsonSerializer.SerializeToElement("floating"),
+                ["textVibrancy"] = JsonSerializer.SerializeToElement(0.8)
+            }
+        };
+        MaterialRuntimeSettings settings = MaterialRuntimeSettings.Create(configuration, MaterialKind.LiquidGlass);
+
+        Assert.Equal(GlassLayout.Panel, settings.GlassLayout);
+        Assert.Equal(0f, settings.TextVibrancy);
+    }
+
     private static ThemeRenderingConfig Configuration(string material, string preset) =>
         new()
         {

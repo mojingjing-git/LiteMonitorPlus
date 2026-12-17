@@ -266,11 +266,12 @@ public static class OffscreenThemeRenderer
 
             if (wantsSyntheticWallpaper && settings.BackdropMode != BackdropSourceMode.Procedural)
             {
+                int overscan = GpuRenderGraph.OverscanPx;
                 FixedBackgroundInput synthetic = WallpaperBackdropService.CreateSyntheticStudioWallpaper(
-                    surfaceW + 64,
-                    surfaceH + 64,
+                    surfaceW + overscan * 2,
+                    surfaceH + overscan * 2,
                     mode);
-                synthetic.AbsoluteScreenBounds = new Rectangle(-32, -32, synthetic.Width, synthetic.Height);
+                synthetic.AbsoluteScreenBounds = new Rectangle(-overscan, -overscan, synthetic.Width, synthetic.Height);
                 renderer.TrySetFixedBackground(synthetic, out _, out _);
             }
 
@@ -295,11 +296,12 @@ public static class OffscreenThemeRenderer
         // transparent fallback
         if (settings.Family == ShaderFamily.LiquidGlass && settings.BackdropMode != BackdropSourceMode.Procedural)
         {
+            int overscan = GpuRenderGraph.OverscanPx;
             FixedBackgroundInput synthetic = WallpaperBackdropService.CreateSyntheticStudioWallpaper(
-                surfaceW + 64,
-                surfaceH + 64,
+                surfaceW + overscan * 2,
+                surfaceH + overscan * 2,
                 "vibrant");
-            synthetic.AbsoluteScreenBounds = new Rectangle(-32, -32, synthetic.Width, synthetic.Height);
+            synthetic.AbsoluteScreenBounds = new Rectangle(-overscan, -overscan, synthetic.Width, synthetic.Height);
             renderer.TrySetFixedBackground(synthetic, out _, out _);
         }
         renderer.SetStudioCanvas(StudioCanvasMode.TransparentPremultiplied);

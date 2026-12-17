@@ -1,0 +1,83 @@
+{
+  "version": 5,
+  "name": "Bauhaus Primary",
+  "author": "LiteMonitor++",
+  "font": {
+    "family": "Bahnschrift",
+    "valueFamily": "Bahnschrift",
+    "title": 13.0,
+    "group": 10.0,
+    "item": 9.5,
+    "value": 12.0,
+    "bold": true
+  },
+  "layout": {
+    "width": 276,
+    "rowHeight": 38,
+    "padding": 12,
+    "cornerRadius": 0,
+    "groupRadius": 0,
+    "groupPadding": 9,
+    "groupSpacing": 12,
+    "groupBottom": 0,
+    "itemGap": 6,
+    "groupTitleOffset": 6,
+    "barStyle": 0
+  },
+  "color": {
+    "background": "#EFEBE0",
+    "groupBackground": "#FAF7EF",
+    "border": "#111111",
+    "shadow": "rgba(0,0,0,0)",
+    "textTitle": "#111111",
+    "textGroup": "#D62828",
+    "textPrimary": "#111111",
+    "textSecondary": "#5A5650",
+    "barBackground": "#DCD6C8",
+    "barLow": "#1D4ED8",
+    "barMid": "#F5B700",
+    "barHigh": "#D62828",
+    "valueSafe": "#1D4ED8",
+    "valueWarn": "#B98A00",
+    "valueCrit": "#D62828"
+  },
+  "rendering": {
+    "version": 1,
+    "backend": "gpu",
+    "family": "frosted_minimal",
+    "material": "liquid_glass",
+    "parameters": {
+      "backdropMode": "none",
+      "headerPlacement": "inside",
+      "surfaceMargin": 18,
+      "cornerRadius": 0,
+      "cardRadius": 0,
+      "squircleExponent": 2.0,
+      "outlineWidth": 2.5,
+      "panelOpacity": 1.0,
+      "blurRadius": 0,
+      "highlight": 0,
+      "counterHighlight": 0,
+      "pointerLight": 0,
+      "shadow": 0.22,
+      "shadowRadius": 3,
+      "glow": 0,
+      "bloomIntensity": 0,
+      "barShape": "square",
+      "barHighlight": 0,
+      "barSegments": 0,
+      "barGlow": 0,
+      "barHeightScale": 1.35,
+      "sparklineEnabled": true,
+      "sparklineStyle": "bars",
+      "sparklineHeight": 14,
+      "sparklineGlow": 0
+    },
+    "motion": {
+      "motionEnabled": false,
+      "targetFps": 30,
+      "stateTransitionMs": 120,
+      "scannerPeriodMs": 0
+    }
+  }
+}

@@ -531,6 +531,7 @@ public sealed class WallpaperBackdropService : IDisposable
                 DrawSoftOrb(g, w * 0.82f, h * 0.32f, w * 0.40f, Color.FromArgb(150, 255, 168, 210));
                 DrawSoftOrb(g, w * 0.54f, h * 0.78f, w * 0.48f, Color.FromArgb(155, 140, 232, 205));
                 DrawCrispRefractionRibbons(g, w, h, lightMode: true);
+                DrawLensingDetail(g, w, h, mode);
             }
             else if (mode == "dark")
             {
@@ -540,6 +541,7 @@ public sealed class WallpaperBackdropService : IDisposable
                 DrawSoftOrb(g, w * 0.25f, h * 0.22f, w * 0.45f, Color.FromArgb(115, 42, 112, 210));
                 DrawSoftOrb(g, w * 0.78f, h * 0.68f, w * 0.46f, Color.FromArgb(110, 128, 48, 180));
                 DrawCrispRefractionRibbons(g, w, h, lightMode: false);
+                DrawLensingDetail(g, w, h, mode);
             }
             else // vibrant Apple-style colorful studio wallpaper
             {
@@ -551,6 +553,7 @@ public sealed class WallpaperBackdropService : IDisposable
                 DrawSoftOrb(g, w * 0.30f, h * 0.82f, w * 0.54f, Color.FromArgb(210, 52, 230, 178));
                 DrawSoftOrb(g, w * 0.76f, h * 0.78f, w * 0.44f, Color.FromArgb(205, 255, 174, 58));
                 DrawCrispRefractionRibbons(g, w, h, lightMode: false);
+                DrawLensingDetail(g, w, h, mode);
             }
         }
 
@@ -581,6 +584,36 @@ public sealed class WallpaperBackdropService : IDisposable
         using Pen ribbon2 = new(lightMode ? Color.FromArgb(80, 226, 86, 152) : Color.FromArgb(110, 255, 128, 206), MathF.Max(2f, w * 0.010f));
         g.DrawBezier(ribbon1, -20, h * 0.72f, w * 0.28f, h * 0.16f, w * 0.70f, h * 0.88f, w + 20, h * 0.22f);
         g.DrawBezier(ribbon2, -20, h * 0.26f, w * 0.34f, h * 0.82f, w * 0.66f, h * 0.12f, w + 20, h * 0.76f);
+    }
+
+    /// <summary>
+    /// 叠加硬边渐变色盘，让玻璃边缘的透镜压缩、弯折与色散在预览中可辨。
+    /// 平滑渐变背景经过折射几乎看不出变化。
+    /// </summary>
+    private static void DrawLensingDetail(Graphics g, int w, int h, string mode)
+    {
+        bool light = mode == "light";
+        bool dark = mode == "dark";
+
+        // Hard-edged color discs: crisp boundaries reveal edge lensing and dispersion.
+        int discAlpha = light ? 150 : (dark ? 120 : 190);
+        RectangleF sun = new(w * 0.50f, h * 0.14f, w * 0.44f, w * 0.44f);
+        using (LinearGradientBrush sunBrush = new(sun,
+                   light ? Color.FromArgb(discAlpha, 255, 196, 120) : Color.FromArgb(discAlpha, 255, 188, 84),
+                   light ? Color.FromArgb(discAlpha, 255, 140, 182) : Color.FromArgb(discAlpha, 255, 86, 146),
+                   65f))
+        {
+            g.FillEllipse(sunBrush, sun);
+        }
+
+        RectangleF moon = new(w * 0.06f, h * 0.56f, w * 0.30f, w * 0.30f);
+        using (LinearGradientBrush moonBrush = new(moon,
+                   light ? Color.FromArgb(discAlpha, 120, 196, 255) : Color.FromArgb(discAlpha, 64, 214, 255),
+                   light ? Color.FromArgb(discAlpha, 150, 236, 214) : Color.FromArgb(discAlpha, 96, 255, 196),
+                   20f))
+        {
+            g.FillEllipse(moonBrush, moon);
+        }
     }
 
 

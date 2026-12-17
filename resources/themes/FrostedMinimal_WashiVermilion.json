@@ -1,0 +1,82 @@
+{
+  "version": 5,
+  "name": "Washi Vermilion 和紙朱印",
+  "author": "LiteMonitor++",
+  "font": {
+    "family": "Georgia",
+    "valueFamily": "Georgia",
+    "title": 12.5,
+    "group": 10.0,
+    "item": 9.5,
+    "value": 11.5,
+    "bold": true
+  },
+  "layout": {
+    "width": 276,
+    "rowHeight": 38,
+    "padding": 12,
+    "cornerRadius": 6,
+    "groupRadius": 4,
+    "groupPadding": 9,
+    "groupSpacing": 10,
+    "groupBottom": 0,
+    "itemGap": 6,
+    "groupTitleOffset": 6,
+    "barStyle": 0
+  },
+  "color": {
+    "background": "#F4EFE4",
+    "groupBackground": "#FBF8F1",
+    "border": "#D9CFBD",
+    "shadow": "rgba(0,0,0,0)",
+    "textTitle": "#2B2622",
+    "textGroup": "#B8322A",
+    "textPrimary": "#2B2622",
+    "textSecondary": "#8A7F70",
+    "barBackground": "#E6DDCC",
+    "barLow": "#3F6B58",
+    "barMid": "#C98A2B",
+    "barHigh": "#B8322A",
+    "valueSafe": "#3F6B58",
+    "valueWarn": "#B57A1E",
+    "valueCrit": "#B8322A"
+  },
+  "rendering": {
+    "version": 1,
+    "backend": "gpu",
+    "family": "frosted_minimal",
+    "material": "liquid_glass",
+    "parameters": {
+      "backdropMode": "none",
+      "headerPlacement": "inside",
+      "surfaceMargin": 20,
+      "cornerRadius": 6,
+      "cardRadius": 4,
+      "squircleExponent": 3.2,
+      "outlineWidth": 1.0,
+      "panelOpacity": 1.0,
+      "blurRadius": 0,
+      "highlight": 0.35,
+      "counterHighlight": 0.1,
+      "pointerLight": 0.1,
+      "shadow": 0.28,
+      "shadowRadius": 12,
+      "glow": 0,
+      "bloomIntensity": 0,
+      "barShape": "square",
+      "barHighlight": 0,
+      "barGlow": 0,
+      "barHeightScale": 0.75,
+      "sparklineEnabled": true,
+      "sparklineStyle": "line",
+      "sparklineHeight": 12,
+      "sparklineGlow": 0
+    },
+    "motion": {
+      "motionEnabled": false,
+      "targetFps": 30,
+      "stateTransitionMs": 200,
+      "scannerPeriodMs": 0
+    }
+  }
+}

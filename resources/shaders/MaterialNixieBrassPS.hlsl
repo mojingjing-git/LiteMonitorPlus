@@ -124,10 +124,15 @@ MaterialPSOut PSMain(FullscreenVSOut input)
             float3 warmHalo = filamentLin * filamentCloud * (0.42 + 0.55 * glowNorm) * flicker;
             tubeBg += warmHalo;
 
-            // Cylindrical glass tube reflection (curved bright streak along top-left & crisp edge)
-            float cylBand = exp(-pow((cUv.y - 0.16) * 11.5, 2.0)) * smoothstep(0.04, 0.14, cUv.x) * smoothstep(0.96, 0.86, cUv.x);
-            float cylBottom = exp(-pow((cUv.y - 0.90) * 15.0, 2.0)) * 0.35;
-            float3 glassSheen = float3(1.0, 0.94, 0.86) * (cylBand * 0.24 + cylBottom * 0.10) * tubeSpec;
+            // Cylindrical glass tube reflection: a crisp thin specular streak hugging the top of
+            // the tube plus a faint bottom return, sized in pixels so tall tubes never get a
+            // broad hazy band across their header text.
+            float dyTop = px.y - card.Rect.y;
+            float dyBottom = card.Rect.y + card.Rect.w - px.y;
+            float streakFade = smoothstep(0.03, 0.12, cUv.x) * smoothstep(0.97, 0.88, cUv.x);
+            float cylBand = exp(-pow((dyTop - 4.5 * dpi) / max(2.0 * dpi, 1.0), 2.0)) * streakFade;
+            float cylBottom = exp(-pow((dyBottom - 3.5 * dpi) / max(1.8 * dpi, 1.0), 2.0)) * streakFade * 0.35;
+            float3 glassSheen = float3(1.0, 0.94, 0.86) * (cylBand * 0.30 + cylBottom * 0.10) * tubeSpec;
             tubeBg += glassSheen;
 
             // Header divider inside tube card if headerPlacement == inside

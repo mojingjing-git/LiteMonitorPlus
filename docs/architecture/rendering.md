@@ -154,13 +154,13 @@
 
 ```
 场景快照 SceneSnapshot + CardGpuData StructuredBuffer
-   ├─ [Pass 1: Prep]   BackgroundPrepPS（背景裁切、旋转校正、+32px 超采样边距与 Linear 解码，仅需要背景时执行）
+   ├─ [Pass 1: Prep]   BackgroundPrepPS（背景裁切、旋转校正、+64px 超采样边距与 Linear 解码，仅需要背景时执行）
    ├─ [Pass 2: Blur]   KawaseDownPS / KawaseUpPS（线性空间 Dual Kawase 模糊金字塔，仅 blurRadius > 0.5 时执行）
    ├─ [Pass 3: Mat]    6 大独立家族材质像素着色器（支持可选 MRT 自发光输出）
-   │                    · MaterialLiquidGlassPS（Corner Squircle SDF、3D 凸面弯月面斯涅尔折射、色散、鲜艳度与自适应对比）
+   │                    · MaterialLiquidGlassPS（Corner Squircle SDF、无折角光学高度场、3D 凸面弯月面斯涅尔折射、色散、染色滤光、嵌套胶囊景深、鲜艳度与自适应对比）
    │                    · MaterialCyberHudPS（拉丝金属装甲、电路脉冲、双切角与扫描线）
    │                    · MaterialVaporSynthPS（落日地平线、透视激光网格与镀铬高光）
-   │                    · MaterialNixieBrassPS（拉丝黄铜面板、角部铆钉、玻璃管反光与暖钨丝辉光）
+   │                    · MaterialNixieBrassPS（拉丝黄铜面板、角部铆钉、按像素定宽的玻璃管细反光与暖钨丝辉光）
    │                    · MaterialCrtTerminalPS（凹陷曲屏边框与荧光腔体）
    │                    · MaterialFrostedMinimalPS（极简哑光/微磨砂面板与细线卡片）
    ├─ [Pass 4: Bloom]  Dual Kawase HDR 泛光金字塔（合并材质自发光与 Direct2D 前景自发光，仅 bloomIntensity > 0.01 时执行）
@@ -218,18 +218,19 @@
 
 ### 4.2 开放参数分层与取值范围
 
-全部 60 项参数的准确名称、类型、默认值、基础/高级分层与取值域统一维护于 `ThemeSchemaRegistry`，可通过 `LiteMonitor.Cli theme-schema` 实时导出机器可读 JSON。参数覆盖六类维度：
+全部 62 项参数的准确名称、类型、默认值、基础/高级分层与取值域统一维护于 `ThemeSchemaRegistry`，可通过 `LiteMonitor.Cli theme-schema` 实时导出机器可读 JSON。参数覆盖六类维度：
 
-- **几何与布局**：`headerPlacement`（`inside` / `outside`）、`surfaceMargin`（外阴影留白 DIP）、`cornerRadius`、`cardRadius`、`squircleExponent`、`outlineWidth`、`primaryCut`、`secondaryCut`、`glassStyle`。
-- **玻璃光学**：`backdropMode`（`none` / `procedural` / `wallpaper` / `live`）、`thickness`、`ior`、`refraction`、`dispersion`、`blurRadius`、`fogStrength`、`clearCenterRatio`、`vibrancy`、`surfaceOpacity`、`tintStrength`、`adaptiveContrast`、`causticStrength`。
+- **几何与布局**：`headerPlacement`（`inside` / `outside`）、`surfaceMargin`（外阴影留白 DIP）、`cornerRadius`、`cardRadius`、`squircleExponent`、`outlineWidth`、`primaryCut`、`secondaryCut`、`glassStyle`、`glassLayout`。
+- **玻璃光学**：`backdropMode`（`none` / `procedural` / `wallpaper` / `live`）、`thickness`、`ior`、`refraction`、`dispersion`、`blurRadius`、`fogStrength`、`clearCenterRatio`、`vibrancy`、`surfaceOpacity`、`tintStrength`、`adaptiveContrast`、`causticStrength`、`textVibrancy`。
 - **光照与后处理**：`highlight`、`counterHighlight`、`pointerLight`、`shadow`、`shadowRadius`、`glow`、`bloomIntensity`、`bloomThreshold`、`bloomRadius`、`ambientRatio`、`panelOpacity`。
 - **家族专属效果**：`metalBrush`、`circuitIntensity`、`gridIntensity`、`gridSpeed`、`tubeSpecular`、`cathodeMesh`、`scanlineIntensity`、`phosphorMask`、`crtCurvature`、`vignetteStrength`、`flickerStrength`。
 - **前景进度条与趋势图**：`barShape`、`barHighlight`、`barSegments`、`barSegmentGap`、`barGlow`、`barHeightScale`、`sparklineEnabled`、`sparklineStyle`（`area` / `line` / `bars`）、`sparklineHeight`、`sparklineGlow`。
 - **动效控制（`rendering.motion`）**：`motionEnabled`、`targetFps`（1–240）、`stateTransitionMs`（0–5000）、`scannerPeriodMs`（0–60000）。
 
-### 4.3 `glassStyle` 与 `backdropMode` 语义
+### 4.3 `glassStyle`、`glassLayout` 与 `backdropMode` 语义
 
 - `glassStyle` 适用于 `liquid_glass`：`standard` 为标准面板玻璃；`floatingToolbar` 为悬浮胶囊工具条，按工具条尺寸夹紧胶囊圆角并免除分组标题栏分割线。
+- `glassLayout` 适用于 `liquid_glass` 的 `standard` 形态：`panel` 由整块玻璃面板承载嵌套卡片；`floating` 使外层面板透明，每组卡片各自成为独立的玻璃透镜（独立折射、外缘高光与投影），卡片间隙只保留投影，透出真实背景。
 - `backdropMode` 解耦背景来源与着色器家族：`none` 跳过背景准备与模糊；`procedural` 生成着色器内动态极光/渐变；`wallpaper` 通过 `WallpaperBackdropService` 静态采样多显示器真实壁纸并零 WDA 偏移 UV；`live` 在用户开启并接受 WDA 策略后启用 DXGI Desktop Duplication，否则回落至 `wallpaper`。
 
 ### 4.4 校验与运行时归一化
@@ -250,7 +251,7 @@
 | `RenderGenerations` | 五个代次：`Theme`、`Window`、`Size`、`Topology`、`Device`，五项全部相等才接受一帧 |
 | `SceneSnapshot` | 只读布局、指标与短期趋势快照，含分组、指标、通知、DPI 与逻辑尺寸 |
 | `CardGpuData` | 传入 HLSL `StructuredBuffer<CardGpuData>` 的 32 字节卡片几何与告警载荷，无卡片数硬上限 |
-| `RenderGraphFrameConstants` | 与 `resources/shaders/CommonScene.hlsli` 逐向量对齐的渲染图帧常量缓冲 |
+| `RenderGraphFrameConstants` | 与 `resources/shaders/CommonScene.hlsli` 逐向量对齐的渲染图帧常量缓冲；`GlassParams` 携带玻璃布局（x）、文字鲜活度（y）与 `1 + 主前景文字线性亮度`（z，0 表示未知），供液态玻璃材质与 Post Pass 使用 |
 | `PanelFrameMetrics` | 可见主面板与含外部阴影留白表面之间的单一几何换算源 |
 | `IBackgroundFrameLease` / `FixedBackgroundInput` | 实时捕获帧租约与不可变壁纸/样例底图输入（含多显示器虚拟桌面坐标 `AbsoluteScreenBounds`） |
 
