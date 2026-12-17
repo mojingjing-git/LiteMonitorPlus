@@ -499,6 +499,7 @@
     "PanelLayoutSingleColumn": "단일 열 클래식",
     "PanelLayoutBentoGrid": "Bento 2열 그리드",
     "PanelLayoutModeHint": "Bento 2열 그리드는 세로 모드에서 너비 340 px 이상일 때 적용됩니다. 가로 모드이거나 너비가 좁으면 자동으로 세로 모드 및 420 px로 조정됩니다.",
+    "PanelWidthHint": "120–1200 px 지원. 너비 340 px 이상에서 Bento 2열 모드가 활성화되며, 165 px 미만에서는 네트워크/디스크 그룹이 자동으로 단일 열로 표시됩니다.",
     "MetricCardStyle": "지표 시각 스타일",
     "MetricCardStyleAuto": "자동(테마 따름)",
     "MetricCardStyleBar": "선형 막대",

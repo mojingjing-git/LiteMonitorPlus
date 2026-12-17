@@ -740,6 +740,22 @@ namespace LiteMonitor.Tests
                     Assert.NotNull(page.DisplayModeComboForTesting);
                     Assert.NotNull(page.PanelLayoutModeComboForTesting);
                     Assert.NotNull(page.PanelWidthSliderForTesting);
+                    Assert.Equal(UILayout.MinPanelWidthDip, page.PanelWidthSliderForTesting!.Minimum);
+                    page.PanelWidthSliderForTesting.Value = UILayout.MinPanelWidthDip;
+                    Assert.Equal(UILayout.MinPanelWidthDip, cfg.PanelWidth);
+                    page.PanelWidthSliderForTesting.Value = 240;
+                    Assert.Equal(240, cfg.PanelWidth);
+
+                    bool hasWidthUnlockHint = false;
+                    Walk(page, c =>
+                    {
+                        if (c is Label lbl && lbl.Text.Contains("340", StringComparison.Ordinal) &&
+                            lbl.Text.Contains("120", StringComparison.Ordinal))
+                        {
+                            hasWidthUnlockHint = true;
+                        }
+                    });
+                    Assert.True(hasWidthUnlockHint);
 
                     page.PanelLayoutModeComboForTesting!.SelectValue("BentoGrid");
                     Assert.Equal("BentoGrid", cfg.PanelLayoutMode);

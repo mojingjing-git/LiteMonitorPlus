@@ -33,6 +33,9 @@ namespace LiteMonitor
 
     public class UILayout
     {
+        public const int MinPanelWidthDip = 120;
+        public const int NarrowPanelWidthDip = 165;
+        public const int NarrowSingleColumnCardWidthDip = 144;
         public const int BentoMinPanelWidthDip = 340;
         public const int BentoRecommendedPanelWidthDip = 420;
 
@@ -50,7 +53,10 @@ namespace LiteMonitor
             float s = _t.Layout.LayoutScale;
             if (s <= 0) s = 1.0f;
 
-            int innerPad = (int)(10 * s);
+            bool isNarrowPanel = _t.Layout.Width < (int)MathF.Round(NarrowPanelWidthDip * s, MidpointRounding.AwayFromZero);
+            int innerPad = isNarrowPanel
+                ? Math.Max(4, (int)MathF.Round(6f * s, MidpointRounding.AwayFromZero))
+                : (int)(10 * s);
             int innerPadTotal = innerPad * 2;
             int barMinH = (int)(4 * s);
             int barBotGap = (int)(3 * s);
@@ -161,6 +167,9 @@ namespace LiteMonitor
                 g.GroupName.Equals("NET", StringComparison.OrdinalIgnoreCase) ||
                 g.GroupName.Equals("DISK", StringComparison.OrdinalIgnoreCase) ||
                 g.GroupName.Equals("DATA", StringComparison.OrdinalIgnoreCase);
+            bool useSideBySideTwoColumn = isTwoColumnGroup &&
+                w >= (int)MathF.Round(NarrowSingleColumnCardWidthDip * s, MidpointRounding.AwayFromZero);
+            int usableInnerW = Math.Max(20, w - innerPadTotal);
 
             int groupPadding = _t.Layout.GroupPadding;
             if (isDashboard)
@@ -204,8 +213,9 @@ namespace LiteMonitor
                     it.Bounds = new Rectangle(itemX, itemY, colWidth, twoLineH);
 
                     int halfH = twoLineH / 2;
-                    it.LabelRect = new Rectangle(itemX + innerPad, itemY, colWidth - innerPadTotal, halfH);
-                    it.ValueRect = new Rectangle(itemX + innerPad, itemY + halfH, colWidth - innerPadTotal, twoLineH - halfH);
+                    int colInnerW = Math.Max(16, colWidth - innerPadTotal);
+                    it.LabelRect = new Rectangle(itemX + innerPad, itemY, colInnerW, halfH);
+                    it.ValueRect = new Rectangle(itemX + innerPad, itemY + halfH, colInnerW, twoLineH - halfH);
 
                     if (expandedKey != null && string.Equals(it.Key, expandedKey, StringComparison.OrdinalIgnoreCase))
                     {
@@ -249,7 +259,7 @@ namespace LiteMonitor
                     {
                         it.Style = MetricRenderStyle.TextOnly;
                         it.Bounds = new Rectangle(x, itemY, w, listRowH);
-                        var inner = new Rectangle(x + innerPad, itemY, w - innerPadTotal, listRowH);
+                        var inner = new Rectangle(x + innerPad, itemY, usableInnerW, listRowH);
                         it.LabelRect = inner;
                         it.ValueRect = inner;
                         it.BarRect = Rectangle.Empty;
@@ -262,15 +272,37 @@ namespace LiteMonitor
                         it.ExpandedTrendRect = new Rectangle(
                             x + innerPad,
                             itemY + 2,
-                            Math.Max(20, w - innerPadTotal),
+                            usableInnerW,
                             expandedChartH - 6);
                         itemY += expandedChartH;
                     }
                 }
-                else if (isTwoColumnGroup)
+                else if (useSideBySideTwoColumn)
                 {
                     buffer2Col.Add(it);
                     if (buffer2Col.Count >= 2) FlushBuffer();
+                }
+                else if (isTwoColumnGroup)
+                {
+                    // 窄宽单列保护：卡片内容宽不足以并排显示双列时，退化为整宽上下两行（不绘制进度条）。
+                    FlushBuffer();
+                    it.Style = MetricRenderStyle.TextOnly;
+                    it.Bounds = new Rectangle(x, itemY, w, rowH);
+                    int halfH = rowH / 2;
+                    it.LabelRect = new Rectangle(x + innerPad, itemY, usableInnerW, halfH);
+                    it.ValueRect = new Rectangle(x + innerPad, itemY + halfH, usableInnerW, rowH - halfH);
+                    it.BarRect = Rectangle.Empty;
+                    itemY += rowH + _t.Layout.ItemGap;
+
+                    if (isExpanded)
+                    {
+                        it.ExpandedTrendRect = new Rectangle(
+                            x + innerPad,
+                            itemY,
+                            usableInnerW,
+                            expandedChartH - _t.Layout.ItemGap);
+                        itemY += expandedChartH;
+                    }
                 }
                 else
                 {
@@ -286,7 +318,7 @@ namespace LiteMonitor
                         it.ExpandedTrendRect = new Rectangle(
                             x + innerPad,
                             itemY,
-                            Math.Max(20, w - innerPadTotal),
+                            usableInnerW,
                             expandedChartH - _t.Layout.ItemGap);
                         itemY += expandedChartH;
                     }
@@ -296,7 +328,7 @@ namespace LiteMonitor
             FlushBuffer();
 
             int contentHeight = itemY - startItemY;
-            if (!isDashboard && !isTwoColumnGroup && contentHeight > 0)
+            if (!isDashboard && !useSideBySideTwoColumn && contentHeight > 0)
             {
                 contentHeight -= _t.Layout.ItemGap;
             }
@@ -319,7 +351,7 @@ namespace LiteMonitor
         {
             it.Style = MetricRenderStyle.StandardBar;
             it.Bounds = new Rectangle(x, itemY, w, effectiveRowH);
-            var inner = new Rectangle(x + innerPad, itemY, w - innerPadTotal, effectiveRowH);
+            var inner = new Rectangle(x + innerPad, itemY, Math.Max(20, w - innerPadTotal), effectiveRowH);
 
             int topH = (int)(inner.Height * 0.60);
             var topRect = new Rectangle(inner.X, inner.Y, inner.Width, topH);

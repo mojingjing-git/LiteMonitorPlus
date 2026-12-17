@@ -499,6 +499,7 @@
     "PanelLayoutSingleColumn": "單欄經典",
     "PanelLayoutBentoGrid": "Bento 雙欄格線",
     "PanelLayoutModeHint": "Bento 雙欄格線適用於直向模式且寬度不小於 340 px；目前為橫向或寬度不足時會自動切回直向並拓寬至 420 px。",
+    "PanelWidthHint": "支援 120–1200 px；寬度 ≥ 340 px 時可解鎖 Bento 雙欄模式，寬度小於 165 px 時網路/磁碟會自動切換為單欄以防裁切。",
     "MetricCardStyle": "指標視覺樣式",
     "MetricCardStyleAuto": "自動（跟隨主題）",
     "MetricCardStyleBar": "線性進度條",

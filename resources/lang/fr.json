@@ -499,6 +499,7 @@
     "PanelLayoutSingleColumn": "Colonne unique",
     "PanelLayoutBentoGrid": "Grille Bento (2 colonnes)",
     "PanelLayoutModeHint": "La grille Bento à 2 colonnes s'applique en mode vertical dès 340 px de largeur ; depuis le mode horizontal ou une largeur inférieure, elle passe automatiquement en vertical à 420 px.",
+    "PanelWidthHint": "Prend en charge 120–1200 px ; une largeur >= 340 px débloque la grille Bento à 2 colonnes, et en dessous de 165 px les groupes Réseau/Disque passent automatiquement en une seule colonne.",
     "MetricCardStyle": "Style des indicateurs",
     "MetricCardStyleAuto": "Auto (selon le thème)",
     "MetricCardStyleBar": "Barre linéaire",

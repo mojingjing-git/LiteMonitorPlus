@@ -499,6 +499,7 @@
     "PanelLayoutSingleColumn": "1列クラシック",
     "PanelLayoutBentoGrid": "Bento 2列グリッド",
     "PanelLayoutModeHint": "Bento 2列グリッドは縦向き・幅 340 px 以上で有効になります。横向きや幅不足の状態から切り替えると、自動的に縦向き・幅 420 px に調整されます。",
+    "PanelWidthHint": "120–1200 px に対応。幅 340 px 以上で Bento 2列グリッドが有効になり、165 px 未満ではネットワーク・ディスク項目が自動的に1列表示になります。",
     "MetricCardStyle": "指標スタイル",
     "MetricCardStyleAuto": "自動（テーマに従う）",
     "MetricCardStyleBar": "リニアバー",

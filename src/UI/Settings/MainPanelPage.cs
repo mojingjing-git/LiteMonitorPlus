@@ -248,7 +248,7 @@ namespace LiteMonitor.src.UI.SettingsPage
 
             // 3. Width / Opacity / Scale sliders
             _panelWidthSlider = group.AddFullSlider(this, "Menu.Width",
-                min: 180, max: 1200, step: 10,
+                min: UILayout.MinPanelWidthDip, max: 1200, step: 10,
                 () => Config.PanelWidth,
                 v =>
                 {
@@ -257,6 +257,7 @@ namespace LiteMonitor.src.UI.SettingsPage
                 },
                 v => $"{v} px",
                 width: 260);
+            group.AddHint(LanguageManager.T("Menu.PanelWidthHint"));
 
             RegisterRefresh(() =>
             {

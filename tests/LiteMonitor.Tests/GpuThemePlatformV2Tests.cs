@@ -258,6 +258,32 @@ public sealed class GpuThemePlatformV2Tests
         Assert.Equal(gCpu.Bounds.Y, gGpu.Bounds.Y);
         Assert.True(gGpu.Bounds.X > gCpu.Bounds.X);
 
+        // 超窄宽（120 px）单列保护：NET/DISK/DATA 组内双列自动退化为单列整宽上下行，恢复正常宽度时还原双列
+        var netUp = new MetricItem { Key = "NET.Up", Label = "上传", Value = 128f, DisplayValue = 128f };
+        var netDown = new MetricItem { Key = "NET.Down", Label = "下载", Value = 512f, DisplayValue = 512f };
+        var gNet = new GroupLayoutInfo("NET", new List<MetricItem> { netUp, netDown }) { Label = "NET" };
+        bentoTheme.Layout.Padding = 12;
+        bentoTheme.Layout.Width = UILayout.MinPanelWidthDip;
+        _ = bentoLayout.Build(
+            new List<GroupLayoutInfo> { gNet },
+            new UILayoutOptions(PanelLayoutMode: "SingleColumn", MetricCardStyle: "Auto"));
+        Assert.Equal(MetricRenderStyle.TextOnly, netUp.Style);
+        Assert.Equal(MetricRenderStyle.TextOnly, netDown.Style);
+        Assert.Equal(netUp.Bounds.X, netDown.Bounds.X);
+        Assert.True(netDown.Bounds.Y > netUp.Bounds.Y);
+        Assert.Equal(gNet.Bounds.Width, netUp.Bounds.Width);
+        Assert.True(netUp.LabelRect.Width > 0 && netUp.ValueRect.Width > 0);
+        Assert.Equal(Rectangle.Empty, netUp.BarRect);
+
+        bentoTheme.Layout.Width = 240;
+        _ = bentoLayout.Build(
+            new List<GroupLayoutInfo> { gNet },
+            new UILayoutOptions(PanelLayoutMode: "SingleColumn", MetricCardStyle: "Auto"));
+        Assert.Equal(MetricRenderStyle.TwoColumn, netUp.Style);
+        Assert.Equal(MetricRenderStyle.TwoColumn, netDown.Style);
+        Assert.Equal(netUp.Bounds.Y, netDown.Bounds.Y);
+        Assert.True(netDown.Bounds.X > netUp.Bounds.X);
+
         // 5+ 监控项的 CPU 与 GPU 卡片在 Bento 下仍可正常并排双列，DASH 维持通栏
         var richDash = new GroupLayoutInfo("DASH", new List<MetricItem>
         {

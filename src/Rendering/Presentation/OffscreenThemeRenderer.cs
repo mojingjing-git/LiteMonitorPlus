@@ -129,7 +129,7 @@ public static class OffscreenThemeRenderer
             int defaultPhysicalW = workingTheme.Layout?.Width is > 140
                 ? workingTheme.Layout.Width
                 : (int)MathF.Round(264 * dpiScale);
-            panelW = request.WidthPx ?? Math.Max(180, defaultPhysicalW);
+            panelW = request.WidthPx ?? Math.Max(UILayout.MinPanelWidthDip, defaultPhysicalW);
             if (workingTheme.Layout is not null)
             {
                 workingTheme.Layout.Width = panelW;
